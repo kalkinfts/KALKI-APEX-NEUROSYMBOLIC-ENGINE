@@ -377,6 +377,12 @@ func (p *Plane) runOutbox(ctx context.Context) {
 	}
 }
 
+func eventIDFromMessage(msg *nats.Msg) string {
+	var e Event
+	if err := json.Unmarshal(msg.Data,&e); err != nil { return "" }
+	return e.ID
+}
+
 func (p *Plane) runWorker(ctx context.Context) error {
 	sub, err := p.js.PullSubscribe(subjectName,consumerName,
 		nats.BindStream(streamName),
@@ -393,9 +399,17 @@ func (p *Plane) runWorker(ctx context.Context) error {
 		if fetchErr != nil && !errors.Is(fetchErr,nats.ErrTimeout) { return fetchErr }
 		for _, msg := range msgs {
 			workCtx,cancel := context.WithTimeout(ctx,35*time.Second)
-			if err := p.processEvent(workCtx,sandbox,msg); err != nil {
-				p.log.Error("sandbox job failed","error",err)
-				_ = msg.NakWithDelay(5*time.Second)
+			if processErr := p.processEvent(workCtx,sandbox,msg); processErr != nil {
+				meta, metaErr := msg.Metadata()
+				if metaErr == nil && meta.NumDelivered >= 5 {
+					_, stateErr := p.db.Exec(ctx,"UPDATE webhook_events SET status='failed' WHERE event_id=(SELECT event_id FROM webhook_events WHERE event_id=$1)", eventIDFromMessage(msg))
+					if stateErr != nil { p.log.Error("failed to mark terminal event","error",stateErr) }
+					p.log.Error("event reached delivery ceiling","event_id",eventIDFromMessage(msg),"error",processErr)
+					_ = msg.Term()
+				} else {
+					p.log.Error("sandbox job failed; scheduling retry","error",processErr)
+					_ = msg.NakWithDelay(5*time.Second)
+				}
 			}
 			cancel()
 		}
