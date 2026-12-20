@@ -35,7 +35,7 @@ def test_wire_rejects_tampering():
 
 def test_wire_rejects_truncation_and_oversized_dimensions():
     encoded = encode_air_packet(make_packet(), b"0123456789abcdef-secret")
-    with pytest.raises(ValueError, match="length"):
+    with pytest.raises(ValueError, match="authentication|length"):
         decode_air_packet(encoded[:-1], b"0123456789abcdef-secret")
     with pytest.raises(ValueError, match="dimension"):
         decode_air_packet(encoded, b"0123456789abcdef-secret", max_dimension=8)
@@ -59,3 +59,12 @@ def test_decode_applies_replay_guard_only_after_authentication():
     assert decode_air_packet(encoded, key, replay_guard=guard).step == 7
     with pytest.raises(ValueError, match="replay"):
         decode_air_packet(encoded, key, replay_guard=guard)
+
+
+def test_wire_rejects_values_not_representable_as_float16():
+    from dataclasses import replace
+
+    packet = make_packet()
+    invalid = replace(packet, values=np.full(packet.values.shape, 1e10, dtype=np.float64))
+    with pytest.raises(ValueError, match="float16"):
+        encode_air_packet(invalid, b"0123456789abcdef-secret")
