@@ -95,3 +95,9 @@ Keep this work in draft until:
 - human review approves the exact commit SHA.
 
 No merge, kernel attachment, BPF_LINK_UPDATE or production claim follows merely from passing the current straight-line IR tests.
+
+## Repository-enforced review configuration
+
+The workflow `.github/workflows/ebpf-semantic-gate.yml` runs formatting, the existing eBPF IR tests and clippy, then pauses at the `ebpf-proof-review` protected environment for pull requests. A repository administrator must configure that environment in GitHub Settings → Environments with required reviewers, and configure the target branch ruleset to require both the `eBPF static semantics (not kernel verification)` and `eBPF proof design human approval` checks. A workflow file cannot itself create protected reviewers or branch-protection rules.
+
+The current workflow validates only the existing custom IR subset. It does not run privileged `BPF_PROG_LOAD` tests; those remain blocked until a dedicated pinned Linux kernel runner and integration harness are provisioned.
