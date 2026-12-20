@@ -1,5 +1,8 @@
 use axum::{
-    extract::{ws::{Message, WebSocket, WebSocketUpgrade}, Path, State},
+    extract::{
+        ws::{Message, WebSocket, WebSocketUpgrade},
+        Path, State,
+    },
     http::{header::AUTHORIZATION, HeaderMap, StatusCode},
     response::Response,
     routing::get,
@@ -24,16 +27,25 @@ struct AppState {
 async fn main() {
     let token = env::var("AETHER_SIGNALING_TOKEN")
         .expect("AETHER_SIGNALING_TOKEN must be set to a high-entropy secret");
-    assert!(token.len() >= 32, "signaling token must be at least 32 bytes");
-    let state = AppState { rooms: Arc::new(Mutex::new(HashMap::new())), token: Arc::new(token) };
+    assert!(
+        token.len() >= 32,
+        "signaling token must be at least 32 bytes"
+    );
+    let state = AppState {
+        rooms: Arc::new(Mutex::new(HashMap::new())),
+        token: Arc::new(token),
+    };
     let app = Router::new()
         .route("/health", get(|| async { "ok" }))
         .route("/signal/{room}", get(signal))
         .with_state(state);
     let address: SocketAddr = env::var("AETHER_SIGNALING_ADDR")
         .unwrap_or_else(|_| "0.0.0.0:8787".to_string())
-        .parse().expect("valid AETHER_SIGNALING_ADDR");
-    let listener = tokio::net::TcpListener::bind(address).await.expect("bind listener");
+        .parse()
+        .expect("valid AETHER_SIGNALING_ADDR");
+    let listener = tokio::net::TcpListener::bind(address)
+        .await
+        .expect("bind listener");
     axum::serve(listener, app).await.expect("serve signaling");
 }
 
@@ -48,39 +60,59 @@ async fn signal(
     }
     let sender = {
         let mut rooms = state.rooms.lock().await;
-        if !rooms.contains_key(&room) && rooms.len() >= MAX_ROOMS {
-            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        if let Some(existing) = rooms.get(&room) {
+            existing.clone()
+        } else {
+            if rooms.len() >= MAX_ROOMS {
+                return Err(StatusCode::SERVICE_UNAVAILABLE);
+            }
+            let sender = broadcast::channel(ROOM_BUFFER).0;
+            rooms.insert(room.clone(), sender.clone());
+            sender
         }
-        rooms.entry(room.clone()).or_insert_with(|| broadcast::channel(ROOM_BUFFER).0).clone()
     };
-    Ok(ws.max_message_size(MAX_SIGNAL_BYTES).max_frame_size(MAX_SIGNAL_BYTES)
+    Ok(ws
+        .max_message_size(MAX_SIGNAL_BYTES)
+        .max_frame_size(MAX_SIGNAL_BYTES)
         .on_upgrade(move |socket| handle_socket(socket, room, state, sender)))
 }
 
 fn valid_room(room: &str) -> bool {
-    !room.is_empty() && room.len() <= 64
-        && room.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    !room.is_empty()
+        && room.len() <= 64
+        && room
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 fn authorized(headers: &HeaderMap, expected: &str) -> bool {
     let Some(value) = headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok()) else {
         return false;
     };
-    let Some(provided) = value.strip_prefix("Bearer ") else { return false; };
+    let Some(provided) = value.strip_prefix("Bearer ") else {
+        return false;
+    };
     provided.as_bytes().ct_eq(expected.as_bytes()).unwrap_u8() == 1
 }
 
 fn valid_signal_payload(payload: &str) -> bool {
-    if payload.len() > MAX_SIGNAL_BYTES { return false; }
+    if payload.len() > MAX_SIGNAL_BYTES {
+        return false;
+    }
     let Ok(value) = serde_json::from_str::<serde_json::Value>(payload) else {
         return false;
     };
-    matches!(value.get("type").and_then(serde_json::Value::as_str),
-             Some("offer" | "answer" | "ice" | "leave"))
+    matches!(
+        value.get("type").and_then(serde_json::Value::as_str),
+        Some("offer" | "answer" | "ice" | "leave")
+    )
 }
 
 async fn handle_socket(
-    socket: WebSocket, room: String, state: AppState, sender: broadcast::Sender<String>,
+    socket: WebSocket,
+    room: String,
+    state: AppState,
+    sender: broadcast::Sender<String>,
 ) {
     let (mut sink, mut stream) = socket.split();
     let mut receiver = sender.subscribe();
@@ -97,7 +129,9 @@ async fn handle_socket(
                         }
                     }
                     Some(Ok(Message::Ping(bytes))) => {
-                        if sink.send(Message::Pong(bytes)).await.is_err() { break; }
+                        if sink.send(Message::Pong(bytes)).await.is_err() {
+                            break;
+                        }
                     }
                     Some(Ok(Message::Close(_))) | None => break,
                     Some(Ok(Message::Binary(_))) => {
@@ -111,7 +145,9 @@ async fn handle_socket(
             outgoing = receiver.recv() => {
                 match outgoing {
                     Ok(payload) => {
-                        if sink.send(Message::Text(payload.into())).await.is_err() { break; }
+                        if sink.send(Message::Text(payload.into())).await.is_err() {
+                            break;
+                        }
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => {
                         let _ = sink.send(Message::Close(None)).await;
@@ -125,7 +161,10 @@ async fn handle_socket(
     drop(receiver);
     if sender.receiver_count() == 0 {
         let mut rooms = state.rooms.lock().await;
-        if rooms.get(&room).is_some_and(|current| current.same_channel(&sender)) {
+        if rooms
+            .get(&room)
+            .is_some_and(|current| current.same_channel(&sender))
+        {
             rooms.remove(&room);
         }
     }
@@ -146,7 +185,9 @@ mod tests {
     #[test]
     fn only_known_signal_types_are_accepted() {
         assert!(valid_signal_payload(r#"{"type":"offer","sdp":"v=0"}"#));
-        assert!(valid_signal_payload(r#"{"type":"ice","candidate":"candidate"}"#));
+        assert!(valid_signal_payload(
+            r#"{"type":"ice","candidate":"candidate"}"#
+        ));
         assert!(!valid_signal_payload(r#"{"type":"exec","command":"no"}"#));
         assert!(!valid_signal_payload("not-json"));
         assert!(!valid_signal_payload(&"x".repeat(MAX_SIGNAL_BYTES + 1)));
