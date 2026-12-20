@@ -1,6 +1,6 @@
 //! Bit-exact Q16.16 reference semantics for deterministic tensor kernels.
-//! Products use signed i64 intermediates, arithmetic-floor rescaling, then
-//! two's-complement wrapping to i32. Reduction order is explicitly sequential.
+//! Products use signed i64 intermediates, arithmetic-floor rescaling by 16 bits,
+//! then two's-complement wrapping to i32. Reduction order is explicitly sequential.
 #![forbid(unsafe_code)]
 
 pub const FRACTIONAL_BITS: u32 = 16;
@@ -38,16 +38,14 @@ impl Q16 {
         Self(self.0.wrapping_add(rhs.0))
     }
 
-    /// Q16.16 multiplication:
-    /// floor((a_raw * b_raw) / 2^16), then wrap to signed 32-bit.
+    /// Q16.16 multiplication: floor((a_raw * b_raw) / 2^16), then wrap to i32.
     pub fn wrapping_mul_floor(self, rhs: Self) -> Self {
         let product = i64::from(self.0) * i64::from(rhs.0);
         Self((product >> FRACTIONAL_BITS) as i32)
     }
 }
 
-/// Row-major C[M,N] = A[M,K] * B[K,N].
-/// Each output uses the exact sequential k=0..K-1 accumulation order.
+/// Row-major C[M,N] = A[M,K] * B[K,N], accumulated sequentially in k order.
 pub fn matmul(a: &[Q16], b: &[Q16], m: usize, n: usize, k: usize) -> Result<Vec<Q16>, ShapeError> {
     let a_len = m.checked_mul(k).ok_or(ShapeError::DimensionOverflow)?;
     let b_len = k.checked_mul(n).ok_or(ShapeError::DimensionOverflow)?;
