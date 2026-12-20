@@ -1,0 +1,53 @@
+KALKI APEX — 64-BIT eBPF CORRECTNESS ARCHITECTURE
+
+        LLM / heuristic optimizer
+        (candidate generation ONLY)
+                    |
+                    v
+          Candidate rewrite
+                    |
+                    v
+     +----------------------------+
+     | Exact eBPF ISA decoder     |
+     | 8-byte insn / ALU32/ALU64  |
+     | JMP32/JMP64 / LD_IMM64     |
+     +----------------------------+
+                    |
+                    v
+     +----------------------------+
+     | Typed abstract machine     |
+     | r0-r9 + read-only r10      |
+     | stack / maps / packet ptrs |
+     | provenance / helper effects|
+     +----------------------------+
+                    |
+          +---------+---------+
+          |                   |
+          v                   v
+  Rust reference VM     SMT transition model
+          |                   |
+          |             Z3 counterexamples
+          |             + proof transcript
+          |             + independent replay
+          +---------+---------+
+                    |
+                    v
+        Pinned Linux BPF verifier
+        BPF_PROG_LOAD + verifier log
+                    |
+                    v
+        Differential runtime tests
+                    |
+                    v
+        Signed approval + canary
+                    |
+                    v
+        BPF_LINK_UPDATE + rollback
+
+TRUST RULE:
+Only exact kernel verifier/runtime evidence plus replayable proof can
+authorize a rewrite. Model output, telemetry, hash, or "unsat" text alone
+cannot authorize production changes.
+
+SEPARATE TRACK:
+apex-lattice Q16.48 is a GPU fixed-point compute project, not eBPF ISA.
