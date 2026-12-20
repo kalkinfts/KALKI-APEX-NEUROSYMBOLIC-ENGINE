@@ -272,7 +272,7 @@ def create_app(database_url=None,secret_key=None,admin_user_ids=None):
         return {"user":user_json(u)}
 
     @app.post("/api/auth/logout",dependencies=[Depends(csrf_dep)])
-    def logout(response:Response,user=Depends(user_dep),db:Session=Depends(db_dep)):
+    def logout(request:Request,response:Response,user=Depends(user_dep),db:Session=Depends(db_dep)):
         token=request.cookies.get(session_name)
         try:
             payload=signer.loads(token,max_age=43200)
