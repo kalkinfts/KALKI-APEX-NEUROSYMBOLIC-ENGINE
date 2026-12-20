@@ -9,7 +9,7 @@ from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.staticfiles import StaticFiles
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, Integer, String, Text, create_engine
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, Integer, String, Text, create_engine, inspect
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 def now():
@@ -148,19 +148,30 @@ def create_app(database_url=None,secret_key=None,admin_user_ids=None):
     if env=="production" and len(secret)<32:
         raise RuntimeError("APP_SECRET_KEY must be at least 32 characters.")
     url=database_url or os.getenv("DATABASE_URL","sqlite:///./infinity_fused.db")
+    if env=="production" and not url.startswith(("postgresql://","postgresql+")):
+        raise RuntimeError("A PostgreSQL DATABASE_URL is required in production.")
     engine=create_engine(url,connect_args={"check_same_thread":False} if url.startswith("sqlite") else {},pool_pre_ping=True)
     SessionLocal=sessionmaker(bind=engine,autoflush=False,expire_on_commit=False)
     signer=URLSafeTimedSerializer(secret,salt="infinity-fused-session-v1")
     admin_ids={str(x).strip() for x in (admin_user_ids if admin_user_ids is not None else os.getenv('ADMIN_USER_IDS','').split(',')) if str(x).strip()}
+    if env=="production" and not admin_ids:
+        raise RuntimeError("ADMIN_USER_IDS must contain an administrator ID verified out-of-band.")
     secure=os.getenv("COOKIE_SECURE","false").lower()=="true"
     if env=="production" and not secure:
         raise RuntimeError("COOKIE_SECURE=true is required in production.")
-    session_name="infinity_session"
-    csrf_name="infinity_csrf"
+    session_name="__Host-infinity_session" if secure else "infinity_session"
+    csrf_name="__Host-infinity_csrf" if secure else "infinity_csrf"
 
     @asynccontextmanager
     async def lifespan(app):
-        Base.metadata.create_all(engine)
+        if env=="production":
+            existing=set(inspect(engine).get_table_names())
+            required={table.name for table in Base.metadata.sorted_tables}
+            missing=sorted(required-existing)
+            if missing:
+                raise RuntimeError("Production database migrations are incomplete; missing tables: "+", ".join(missing))
+        else:
+            Base.metadata.create_all(engine)
         yield
         engine.dispose()
 
