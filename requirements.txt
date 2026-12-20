@@ -1,0 +1,2 @@
+# Vercel FastAPI runtime dependency entrypoint
+-r backend/requirements.txt
