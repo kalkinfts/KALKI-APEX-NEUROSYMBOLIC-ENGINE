@@ -19,9 +19,7 @@ pub struct WasmRunner {
 impl WasmRunner {
     pub fn new(fuel_limit: u64) -> Result<Self, RunnerError> {
         if fuel_limit == 0 {
-            return Err(RunnerError::Execution(
-                "fuel limit must be nonzero".into(),
-            ));
+            return Err(RunnerError::Execution("fuel limit must be nonzero".into()));
         }
         let mut config = Config::new();
         config.consume_fuel(true);
