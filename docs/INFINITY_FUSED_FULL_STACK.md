@@ -30,5 +30,10 @@ Bank integrations require official authorized APIs and separate provider approva
 ## SunFirewall / Theatre of Truth Transfer
 Deny by default; authenticate every private API; filter records by owner; require server-configured admin identity for privileged actions; validate CSRF on mutations; record important changes. App-level audit events are not tamper-proof against a database owner and must be exported to separately controlled immutable storage for stronger assurance. The APEX proof protocol remains separate; this app does not claim zkVM verification or cryptographic attestation.
 
+## Vercel deployment configuration
+- Root `requirements.txt` delegates to `backend/requirements.txt`; `[tool.vercel]` points Vercel's Python runtime at `backend.app.main:app`.
+- The frontend is served by the same FastAPI app from the repository `frontend/` directory.
+- Production deploy requires a ready PostgreSQL URL, `APP_ENV=production`, a random `APP_SECRET_KEY` (32+ characters), `ADMIN_USER_IDS` set to the verified numeric administrator ID, `COOKIE_SECURE=true`, and `ALLOWED_HOSTS` set to the production hostname. Never commit secrets.
+
 ## Deployment status
 A Dockerfile and CI workflow are included. No live hosting project, production database, domain, payment account or production secret was created. The connected Supabase projects were rechecked on 2026-12-20 and still report `COMING_UP` and `INACTIVE`; neither is ready for database operations. No new or paid project was created. Production deployment remains blocked until a ready database, secrets, hosting configuration and production controls are supplied and verified.
