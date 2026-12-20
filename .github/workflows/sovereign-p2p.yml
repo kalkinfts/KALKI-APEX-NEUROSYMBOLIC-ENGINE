@@ -11,13 +11,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install -e ".[dev]"
-      - run: pytest -q tests/test_aether_forge_commitment.py
-      - run: ruff check python/apex_spec/aether_forge/commitment.py tests/test_aether_forge_commitment.py
+      - run: python -m pip install pytest ruff z3-solver
+      - run: PYTHONPATH=python pytest -q tests/test_aether_forge_commitment.py
+      - run: ruff check --select E,F python/apex_spec/aether_forge/commitment.py tests/test_aether_forge_commitment.py
   browser-light-client:
     runs-on: ubuntu-latest
     steps:
