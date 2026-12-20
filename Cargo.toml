@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = ["crates/apex-ir"]
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+version = "0.1.0"
+repository = "https://github.com/kalkinfts/KALKI-APEX-NEUROSYMBOLIC-ENGINE"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = "warn"
