@@ -40,10 +40,11 @@ cargo run -p aether-signaling
 
 ## Native library
 
-Build with cargo build -p aether-core --release. The shared library is
-target/release/libaether_core.so on Linux, libaether_core.dylib on macOS, or
-aether_core.dll on Windows. Include crates/aether-core/include/aether.h.
-The library embeds Wasmtime and has a substantial native build footprint.
+Build with cargo build --manifest-path crates/aether-core/Cargo.toml --release.
+The shared library is target/release/libaether_core.so on Linux,
+libaether_core.dylib on macOS, or aether_core.dll on Windows. Include
+crates/aether-core/include/aether.h. The library embeds Wasmtime and has a
+substantial native build footprint.
 
 ## Not implemented or claimed
 
