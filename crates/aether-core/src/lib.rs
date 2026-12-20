@@ -209,7 +209,6 @@ mod tests {
     }
 }
 
-
 fn py_error(error: impl std::fmt::Debug) -> PyErr {
     PyValueError::new_err(format!("Aether policy or execution failure: {error:?}"))
 }
@@ -272,7 +271,10 @@ impl PyDcdExtentPool {
         generation: u64,
         new_host: &str,
     ) -> PyResult<(u64, String, u64)> {
-        let mut pool = self.inner.lock().map_err(|_| PyValueError::new_err("DCD allocator lock poisoned"))?;
+        let mut pool = self
+            .inner
+            .lock()
+            .map_err(|_| PyValueError::new_err("DCD allocator lock poisoned"))?;
         let lease = dcd::ExtentLease {
             extent_id,
             host_id: host_id.to_owned(),
@@ -284,7 +286,11 @@ impl PyDcdExtentPool {
 
     fn release(&self, extent_id: u64, host_id: &str, generation: u64) -> PyResult<()> {
         let mut pool = self.inner.lock().map_err(|_| PyValueError::new_err("DCD allocator lock poisoned"))?;
-        let lease = dcd::ExtentLease { extent_id, host_id: host_id.to_owned(), generation };
+        let lease = dcd::ExtentLease {
+            extent_id,
+            host_id: host_id.to_owned(),
+            generation,
+        };
         pool.release(&lease).map_err(py_error)
     }
 
