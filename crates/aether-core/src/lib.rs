@@ -40,6 +40,7 @@ fn execute_inner(
     config.consume_fuel(true);
     config.cranelift_nan_canonicalization(true);
     config.wasm_simd(false);
+    config.wasm_relaxed_simd(false);
     let engine = Engine::new(&config).map_err(|error| {
         eprintln!("Wasmtime engine initialization failed: {error}");
         -4
