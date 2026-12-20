@@ -167,6 +167,6 @@ mod tests {
         let output = layer_norm_q16_48(&input, &gamma, &beta, q(1)).unwrap();
         assert!(output[0].raw() < 0);
         assert!(output[1].raw() > 0);
-        assert!(output[0].raw().unsigned_abs() <= (1_u128 << 49));
+        assert!(u128::from(output[0].raw().unsigned_abs()) <= (1_u128 << 49));
     }
 }
