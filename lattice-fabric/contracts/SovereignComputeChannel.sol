@@ -29,6 +29,7 @@ contract SovereignComputeChannel is EIP712, ReentrancyGuard {
         uint64 latestNonce;
         bytes32 latestStateHash;
         uint64 challengeEndsAt;
+        uint64 openedAt;
         Status status;
     }
 
@@ -87,9 +88,27 @@ contract SovereignComputeChannel is EIP712, ReentrancyGuard {
             latestNonce: 0,
             latestStateHash: bytes32(0),
             challengeEndsAt: 0,
+            openedAt: uint64(block.timestamp),
             status: Status.Open
         });
         emit ChannelOpened(channelId, msg.sender, provider);
+    }
+
+
+    /// @notice Refund both parties if no voucher was ever accepted.
+    function cancelUnstarted(bytes32 channelId) external nonReentrant {
+        Channel storage c = channels[channelId];
+        if (c.status != Status.Open || c.latestNonce != 0) revert InvalidStatus();
+        if (block.timestamp <= uint256(c.openedAt) + challengePeriod) revert ChallengeActive();
+        uint128 buyerRefund = c.buyerEscrow;
+        uint128 providerReturn = c.providerStake;
+        address buyer = c.buyer;
+        address provider = c.provider;
+        c.buyerEscrow = 0;
+        c.providerStake = 0;
+        c.status = Status.Closed;
+        if (buyerRefund > 0) token.safeTransfer(buyer, buyerRefund);
+        if (providerReturn > 0) token.safeTransfer(provider, providerReturn);
     }
 
     function submitVoucher(bytes32 channelId, Voucher calldata voucher, bytes calldata signature)
