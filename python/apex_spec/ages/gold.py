@@ -36,7 +36,13 @@ class GoldMerkleLedger:
 
     @staticmethod
     def _commit_hash(state_hash: str, parents: tuple[str, ...], branch: str, step: int) -> str:
-        payload = json.dumps({"state_hash": state_hash, "parents": list(parents), "branch": branch, "step": step}, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        payload_data = {
+            "state_hash": state_hash, "parents": list(parents),
+            "branch": branch, "step": step,
+        }
+        payload = json.dumps(
+            payload_data, sort_keys=True, separators=(",", ":"),
+        ).encode("utf-8")
         return hashlib.sha256(payload).hexdigest()
 
     def commit_state(self, weights: NDArray[np.generic], step: int) -> GalaxyCommit:
@@ -48,13 +54,18 @@ class GoldMerkleLedger:
         state_hash = self._state_hash(state)
         parents = tuple(sorted(self.heads))
         digest = self._commit_hash(state_hash, parents, self.branch, step)
-        commit = GalaxyCommit(digest, state_hash, parents, self.branch, step, tuple(state.shape), state.dtype.str)
+        commit = GalaxyCommit(
+            digest, state_hash, parents, self.branch, step,
+            tuple(state.shape), state.dtype.str,
+        )
         self.dag[digest] = commit
         self.heads = [digest]
         return commit
 
     def import_commit(self, commit: GalaxyCommit) -> None:
-        expected = self._commit_hash(commit.state_hash, commit.parent_hashes, commit.branch, commit.step)
+        expected = self._commit_hash(
+            commit.state_hash, commit.parent_hashes, commit.branch, commit.step,
+        )
         if expected != commit.commit_hash:
             raise ValueError("commit hash validation failed")
         self.dag.setdefault(commit.commit_hash, commit)
