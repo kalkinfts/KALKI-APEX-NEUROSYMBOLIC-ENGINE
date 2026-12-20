@@ -38,6 +38,10 @@ name = "apex-bpf-ir"
 version = "0.1.0"
 
 [[package]]
+name = "apex-q16"
+version = "0.1.0"
+
+[[package]]
 name = "apex-cli"
 version = "0.1.0"
 dependencies = [
