@@ -1,0 +1,26 @@
+version: "0.1.0"
+architecture: "AGES-TriFold-Reference"
+status: "simulation_only"
+manifolds:
+  air:
+    algorithm: "top_k_with_error_feedback"
+    default_density: 0.01
+    transport: "not_implemented"
+  gold:
+    ledger: "sha256_content_addressed_dag"
+    consensus: "not_implemented"
+    merge_policy: "explicit_human_or_caller_supplied"
+  energy_speed:
+    link_model: "shannon_capacity_upper_bound"
+    power_model: "first_order_CV2f_estimate"
+    dvfs_controller: "not_implemented"
+tiers:
+  core:
+    role: "future_gpu_compute"
+    hardware_validation: "required"
+  memory:
+    role: "future_host_memory_or_cxl"
+    hardware_validation: "required"
+  edge:
+    role: "future_client_or_edge_transport"
+    hardware_validation: "required"
