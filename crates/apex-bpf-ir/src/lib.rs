@@ -375,8 +375,7 @@ mod tests {
 
     #[test]
     fn rejects_programs_over_the_instruction_budget() {
-        let mut instructions =
-            vec![Instruction::MovImm { dst: 0, imm: 0 }; MAX_INSTRUCTIONS + 1];
+        let mut instructions = vec![Instruction::MovImm { dst: 0, imm: 0 }; MAX_INSTRUCTIONS + 1];
         instructions.push(Instruction::Exit);
         assert!(matches!(
             program(instructions).validate(),
