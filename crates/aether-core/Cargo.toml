@@ -25,7 +25,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 blake3 = "1.5"
-wasmtime = { version = "=51.0.2", default-features = false, features = ["cranelift", "runtime", "std"] }
+wasmtime = { version = "=51.0.2", default-features = false, features = ["cranelift", "runtime", "std", "threads"] }
 
 [dev-dependencies]
 wat = "1.0"
