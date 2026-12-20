@@ -33,7 +33,7 @@ def test_native_gate_rejects_imports():
         "02080103656e7601660000"
         "03020100"
         "0503010001"
-        "071302066d656d6f7279020008636f6e76657267650000"
+        "071502066d656d6f7279020008636f6e76657267650000"
         "0a0601040041000b"
     )
     with pytest.raises(ValueError, match="policy"):
