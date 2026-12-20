@@ -2,7 +2,7 @@
 //!
 //! This module implements a checked dot product and optional Q16.48 scale.
 //! It does not implement softmax, masking, KV cache, or a fused GPU attention kernel.
-use crate::{ArithmeticError, Q16_48, FRACTIONAL_BITS};
+use crate::{ArithmeticError, FRACTIONAL_BITS, Q16_48};
 
 /// Computes floor(sum(lhs[i].raw * rhs[i].raw) / 2^48).
 ///
