@@ -1,6 +1,8 @@
 #![allow(unsafe_code)]
 // PyO3 0.22 proc-macros expand to unsafe operations in generated unsafe functions.
 #![allow(unsafe_op_in_unsafe_fn)]
+// PyO3 0.22 generated argument converters trigger this Clippy false positive.
+#![allow(clippy::useless_conversion)]
 //! Fuel-metered, capability-free Wasmtime execution for Aether-Forge.
 //! No WASI, clocks, random sources, filesystem, or network imports are linked.
 //! Determinism is scoped to this runtime/configuration and guest instruction set.
