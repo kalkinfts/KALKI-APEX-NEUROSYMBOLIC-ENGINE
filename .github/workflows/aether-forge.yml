@@ -4,17 +4,17 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
-
 concurrency:
   group: aether-forge-${{ github.ref }}
   cancel-in-progress: true
-
 jobs:
   verify:
     name: Verify Aether-Forge and existing workspace
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
     steps:
       - uses: actions/checkout@v4
         with:
@@ -58,7 +58,6 @@ jobs:
           path: assets/galaxy-topology.svg
           if-no-files-found: error
           retention-days: 14
-
   publish-telemetry:
     name: Publish read-only topology snapshot
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
