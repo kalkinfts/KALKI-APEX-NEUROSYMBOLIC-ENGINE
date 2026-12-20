@@ -5,26 +5,91 @@ on:
   pull_request:
 permissions:
   contents: read
+concurrency:
+  group: ci-v2-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 jobs:
   rust:
     runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - name: Bootstrap lockfiles when absent
+        run: |
+          if [ ! -f Cargo.lock ]; then cargo generate-lockfile --manifest-path Cargo.toml; fi
+          cargo generate-lockfile --manifest-path crates/aether-core/Cargo.toml
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all -- --check
-      - run: cargo test --workspace
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Format root workspace
+        run: cargo fmt --all -- --check
+      - name: Test root workspace
+        run: cargo test --workspace --locked
+      - name: Lint root workspace
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Format isolated Wasmtime C-ABI crate
+        run: cargo fmt --manifest-path crates/aether-core/Cargo.toml -- --check
+      - name: Test isolated Wasmtime C-ABI crate
+        run: cargo test --manifest-path crates/aether-core/Cargo.toml --locked
+      - name: Lint isolated Wasmtime C-ABI crate
+        run: cargo clippy --manifest-path crates/aether-core/Cargo.toml --all-targets --locked -- -D warnings
+      - name: Build native shared library
+        run: cargo build --manifest-path crates/aether-core/Cargo.toml --release --locked
+      - name: Compile and link C ABI example
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror \
+            -I crates/aether-core/include \
+            crates/aether-core/examples/native/main.c \
+            -L target/release -Wl,-rpath,"$GITHUB_WORKSPACE/target/release" \
+            -laether_core -o /tmp/aether-native
+      - name: Upload resolved Rust lockfiles
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-lockfiles-${{ github.sha }}
+          path: |
+            Cargo.lock
+            crates/aether-core/Cargo.lock
+          if-no-files-found: error
+          retention-days: 7
   python:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - name: Install package, build PyO3 extension, and test dependencies
+        run: python -m pip install -e ".[dev]"
+      - name: Run tests
+        run: pytest -q
+      - name: Run lint
+        run: ruff check --select E,F python tests
+      - name: Run AGES reference benchmark
+        if: matrix.python-version == '3.12'
+        run: PYTHONPATH=python python benchmarks/ages_reference.py --dim 8192 --steps 10
+  visualizer:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-node@v4
         with:
-          python-version: "3.12"
-          cache: pip
-      - run: python -m pip install -e ".[dev]"
-      - run: pytest -q
-      - run: ruff check --select E,F python tests
+          node-version: "22"
+      - name: Test topology generator
+        run: node --test visualizer/generate_galaxy.test.js
+      - name: Generate topology snapshot
+        run: node visualizer/generate_galaxy.js
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aether-forge-galaxy-${{ github.sha }}
+          path: assets/galaxy-topology.svg
+          if-no-files-found: error
+          retention-days: 14

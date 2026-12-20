@@ -1,25 +1,31 @@
 [build-system]
-requires = ["setuptools>=68"]
-build-backend = "setuptools.build_meta"
+requires = ["maturin>=1.7,<2"]
+build-backend = "maturin"
+
 [project]
 name = "kalki-apex-spec"
-version = "0.2.0"
+version = "0.4.0"
 description = "Reference semantics and specification helpers for KALKI APEX"
 requires-python = ">=3.11"
 license = { text = "MIT" }
 dependencies = ["z3-solver>=4.13,<5", "numpy>=1.26,<3"]
+
 [project.scripts]
 apex-spec-mine = "apex_spec.cli:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<9", "ruff>=0.6"]
-[tool.setuptools]
-package-dir = {"" = "python"}
-[tool.setuptools.packages.find]
-where = ["python"]
+
+[tool.maturin]
+manifest-path = "crates/aether-core/Cargo.toml"
+python-source = "python"
+module-name = "apex_spec.aether_forge.aether_core"
+python-packages = ["apex_spec"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
+
 [tool.ruff]
 line-length = 100
 target-version = "py311"

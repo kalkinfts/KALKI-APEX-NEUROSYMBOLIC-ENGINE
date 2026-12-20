@@ -1,0 +1,35 @@
+[workspace]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+version = "0.4.0"
+
+[workspace.lints.rust]
+unsafe_code = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+all = "warn"
+
+[package]
+name = "aether-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "aether_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+blake3 = "1.5"
+pyo3 = { version = "0.22", features = ["abi3-py311"] }
+wasmtime = { version = "=51.0.2", default-features = false, features = ["cranelift", "runtime", "std", "threads"] }
+
+[dev-dependencies]
+wat = "1.0"
+
+[lints]
+workspace = true

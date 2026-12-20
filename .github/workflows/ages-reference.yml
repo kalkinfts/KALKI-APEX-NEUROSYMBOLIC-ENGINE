@@ -1,29 +1,20 @@
-name: AGES Tri-Fold Reference CI
-
+name: AGES scheduled reference benchmark
 on:
-  push:
-    branches: [main, "trifold/**"]
-  pull_request:
-    branches: [main]
-
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
 permissions:
   contents: read
-
 jobs:
-  reference-tests:
+  reference-benchmark:
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        python-version: ["3.11", "3.12"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: "3.12"
           cache: pip
-      - name: Install package and test dependencies
+      - name: Install package and benchmark dependencies
         run: python -m pip install -e ".[dev]"
-      - name: Run AGES tests
-        run: pytest -q
-      - name: Run local reference benchmark (no speedup gate)
+      - name: Run AGES reference benchmark
         run: PYTHONPATH=python python benchmarks/ages_reference.py --dim 8192 --steps 10
