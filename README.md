@@ -22,7 +22,7 @@ KALKI APEX is a free-first open-source research project exploring conservative P
 
 The image is a static Git-ref snapshot, not CI health or proof of merge compatibility.
 
-See [Aether-Forge implementation and security boundaries](docs/AETHER_FORGE.md) and the [DIVINE Observe → Think → Search → Act operating protocol](docs/DIVINE_PROTOCOL.md). The DIVINE watcher records CI failures and external incident signals as GitHub issues; LLM investigation and code changes still require an active authorized session.
+See [Aether-Forge implementation and security boundaries](docs/AETHER_FORGE.md), the [DIVINE Observe → Think → Search → Act operating protocol](docs/DIVINE_PROTOCOL.md), and the [agent operating contract](AGENTS.md). The DIVINE watcher records CI failures and external incident signals as GitHub issues; LLM investigation and code changes still require an active authorized session.
 
 ## Development
 
