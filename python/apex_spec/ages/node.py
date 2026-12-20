@@ -38,7 +38,8 @@ class ApexTrifoldingNode:
         w_gold = self.weights.copy()
         w_energy = self.weights - lr * gradient
         air_weight, gold_weight, energy_weight = self.governor.mixing_weights(snr_db)
-        self.weights = (air_weight * w_air + gold_weight * w_gold + energy_weight * w_energy).astype(np.float32)
+        merged = air_weight * w_air + gold_weight * w_gold + energy_weight * w_energy
+        self.weights = merged.astype(np.float32)
         payload_bits = int(packet.indices.size * 48)
         estimate = self.governor.estimate(payload_bits, snr_db, frequency_hz)
         commit = self.gold.commit_state(self.weights, step_idx)
