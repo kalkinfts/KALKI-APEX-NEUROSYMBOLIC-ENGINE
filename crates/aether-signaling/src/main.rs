@@ -28,8 +28,8 @@ async fn main() {
     let token = env::var("AETHER_SIGNALING_TOKEN")
         .expect("AETHER_SIGNALING_TOKEN must be set to a high-entropy secret");
     assert!(
-        token.len() >= 32,
-        "signaling token must be at least 32 bytes"
+        token.len() >= 43,
+        "signaling token must encode at least 32 random bytes as unpadded base64url"
     );
     assert!(
         token.bytes().all(|byte| {
