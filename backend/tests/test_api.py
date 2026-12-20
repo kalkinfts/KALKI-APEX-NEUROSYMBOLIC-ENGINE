@@ -125,3 +125,19 @@ def test_order_request_does_not_charge(client_factory):
 
 def test_private_api_requires_auth(client_factory):
     assert client_factory().get("/api/cases").status_code == 401
+
+
+def test_production_fails_closed_without_secure_cookie(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("COOKIE_SECURE", "false")
+    monkeypatch.setenv("ALLOWED_HOSTS", "example.com")
+    with pytest.raises(RuntimeError, match="COOKIE_SECURE=true"):
+        create_app(secret_key="production-secret-key-long-enough-123456")
+
+
+def test_production_fails_closed_without_host_allowlist(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("COOKIE_SECURE", "true")
+    monkeypatch.delenv("ALLOWED_HOSTS", raising=False)
+    with pytest.raises(RuntimeError, match="ALLOWED_HOSTS"):
+        create_app(secret_key="production-secret-key-long-enough-123456")
