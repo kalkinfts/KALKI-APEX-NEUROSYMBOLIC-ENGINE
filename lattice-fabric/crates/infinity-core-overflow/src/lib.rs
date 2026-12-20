@@ -171,10 +171,11 @@ impl OverflowMatrix {
         file.sync_data()?;
 
         let item: Arc<[u8]> = Arc::from(payload);
-        self.queue
-            .push(item)
-            .map_err(|_| OverflowError::QueueFull)?;
-        self.queued_bytes.store(next_queued, Ordering::Release);
+        self.queued_bytes.fetch_add(payload.len(), Ordering::AcqRel);
+        if let Err(item) = self.queue.push(item) {
+            self.queued_bytes.fetch_sub(item.len(), Ordering::AcqRel);
+            return Err(OverflowError::QueueFull);
+        }
 
         Ok(IngestReceipt {
             digest,
