@@ -260,7 +260,9 @@ func (s RunscSandbox) Execute(ctx context.Context, e Event) ([]byte, error) {
 	input := filepath.Join(inputDir, "event.json")
 	output := filepath.Join(outputDir, "result.json")
 	if err = os.WriteFile(input, e.Payload, 0400); err != nil { return nil, err }
-	if err = os.WriteFile(output, []byte{}, 0600); err != nil { return nil, err }
+	if err = os.Chown(input, 65532, 65532); err != nil { return nil, err }
+	if err = os.Chmod(outputDir, 0700); err != nil { return nil, err }
+	if err = os.Chown(outputDir, 65532, 65532); err != nil { return nil, err }
 
 	// The rootfs and connector executable are provisioned by the administrator.
 	// The only guest-writable mount is this job's bounded output directory.
