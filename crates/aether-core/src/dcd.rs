@@ -122,7 +122,10 @@ impl ExtentPool {
         if new_host.is_empty() || new_host.len() > 128 || !new_host.is_ascii() {
             return Err(DcdError::InvalidHost);
         }
-        let owner = self\n            .owners\n            .get(&lease.extent_id)\n            .ok_or(DcdError::UnknownExtent)?;
+        let owner = self
+            .owners
+            .get(&lease.extent_id)
+            .ok_or(DcdError::UnknownExtent)?;
         if owner.host_id != lease.host_id || owner.generation != lease.generation {
             return Err(DcdError::LeaseMismatch);
         }
