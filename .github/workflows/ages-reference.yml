@@ -24,6 +24,6 @@ jobs:
       - name: Install package and test dependencies
         run: python -m pip install -e ".[dev]"
       - name: Run AGES tests
-        run: pytest -q tests/test_ages.py
+        run: pytest -q
       - name: Run local reference benchmark (no speedup gate)
         run: PYTHONPATH=python python benchmarks/ages_reference.py --dim 8192 --steps 10
