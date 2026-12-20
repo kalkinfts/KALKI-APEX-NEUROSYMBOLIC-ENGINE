@@ -4,6 +4,8 @@ These Git branches were created before further DVDE changes. Each points to the 
 
 | Workstream | Restore branch | Source branch |
 |---|---|---|
+| Main baseline | backup/2026-12-20-main | main |
+| Sovereign P2P proof base | backup/2026-12-20-pr4 | aether-forge/sovereign-p2p-proof |
 | INFINITY FUSED foundation | backup/2026-12-20-pr6 | infinity-fused/full-stack-foundation |
 | Savings/admin hardening | backup/2026-12-20-pr7 | infinity-fused/savings-admin-hardening |
 | Regional proof mesh + BPF IR | backup/2026-12-20-pr8 | infinity-everywhere/uk-regional-proof-mesh |
