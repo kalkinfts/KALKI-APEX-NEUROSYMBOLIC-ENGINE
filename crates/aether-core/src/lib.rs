@@ -40,7 +40,10 @@ fn execute_inner(
     config.consume_fuel(true);
     config.cranelift_nan_canonicalization(true);
     config.wasm_simd(false);
-    let engine = Engine::new(&config).map_err(|_| -4)?;
+    let engine = Engine::new(&config).map_err(|error| {
+        eprintln!("Wasmtime engine initialization failed: {error}");
+        -4
+    })?;
     let module = Module::from_binary(&engine, wasm_bytes).map_err(|_| -5)?;
     let limits = StoreLimitsBuilder::new()
         .memory_size(memory_limit_bytes)
