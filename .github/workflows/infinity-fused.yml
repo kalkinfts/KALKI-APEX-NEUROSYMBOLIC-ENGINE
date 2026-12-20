@@ -22,4 +22,6 @@ jobs:
       - run: ruff check --select F backend/app backend/tests
       - name: Validate frontend JavaScript syntax
         run: node --check frontend/app.js
+      - name: Validate Vercel configuration
+        run: python -m json.tool vercel.json > /dev/null
       - run: pip-audit -r backend/requirements-dev.txt
