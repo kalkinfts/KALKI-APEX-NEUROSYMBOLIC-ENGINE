@@ -204,3 +204,12 @@ def test_savings_goal_initial_progress_cannot_exceed_target(client_factory):
         json={"title": "Reserve", "target_minor": 100, "current_minor": 101},
     )
     assert response.status_code == 422
+
+
+def test_logout_revokes_server_side_session(client_factory):
+    client = client_factory()
+    token = csrf(client)
+    assert signup(client, "session@example.com", token).status_code == 201
+    assert client.get("/api/me").status_code == 200
+    assert client.post("/api/auth/logout", headers={"X-CSRF-Token": token}).status_code == 200
+    assert client.get("/api/me").status_code == 401
