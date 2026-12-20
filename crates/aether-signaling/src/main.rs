@@ -31,6 +31,10 @@ async fn main() {
         token.len() >= 32,
         "signaling token must be at least 32 bytes"
     );
+    assert!(
+        token.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'),
+        "signaling token must use base64url-safe characters for browser subprotocol auth"
+    );
     let state = AppState {
         rooms: Arc::new(Mutex::new(HashMap::new())),
         token: Arc::new(token),
@@ -78,6 +82,7 @@ async fn signal(
     Ok(ws
         .max_message_size(MAX_SIGNAL_BYTES)
         .max_frame_size(MAX_SIGNAL_BYTES)
+        .protocols(["aether-forge.v1"])
         .on_upgrade(move |socket| handle_socket(socket, room, state, sender)))
 }
 
@@ -89,11 +94,15 @@ fn valid_room(room: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-fn authorized(headers: &HeaderMap, expected: &str) -> bool {
-    let Some(value) = headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok()) else {
-        return false;
-    };
-    let Some(provided) = value.strip_prefix("Bearer ") else {
+fn authorized(headers: &HeaderMap, requested_protocols: &[String], expected: &str) -> bool {
+    let header_token = headers
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "));
+    let browser_token = requested_protocols
+        .iter()
+        .find_map(|protocol| protocol.strip_prefix("aether-forge.bearer."));
+    let Some(provided) = header_token.or(browser_token) else {
         return false;
     };
     provided.as_bytes().ct_eq(expected.as_bytes()).unwrap_u8() == 1
