@@ -32,7 +32,9 @@ async fn main() {
         "signaling token must be at least 32 bytes"
     );
     assert!(
-        token.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'),
+        token.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'
+        }),
         "signaling token must use base64url-safe characters for browser subprotocol auth"
     );
     let state = AppState {
