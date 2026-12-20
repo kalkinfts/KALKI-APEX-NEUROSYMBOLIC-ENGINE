@@ -229,30 +229,92 @@ type Sandbox interface { Execute(context.Context, Event) ([]byte, error) }
 type RunscSandbox struct { cfg Config }
 
 func (s RunscSandbox) Execute(ctx context.Context, e Event) ([]byte, error) {
-	if strings.ContainsAny(e.ID, "/\\") || len(e.ID) != 64 { return nil, errors.New("invalid event id") }
+	if strings.ContainsAny(e.ID, "/\\\\") || len(e.ID) != 64 {
+		return nil, errors.New("invalid event id")
+	}
 	if err := os.MkdirAll(s.cfg.JobRoot, 0700); err != nil { return nil, err }
 	if err := os.MkdirAll(s.cfg.RunscRoot, 0700); err != nil { return nil, err }
-	jobDir := filepath.Join(s.cfg.JobRoot, e.ID)
-	if err := os.Mkdir(jobDir, 0700); err != nil && !errors.Is(err, os.ErrExist) { return nil, err }
+	jobDir, err := os.MkdirTemp(s.cfg.JobRoot, e.ID+"-")
+	if err != nil { return nil, err }
 	defer os.RemoveAll(jobDir)
-	input := filepath.Join(jobDir, "input.json")
-	if err := os.WriteFile(input, e.Payload, 0400); err != nil { return nil, err }
-	output := filepath.Join(jobDir, "result.json")
-	if err := os.WriteFile(output, []byte{}, 0600); err != nil { return nil, err }
-	// The OCI bundle is generated from a trusted, administrator-owned template.
-	// This process only starts a preinstalled connector; webhook content is data.
-	bundle := strings.TrimSpace(os.Getenv("KALKI_OCI_BUNDLE"))
-	if bundle == "" { return nil, errors.New("KALKI_OCI_BUNDLE must reference a reviewed OCI bundle") }
+
+	inputDir := filepath.Join(jobDir, "input")
+	outputDir := filepath.Join(jobDir, "output")
+	if err = os.Mkdir(inputDir, 0700); err != nil { return nil, err }
+	if err = os.Mkdir(outputDir, 0700); err != nil { return nil, err }
+	input := filepath.Join(inputDir, "event.json")
+	output := filepath.Join(outputDir, "result.json")
+	if err = os.WriteFile(input, e.Payload, 0400); err != nil { return nil, err }
+	if err = os.WriteFile(output, []byte{}, 0600); err != nil { return nil, err }
+
+	// The rootfs and connector executable are provisioned by the administrator.
+	// The only guest-writable mount is this job's bounded output directory.
+	for _, required := range []string{
+		filepath.Join(s.cfg.RootFS, "usr/local/bin/kalki-connector"),
+		filepath.Join(s.cfg.RootFS, "run/kalki/input.json"),
+		filepath.Join(s.cfg.RootFS, "run/kalki/out"),
+	} {
+		if _, statErr := os.Stat(required); statErr != nil {
+			return nil, fmt.Errorf("connector rootfs missing required path %s: %w", required, statErr)
+		}
+	}
+	if err = os.Symlink(s.cfg.RootFS, filepath.Join(jobDir, "rootfs")); err != nil { return nil, err }
+	spec := map[string]any{
+		"ociVersion": "1.0.2",
+		"process": map[string]any{
+			"terminal": false,
+			"user": map[string]any{"uid": 65532, "gid": 65532},
+			"args": []string{"/usr/local/bin/kalki-connector", "--input", "/run/kalki/input.json", "--output", "/run/kalki/out/result.json"},
+			"env": []string{"PATH=/usr/bin:/bin", "HOME=/nonexistent"},
+			"cwd": "/",
+			"capabilities": map[string]any{"bounding":[]string{}, "effective":[]string{}, "inheritable":[]string{}, "permitted":[]string{}, "ambient":[]string{}},
+			"noNewPrivileges": true,
+			"rlimits": []map[string]any{
+				{"type":"RLIMIT_CPU","hard":20,"soft":15},
+				{"type":"RLIMIT_FSIZE","hard":1048576,"soft":1048576},
+				{"type":"RLIMIT_NOFILE","hard":64,"soft":64},
+				{"type":"RLIMIT_NPROC","hard":32,"soft":32},
+			},
+		},
+		"root": map[string]any{"path":"rootfs","readonly":true},
+		"hostname": "kalki-sandbox",
+		"mounts": []map[string]any{
+			{"destination":"/proc","type":"proc","source":"proc","options":[]string{"nosuid","noexec","nodev"}},
+			{"destination":"/tmp","type":"tmpfs","source":"tmpfs","options":[]string{"nosuid","noexec","nodev","size=16m"}},
+			{"destination":"/run/kalki/input.json","type":"bind","source":input,"options":[]string{"rbind","ro","nosuid","nodev","noexec"}},
+			{"destination":"/run/kalki/out","type":"bind","source":outputDir,"options":[]string{"rbind","rw","nosuid","nodev","noexec"}},
+		},
+		"linux": map[string]any{
+			"namespaces": []map[string]any{{"type":"pid"},{"type":"ipc"},{"type":"uts"},{"type":"mount"},{"type":"network"}},
+			"resources": map[string]any{
+				"memory": map[string]any{"limit":268435456,"swap":268435456},
+				"cpu": map[string]any{"quota":50000,"period":100000},
+				"pids": map[string]any{"limit":32},
+			},
+		},
+	}
+	configBytes, err := json.Marshal(spec)
+	if err != nil { return nil, err }
+	if err = os.WriteFile(filepath.Join(jobDir,"config.json"),configBytes,0600); err != nil { return nil, err }
+
 	containerID := "kalki-" + e.ID
-	run := exec.CommandContext(ctx, s.cfg.RunscPath, "--root", s.cfg.RunscRoot, "run", "--bundle", bundle, containerID)
+	// Clear only stale state for this deterministic job ID, then execute the
+	// reviewed connector image. Webhook data is mounted read-only and is never
+	// interpreted as a command or used to construct argv.
+	_ = exec.Command(s.cfg.RunscPath,"--root",s.cfg.RunscRoot,"delete","--force",containerID).Run()
+	run := exec.CommandContext(ctx,s.cfg.RunscPath,"--root",s.cfg.RunscRoot,"run","--bundle",jobDir,containerID)
 	run.Env = []string{"PATH=/usr/bin:/bin"}
 	var stderr limitedBuffer
 	run.Stderr = &stderr
-	if err := run.Run(); err != nil { return nil, fmt.Errorf("gVisor execution failed: %w: %s", err, stderr.String()) }
+	if err = run.Run(); err != nil {
+		_ = exec.Command(s.cfg.RunscPath,"--root",s.cfg.RunscRoot,"delete","--force",containerID).Run()
+		return nil,fmt.Errorf("gVisor execution failed: %w: %s",err,stderr.String())
+	}
+	_ = exec.Command(s.cfg.RunscPath,"--root",s.cfg.RunscRoot,"delete","--force",containerID).Run()
 	result, err := os.ReadFile(output)
 	if err != nil { return nil, err }
-	if len(result) > maxResultBytes { return nil, errors.New("sandbox result exceeds 1 MiB") }
-	return result, nil
+	if len(result)>maxResultBytes { return nil,errors.New("sandbox result exceeds 1 MiB") }
+	return result,nil
 }
 
 type limitedBuffer struct { b []byte }
