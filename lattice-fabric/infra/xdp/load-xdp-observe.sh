@@ -12,7 +12,7 @@ case "$MODE" in
   *) echo "XDP_MODE must be skb (safe generic default) or drv (native driver)" >&2; exit 2 ;;
 esac
 
-for cmd in clang ip bpftool; do
+for cmd in clang ip; do
   command -v "$cmd" >/dev/null 2>&1 || { echo "missing required command: $cmd" >&2; exit 1; }
 done
 
