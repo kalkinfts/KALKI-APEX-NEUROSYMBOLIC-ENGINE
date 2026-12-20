@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/apex-ir", "crates/apex-cli", "crates/apex-egraph", "crates/aether-signaling"]
+members = ["crates/apex-ir", "crates/apex-cli", "crates/apex-egraph", "crates/aether-signaling", "crates/apex-bpf-ir"]
 exclude = ["crates/aether-core"]
 
 [workspace.package]
