@@ -1,0 +1,12 @@
+[package]
+name = "apex-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Command-line Python syntax inspection tool for KALKI APEX"
+
+[dependencies]
+apex-ir = { path = "../apex-ir" }
+
+[lints]
+workspace = true
