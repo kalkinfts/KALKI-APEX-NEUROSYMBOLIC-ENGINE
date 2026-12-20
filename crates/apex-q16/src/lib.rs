@@ -48,21 +48,15 @@ impl Q16 {
 
 /// Row-major C[M,N] = A[M,K] * B[K,N].
 /// Each output uses the exact sequential k=0..K-1 accumulation order.
-pub fn matmul(
-    a: &[Q16],
-    b: &[Q16],
-    m: usize,
-    n: usize,
-    k: usize,
-) -> Result<Vec<Q16>, ShapeError> {
+pub fn matmul(a: &[Q16], b: &[Q16], m: usize, n: usize, k: usize) -> Result<Vec<Q16>, ShapeError> {
     let a_len = m.checked_mul(k).ok_or(ShapeError::DimensionOverflow)?;
     let b_len = k.checked_mul(n).ok_or(ShapeError::DimensionOverflow)?;
     let c_len = m.checked_mul(n).ok_or(ShapeError::DimensionOverflow)?;
     if a.len() != a_len {
-        return Err(ShapeError::LeftLength { expected: a_len, actual: a.len() });
+        return Err(ShapeError::LeftLength {\n            expected: a_len,\n            actual: a.len(),\n        });
     }
     if b.len() != b_len {
-        return Err(ShapeError::RightLength { expected: b_len, actual: b.len() });
+        return Err(ShapeError::RightLength {\n            expected: b_len,\n            actual: b.len(),\n        });
     }
 
     let mut c = vec![Q16::ZERO; c_len];
@@ -70,9 +64,7 @@ pub fn matmul(
         for col in 0..n {
             let mut acc = Q16::ZERO;
             for inner in 0..k {
-                acc = acc.wrapping_add(
-                    a[row * k + inner].wrapping_mul_floor(b[inner * n + col]),
-                );
+                acc = acc.wrapping_add(a[row * k + inner].wrapping_mul_floor(b[inner * n + col]));
             }
             c[row * n + col] = acc;
         }
@@ -92,15 +84,14 @@ mod tests {
     fn one_and_fraction_products_are_exact() {
         assert_eq!(Q16::ONE.wrapping_mul_floor(Q16::ONE), Q16::ONE);
         assert_eq!(
-            Q16::from_raw(32_768).wrapping_mul_floor(Q16::from_raw(32_768)).raw(),
-            16_384
+            Q16::from_raw(32_768)\n                .wrapping_mul_floor(Q16::from_raw(32_768))\n                .raw(),\n            16_384
         );
     }
 
     #[test]
     fn negative_products_use_floor_not_truncation() {
         assert_eq!(Q16::from_raw(-1).wrapping_mul_floor(Q16::ONE).raw(), -1);
-        assert_eq!(Q16::from_raw(-1).wrapping_mul_floor(Q16::from_raw(1)).raw(), -1);
+        assert_eq!(\n            Q16::from_raw(-1).wrapping_mul_floor(Q16::from_raw(1)).raw(),\n            -1\n        );
     }
 
     #[test]
@@ -108,33 +99,28 @@ mod tests {
         let values = [i32::MIN, i32::MIN + 1, -65_537, -1, 0, 1, 65_537, i32::MAX];
         for &a in &values {
             for &b in &values {
-                assert_eq!(Q16::from_raw(a).wrapping_mul_floor(Q16::from_raw(b)).raw(),
-                           reference_mul(a, b), "a={a}, b={b}");
+                assert_eq!(\n                    Q16::from_raw(a).wrapping_mul_floor(Q16::from_raw(b)).raw(),\n                    reference_mul(a, b),\n                    "a={a}, b={b}"\n                );
             }
         }
     }
 
     #[test]
     fn wrapping_add_is_modulo_two_to_32() {
-        assert_eq!(Q16::from_raw(i32::MAX).wrapping_add(Q16::from_raw(1)).raw(), i32::MIN);
+        assert_eq!(\n            Q16::from_raw(i32::MAX).wrapping_add(Q16::from_raw(1)).raw(),\n            i32::MIN\n        );
     }
 
     #[test]
     fn matrix_product_uses_sequential_accumulation() {
-        let a = [Q16::ONE, Q16::from_integer(2), Q16::from_integer(3), Q16::ONE];
-        let b = [Q16::ONE, Q16::from_integer(4), Q16::from_integer(2), Q16::ONE];
+        let a = [\n            Q16::ONE,\n            Q16::from_integer(2),\n            Q16::from_integer(3),\n            Q16::ONE,\n        ];\n        let b = [\n            Q16::ONE,\n            Q16::from_integer(4),\n            Q16::from_integer(2),\n            Q16::ONE,\n        ];
         let c = matmul(&a, &b, 2, 2, 2).unwrap();
-        assert_eq!(c, vec![
-            Q16::from_integer(5), Q16::from_integer(6),
-            Q16::from_integer(5), Q16::from_integer(13),
-        ]);
+        assert_eq!(\n            c,\n            vec![\n                Q16::from_integer(5),\n                Q16::from_integer(6),\n                Q16::from_integer(5),\n                Q16::from_integer(13),\n            ]\n        );
     }
 
     #[test]
     fn rejects_wrong_matrix_shapes() {
         assert_eq!(
             matmul(&[Q16::ONE], &[], 1, 2, 1),
-            Err(ShapeError::RightLength { expected: 2, actual: 0 })
+            Err(ShapeError::RightLength {\n                expected: 2,\n                actual: 0\n            })
         );
     }
 
