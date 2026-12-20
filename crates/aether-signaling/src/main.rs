@@ -32,9 +32,9 @@ async fn main() {
         "signaling token must encode at least 32 random bytes as unpadded base64url"
     );
     assert!(
-        token.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'
-        }),
+        token
+            .bytes()
+            .all(|byte| { byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_' }),
         "signaling token must use base64url-safe characters for browser subprotocol auth"
     );
     let state = AppState {
