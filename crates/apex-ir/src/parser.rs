@@ -173,9 +173,7 @@ mod tests {
             ControlFlow::While { body, .. } => {
                 kinds.contains(&"while") || contains_kinds(body, kinds)
             }
-            ControlFlow::For { body, .. } => {
-                kinds.contains(&"for") || contains_kinds(body, kinds)
-            }
+            ControlFlow::For { body, .. } => kinds.contains(&"for") || contains_kinds(body, kinds),
             ControlFlow::Block(items) => items.iter().any(|child| contains_kinds(child, kinds)),
             ControlFlow::Unsupported { children, .. } => {
                 children.iter().any(|child| contains_kinds(child, kinds))
