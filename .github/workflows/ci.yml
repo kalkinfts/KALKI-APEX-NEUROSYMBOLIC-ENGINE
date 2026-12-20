@@ -15,21 +15,25 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - name: Resolve reproducible Rust dependency graphs
+        run: |
+          cargo generate-lockfile --manifest-path Cargo.toml
+          cargo generate-lockfile --manifest-path crates/aether-core/Cargo.toml
       - uses: Swatinem/rust-cache@v2
       - name: Format root workspace
         run: cargo fmt --all -- --check
       - name: Test root workspace
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
       - name: Lint root workspace
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Format isolated Wasmtime C-ABI crate
         run: cargo fmt --manifest-path crates/aether-core/Cargo.toml -- --check
       - name: Test isolated Wasmtime C-ABI crate
-        run: cargo test --manifest-path crates/aether-core/Cargo.toml
+        run: cargo test --manifest-path crates/aether-core/Cargo.toml --locked
       - name: Lint isolated Wasmtime C-ABI crate
-        run: cargo clippy --manifest-path crates/aether-core/Cargo.toml --all-targets -- -D warnings
+        run: cargo clippy --manifest-path crates/aether-core/Cargo.toml --all-targets --locked -- -D warnings
       - name: Build native shared library
-        run: cargo build --manifest-path crates/aether-core/Cargo.toml --release
+        run: cargo build --manifest-path crates/aether-core/Cargo.toml --release --locked
       - name: Compile and link C ABI example
         run: |
           cc -std=c11 -Wall -Wextra -Werror \
@@ -37,6 +41,15 @@ jobs:
             crates/aether-core/examples/native/main.c \
             -L target/release -Wl,-rpath,"$GITHUB_WORKSPACE/target/release" \
             -laether_core -o /tmp/aether-native
+      - name: Upload resolved Rust lockfiles
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-lockfiles-${{ github.sha }}
+          path: |
+            Cargo.lock
+            crates/aether-core/Cargo.lock
+          if-no-files-found: error
+          retention-days: 7
   python:
     runs-on: ubuntu-latest
     strategy:
