@@ -3,9 +3,7 @@
 //! This crate is not connected to Python execution semantics. Rewrites are
 //! valid only for the mathematical expression language defined below.
 
-use egg::{
-    define_language, rewrite, Extractor, RecExpr, Rewrite, Runner, Symbol, EGraph, AstSize,
-};
+use egg::{AstSize, Extractor, RecExpr, Rewrite, Runner, Symbol, define_language, rewrite};
 
 define_language! {
     pub enum Math {
