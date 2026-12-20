@@ -3,8 +3,9 @@ use futures::StreamExt;
 use libp2p::{
     gossipsub, identity,
     kad::{store::MemoryStore, Behaviour as Kademlia},
-    noise, tcp, yamux, PeerId, Swarm, SwarmBuilder,
+    noise,
     swarm::NetworkBehaviour,
+    tcp, yamux, PeerId, Swarm, SwarmBuilder,
 };
 use std::time::Duration;
 
@@ -21,17 +22,22 @@ async fn main() -> Result<()> {
     let topic = gossipsub::IdentTopic::new("lattice.compute.bid.v1");
     let mut swarm: Swarm<MeshBehaviour> = SwarmBuilder::with_new_identity()
         .with_tokio()
-        .with_tcp(tcp::Config::default(), noise::Config::new, yamux::Config::default)?
+        .with_tcp(
+            tcp::Config::default(),
+            noise::Config::new,
+            yamux::Config::default,
+        )?
         .with_behaviour(|key| {
             let peer = PeerId::from(key.public());
             let kad = Kademlia::new(peer, MemoryStore::new(peer));
             let cfg = gossipsub::ConfigBuilder::default()
                 .heartbeat_interval(Duration::from_millis(250))
                 .validation_mode(gossipsub::ValidationMode::Strict)
-                .build().expect("valid gossipsub config");
-            let mut gossip = gossipsub::Behaviour::new(
-                gossipsub::MessageAuthenticity::Signed(key.clone()), cfg
-            ).expect("valid gossipsub behaviour");
+                .build()
+                .expect("valid gossipsub config");
+            let mut gossip =
+                gossipsub::Behaviour::new(gossipsub::MessageAuthenticity::Signed(key.clone()), cfg)
+                    .expect("valid gossipsub behaviour");
             gossip.subscribe(&topic).expect("subscribe to bid topic");
             MeshBehaviour { kad, gossip }
         })?
