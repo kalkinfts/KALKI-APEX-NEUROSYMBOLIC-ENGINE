@@ -1,7 +1,7 @@
 use thiserror::Error;
 use wasmtime::{Config, Engine, Linker, Module, Store};
 
-#[derive(Debug, Error)]
+#[derive(Debug, Error, PartialEq, Eq)]
 pub enum RunnerError {
     #[error("invalid Wasm module: {0}")]
     Module(String),
