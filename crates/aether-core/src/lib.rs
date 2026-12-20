@@ -179,7 +179,10 @@ mod tests {
             aether_execute_and_converge(wasm.as_ptr(), wasm.len(), 100_000, 65_536, &mut output)
         };
         assert_eq!(status, 0);
-        assert_eq!(output.exit_code, 1, "memory.grow must fail at the configured cap");
+        assert_eq!(
+            output.exit_code, 1,
+            "memory.grow must fail at the configured cap"
+        );
         assert_eq!(output.memory_bytes, 65_536);
     }
 
