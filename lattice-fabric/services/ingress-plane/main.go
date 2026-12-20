@@ -196,7 +196,7 @@ func (p *Plane) publishOutbox(ctx context.Context) error {
 		FROM webhook_outbox o JOIN webhook_events e USING(event_id)
 		WHERE o.published_at IS NULL AND o.available_at <= now()
 		ORDER BY o.available_at,e.created_at
-		FOR UPDATE OF o SKIP LOCKED LIMIT 100`)
+		LIMIT 100 FOR UPDATE OF o SKIP LOCKED`)
 	if err != nil { return err }
 	var events []Event
 	for rows.Next() {
@@ -211,7 +211,9 @@ func (p *Plane) publishOutbox(ctx context.Context) error {
 		if marshalErr != nil { return marshalErr }
 		_, pubErr := p.js.Publish(subjectName, data, nats.MsgId(e.ID), nats.Context(ctx))
 		if pubErr != nil {
-			_, _ = tx.Exec(ctx, "UPDATE webhook_outbox SET attempts=attempts+1, available_at=now()+LEAST(interval '60 seconds', interval '1 second' * power(2,LEAST(attempts,6))) WHERE event_id=$1", e.ID)
+			_, updateErr := tx.Exec(ctx, "UPDATE webhook_outbox SET attempts=attempts+1, available_at=now()+LEAST(interval '60 seconds', interval '1 second' * power(2,LEAST(attempts,6))) WHERE event_id=$1", e.ID)
+			if updateErr != nil { return updateErr }
+			if commitErr := tx.Commit(ctx); commitErr != nil { return commitErr }
 			return pubErr
 		}
 		_, err = tx.Exec(ctx, "UPDATE webhook_outbox SET published_at=now(),attempts=attempts+1 WHERE event_id=$1", e.ID)
