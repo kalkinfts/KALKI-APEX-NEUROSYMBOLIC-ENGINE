@@ -10,7 +10,7 @@
 6. Python helpers provide reference slicing semantics, low-confidence issue-spec candidates, and Z3 formula checks.
 7. GitHub Actions can produce a JSON artifact from issue descriptions labelled `spec-mining`.
 
-## Deliberate separation
+## AGES Tri-Fold research subsystem\n\nThe optional Python AGES package provides deterministic Top-k/error-feedback experiments, a SHA-256 hash-linked state ledger, and first-order link/energy estimates. It is deliberately marked single-process simulation. An optional Triton kernel dequantizes INT4 from CUDA-resident buffers; host/CXL DMA and GPUDirect RDMA remain out of scope. See docs/AGES_TRIFOLD.md.\n\n## Deliberate separation
 
 The e-graph language is not connected to Python source semantics. Its rewrite rules must not be applied to arbitrary Python programs until a sound lowering pass establishes type, side-effect, exception, and overflow semantics.
 
