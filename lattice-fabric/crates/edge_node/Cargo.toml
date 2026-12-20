@@ -1,0 +1,10 @@
+[package]
+name = "lattice-edge-node"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+anyhow = "1"
+futures = "0.3"
+libp2p = { version = "0.54", features = ["tokio", "tcp", "tls", "noise", "yamux", "gossipsub", "kad", "macros"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
