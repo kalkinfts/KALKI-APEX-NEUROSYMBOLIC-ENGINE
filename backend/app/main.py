@@ -121,6 +121,8 @@ def create_app(database_url=None,secret_key=None,admin_user_ids=None):
     signer=URLSafeTimedSerializer(secret,salt="infinity-fused-session-v1")
     admin_ids={str(x).strip() for x in (admin_user_ids if admin_user_ids is not None else os.getenv('ADMIN_USER_IDS','').split(',')) if str(x).strip()}
     secure=os.getenv("COOKIE_SECURE","false").lower()=="true"
+    if env=="production" and not secure:
+        raise RuntimeError("COOKIE_SECURE=true is required in production.")
     session_name="infinity_session"
     csrf_name="infinity_csrf"
 
@@ -133,6 +135,8 @@ def create_app(database_url=None,secret_key=None,admin_user_ids=None):
     app=FastAPI(title="INFINITY FUSED API",version="0.1.0",docs_url=None if env=="production" else "/api/docs",redoc_url=None,lifespan=lifespan)
     app.state.engine=engine
     hosts=[x.strip() for x in os.getenv("ALLOWED_HOSTS","").split(",") if x.strip()]
+    if env=="production" and not hosts:
+        raise RuntimeError("ALLOWED_HOSTS must be configured in production.")
     if hosts:
         app.add_middleware(TrustedHostMiddleware,allowed_hosts=hosts)
 
