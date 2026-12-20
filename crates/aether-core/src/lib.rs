@@ -39,7 +39,6 @@ fn execute_inner(
     let mut config = Config::new();
     config.consume_fuel(true);
     config.cranelift_nan_canonicalization(true);
-    config.wasm_threads(false);
     config.wasm_simd(false);
     let engine = Engine::new(&config).map_err(|_| -4)?;
     let module = Module::from_binary(&engine, wasm_bytes).map_err(|_| -5)?;
