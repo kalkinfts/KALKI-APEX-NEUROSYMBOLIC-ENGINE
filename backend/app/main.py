@@ -320,6 +320,8 @@ def create_app(database_url=None,secret_key=None,admin_user_ids=None):
 
     @app.post("/api/savings-goals",status_code=201,dependencies=[Depends(csrf_dep)])
     def create_savings_goal(data:SavingsGoalInput,user=Depends(user_dep),db:Session=Depends(db_dep)):
+        if data.current_minor>data.target_minor:
+            raise HTTPException(422,"Current savings cannot exceed the target.")
         item=SavingsGoal(user_id=user.id,**data.model_dump())
         db.add(item); db.flush(); audit(db,user.id,"savings_goal.created",item.id,{})
         db.commit(); db.refresh(item)
