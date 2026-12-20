@@ -5,6 +5,9 @@ on:
   pull_request:
 permissions:
   contents: read
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 jobs:
   rust:
     runs-on: ubuntu-latest
@@ -20,6 +23,8 @@ jobs:
           if [ ! -f Cargo.lock ]; then cargo generate-lockfile --manifest-path Cargo.toml; fi
           if [ ! -f crates/aether-core/Cargo.lock ]; then cargo generate-lockfile --manifest-path crates/aether-core/Cargo.toml; fi
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Format root workspace
         run: cargo fmt --all -- --check
       - name: Test root workspace
