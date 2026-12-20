@@ -13,7 +13,7 @@
 1. Install Python 3.12 or newer.
 2. Run: pip install -r backend/requirements.txt
 3. Set APP_SECRET_KEY to a random value of at least 32 characters.
-4. Set ADMIN_EMAILS to a verified administrator email.
+4. Set ADMIN_USER_IDS to the numeric user ID of an administrator verified out-of-band. Never grant administrator access based only on a self-entered email address.
 5. Run: PYTHONPATH=backend uvicorn app.main:app --reload
 6. Open http://127.0.0.1:8000. Health: /api/health. Development API docs: /api/docs.
 
