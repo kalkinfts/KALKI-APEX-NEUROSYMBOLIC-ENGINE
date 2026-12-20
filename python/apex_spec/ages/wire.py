@@ -82,7 +82,8 @@ def encode_air_packet(packet: AirPacket, key: bytes) -> bytes:
     if packet.step < 0:
         raise ValueError("step must be non-negative")
 
-    encoded_values = np.asarray(values, dtype="<f2")
+    with np.errstate(over="ignore", invalid="ignore"):
+        encoded_values = np.asarray(values, dtype="<f2")
     if not np.isfinite(encoded_values).all():
         raise ValueError("values must be representable as finite float16 numbers")
     header = _HEADER.pack(_MAGIC, _VERSION, packet.step, packet.dimension, indices.size, float(packet.residual_norm))
