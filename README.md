@@ -25,7 +25,7 @@ cargo fmt --all -- --check
 cargo test --workspace
 python -m pip install -e ".[dev]"
 pytest -q
-ruff check python tests
+ruff check --select E,F python tests
 ```
 
 Inspect a Python file's syntax/control-flow tree (not a proof):\n\n```bash\ncargo run -p apex-cli -- examples/sample.py\n```\n\nMine specification candidates from stdin:
