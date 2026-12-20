@@ -20,4 +20,6 @@ jobs:
       - run: PYTHONPATH=backend pytest -q backend/tests
       - run: python -m compileall -q backend/app backend/tests
       - run: ruff check --select F backend/app backend/tests
+      - name: Validate frontend JavaScript syntax
+        run: node --check frontend/app.js
       - run: pip-audit -r backend/requirements-dev.txt
