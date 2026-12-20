@@ -1,0 +1,27 @@
+name: Specification candidate
+description: Submit a requirement for human review and possible formalization.
+title: "[Spec]: "
+labels: ["spec-mining"]
+body:
+  - type: markdown
+    attributes:
+      value: "Candidates are not accepted contracts until a maintainer confirms their meaning."
+  - type: textarea
+    id: statement
+    attributes:
+      label: Requirement in plain language
+      description: Use a precise, testable statement.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Context and rationale
+    validations:
+      required: true
+  - type: textarea
+    id: examples
+    attributes:
+      label: Examples and edge cases
+    validations:
+      required: true
