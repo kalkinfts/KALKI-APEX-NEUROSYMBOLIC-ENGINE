@@ -1,15 +1,12 @@
 [workspace]
 resolver = "2"
-members = ["crates/apex-ir", "crates/apex-cli", "crates/apex-egraph"]
-
+members = ["crates/apex-ir", "crates/apex-cli", "crates/apex-egraph", "crates/aether-core", "crates/aether-signaling"]
 [workspace.package]
 edition = "2021"
 license = "MIT"
 version = "0.1.0"
 repository = "https://github.com/kalkinfts/KALKI-APEX-NEUROSYMBOLIC-ENGINE"
-
 [workspace.lints.rust]
-unsafe_code = "forbid"
-
+unsafe_code = "deny"
 [workspace.lints.clippy]
 all = "warn"
