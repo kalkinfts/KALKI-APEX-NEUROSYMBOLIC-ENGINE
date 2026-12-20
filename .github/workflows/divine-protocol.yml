@@ -46,7 +46,8 @@ jobs:
           script: |
             const owner = context.repo.owner;
             const repo = context.repo.repo;
-            const markerFor = id => "<!-- divine-incident:" + id + " -->";
+            const markerFor = id => "<!-- divine-incident:" +
+              String(id).replace(/[^A-Za-z0-9_.-]/g, "-").slice(0, 128) + " -->";
             let incidents = [];
 
             if (context.eventName === "workflow_run") {
@@ -79,10 +80,11 @@ jobs:
             } else if (context.eventName === "workflow_dispatch") {
               incidents.push({
                 id: "manual-" + context.runId,
-                title: context.payload.inputs.incident_title,
+                title: String(context.payload.inputs.incident_title || "Manual incident")
+                  .replace(/[\\r\\n]/g, " ").slice(0, 180),
                 source: context.payload.inputs.source_url || context.serverUrl + "/" + owner + "/" + repo,
                 sha: context.sha,
-                details: context.payload.inputs.incident_body
+                details: String(context.payload.inputs.incident_body || "").slice(0, 8000)
               });
             } else if (context.eventName === "repository_dispatch") {
               const payload = context.payload.client_payload || {};
