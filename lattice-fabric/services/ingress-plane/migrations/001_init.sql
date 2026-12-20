@@ -24,3 +24,13 @@ CREATE INDEX IF NOT EXISTS webhook_outbox_ready
 
 CREATE INDEX IF NOT EXISTS webhook_events_status
     ON webhook_events (status, created_at);
+
+CREATE TABLE IF NOT EXISTS webhook_capacity (
+    id SMALLINT PRIMARY KEY CHECK (id = 1),
+    pending BIGINT NOT NULL CHECK (pending >= 0),
+    max_pending BIGINT NOT NULL CHECK (max_pending > 0 AND pending <= max_pending)
+);
+
+INSERT INTO webhook_capacity(id,pending,max_pending)
+VALUES (1,0,10000)
+ON CONFLICT (id) DO NOTHING;
