@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 description = "Typed, source-located intermediate representation for KALKI APEX"
 
+[dependencies]
+tree-sitter = "0.25"
+tree-sitter-python = "0.23"
+
 [lib]
 path = "src/lib.rs"
 
