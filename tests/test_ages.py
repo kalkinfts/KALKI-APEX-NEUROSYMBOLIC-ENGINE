@@ -1,7 +1,10 @@
 import numpy as np
 import pytest
 from dataclasses import replace
-from apex_spec.ages import AirFountainEngine, ApexTrifoldingNode, EnergySpeedGovernor, GoldMerkleLedger
+from apex_spec.ages import (
+    AirFountainEngine, ApexTrifoldingNode,
+    EnergySpeedGovernor, GoldMerkleLedger,
+)
 
 def test_air_topk_and_error_feedback_conserve_compensated_gradient():
     engine = AirFountainEngine(8, density=0.25)
@@ -50,7 +53,8 @@ def test_mixing_weights_sum_to_one():
     assert sum(weights) == pytest.approx(1.0)
 
 def test_node_step_is_reproducible_and_explicitly_simulated():
-    left, right = ApexTrifoldingNode("alpha", dim=64, seed=7), ApexTrifoldingNode("alpha", dim=64, seed=7)
+    left = ApexTrifoldingNode("alpha", dim=64, seed=7)
+    right = ApexTrifoldingNode("alpha", dim=64, seed=7)
     grad = np.linspace(-1, 1, 64, dtype=np.float32)
     out_a, out_b = left.step(grad, 0), right.step(grad, 0)
     np.testing.assert_allclose(left.weights, right.weights)
