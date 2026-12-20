@@ -3,13 +3,13 @@
 //! This crate is not connected to Python execution semantics. Rewrites are
 //! valid only for the mathematical expression language defined below.
 
-use egg::{define_language, rewrite, AstSize, Extractor, RecExpr, Rewrite, Runner, Symbol};
+use egg::{define_language, rewrite, AstSize, Extractor, Id, RecExpr, Rewrite, Runner, Symbol};
 
 define_language! {
     pub enum Math {
         Num(i64),
         Symbol(Symbol),
-        "+" = Add([egg::Id; 2]),
+        "+" = Add([Id; 2]),
         "*" = Mul([egg::Id; 2]),
         "-" = Sub([egg::Id; 2]),
     }
