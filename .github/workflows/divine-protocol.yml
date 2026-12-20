@@ -5,7 +5,7 @@ on:
     workflows:
       - CI
       - Aether-Forge topology publishing
-      - AGES Tri-Fold Reference CI
+      - AGES scheduled reference benchmark
       - Security
     types: [completed]
   schedule:
