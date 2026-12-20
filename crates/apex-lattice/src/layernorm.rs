@@ -53,19 +53,19 @@ pub fn layer_norm_q16_48(
     })?;
     let count_u128 = u128::try_from(count).map_err(|_| ArithmeticError::IntermediateOverflow)?;
     let mean_square_q32_96 = squared_sum / count_u128;
+    // Variance may exceed the signed Q16.48 value range even when every input
+    // is representable. Keep it unsigned and widened through sqrt preparation.
     let variance_raw = mean_square_q32_96 >> FRACTIONAL_BITS;
-    let variance_raw = i64::try_from(variance_raw)
-        .map_err(|_| ArithmeticError::ResultOutOfRange)?;
     let variance_with_epsilon = variance_raw
-        .checked_add(epsilon.raw())
+        .checked_add(epsilon.raw() as u128)
         .ok_or(ArithmeticError::IntermediateOverflow)?;
-    if variance_with_epsilon <= 0 {
+    if variance_with_epsilon == 0 {
         return Err(ArithmeticError::NonPositiveEpsilon);
     }
 
     // sqrt(Q16.48 variance) represented in Q16.48 is
     // floor(sqrt(variance_raw * 2^48)).
-    let sqrt_input = (variance_with_epsilon as u128)
+    let sqrt_input = variance_with_epsilon
         .checked_mul(SCALE_U128)
         .ok_or(ArithmeticError::IntermediateOverflow)?;
     let sqrt_raw = isqrt_u128(sqrt_input);
