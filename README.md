@@ -2,41 +2,46 @@
 
 **Neuro-symbolic, proof-carrying software analysis — built incrementally and fail-closed.**
 
-KALKI APEX is an open-source research and engineering project exploring a safe pipeline for Python program analysis, specification mining, SMT-based verification, and human-reviewed patch proposals.
+KALKI APEX is a free-first open-source research project exploring conservative Python program analysis, specification candidate mining, SMT checks, and human-reviewed patch proposals.
 
-> **Status: bootstrap scaffold.** This repository is not yet a verified bug-fixing engine. The parser lifter, soundness-critical heap model, SMT obligation generator, proof certificates, and GitHub automation are planned components—not implemented capabilities.
+> **Stage: early research scaffold.** This repository is not yet a verified bug-fixing engine. It does not prove arbitrary Python program correctness, infer authoritative specifications, or generate trusted automatic repairs.
 
-## Design principles
+## Implemented scaffold
 
-- **Evidence before claims:** every verification result must identify the exact program model and assumptions checked.
-- **Fail closed:** unsupported syntax or semantics produce UNKNOWN / unsupported, never a proof.
-- **Separate proposing from proving:** AI-generated patches are untrusted candidates.
-- **Human approval:** no autonomous merge or deployment.
-- **Free-first:** local tools and open standards; no mandatory paid API or GPU.
-
-## Workspace
-
-- crates/apex-ir: typed intermediate representation (bootstrap stage).
-- python/apex_spec: executable reference helpers for Python string/slice behavior.
-- tests: regression tests.
+- Rust workspace with a typed IR and source-span model.
+- Tree-sitter Python parser that preserves syntax and traverses branch/loop structures, including nested function bodies. Unsupported syntax remains explicitly marked.
+- Python reference semantics for Unicode strings and slices.
+- Conservative issue-text miner for a small grammar of numeric constraints.
+- Read-only GitHub issue workflow: apply the `spec-mining` label to an issue to produce a JSON artifact. Candidates are low-confidence and require maintainer confirmation.
+- Z3 helper for integer implication checks and bounded concrete-slice expressions over symbolic strings.
+- Rust/Python CI, CodeQL workflow, architecture, soundness, threat-model, and contribution docs.
 
 ## Development
 
-Requirements: Rust stable, Python 3.11+, and pytest.
+Requirements: Rust stable, Python 3.11+, and pip.
 
 ```bash
 cargo fmt --all -- --check
 cargo test --workspace
 python -m pip install -e ".[dev]"
 pytest -q
+ruff check python tests
 ```
 
-## Verification status
+Mine specification candidates from stdin:
 
-The current scaffold does **not** prove arbitrary Python program correctness. A future proof report must include source revision, normalized IR, assumptions, solver/version, obligations, result (SAT, UNSAT, or UNKNOWN), and a reproducible certificate. UNSAT is meaningful only for the exact encoded negated obligation; it is not automatically a proof about source code.
+```bash
+echo "retry_count must be at least 2" | apex-spec-mine
+```
 
-See docs/ARCHITECTURE.md and docs/SOUNDNESS.md.
+## Critical soundness boundary
+
+An SMT result applies only to the exact formula and assumptions supplied. UNSAT does not prove source-level correctness unless the source program semantics are correctly connected to the encoded obligation. The current string helper requires an explicit maximum-length assumption. No general heap/alias model or full Python semantics is implemented.
+
+Unsupported syntax, solver UNKNOWN, missing assumptions, or incomplete models must never authorize a proof or patch. AI-generated patches are untrusted. No automatic patch application or merge is enabled.
+
+See [Architecture](docs/ARCHITECTURE.md), [Soundness](docs/SOUNDNESS.md), [Specification mining](docs/SPEC_MINING.md), and [Roadmap](docs/ROADMAP.md).
 
 ## Contributing
 
-Contributions must include tests and clearly state semantic limitations. Never describe a test pass, proof, benchmark, or security property unless it has been run and recorded.
+Start with a minimal reproducer and a failing test. Document the supported semantic subset and its limits. Never claim test, proof, benchmark, or security results unless they are backed by recorded runs.
