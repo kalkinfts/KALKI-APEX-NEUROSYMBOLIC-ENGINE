@@ -56,6 +56,14 @@ class Order(Base):
     currency: Mapped[str]=mapped_column(String(3))
     status: Mapped[str]=mapped_column(String(24),default="request_received")
 
+class SessionToken(Base):
+    __tablename__="session_tokens"
+    id: Mapped[int]=mapped_column(primary_key=True)
+    token_id: Mapped[str]=mapped_column(String(64),unique=True,index=True)
+    user_id: Mapped[int]=mapped_column(ForeignKey("users.id",ondelete="CASCADE"),index=True)
+    expires_at: Mapped[int]=mapped_column(Integer)
+    revoked_at: Mapped[int|None]=mapped_column(Integer,nullable=True)
+
 class SavingsGoal(Base):
     __tablename__="savings_goals"
     __table_args__=(CheckConstraint("target_minor > 0"),CheckConstraint("current_minor >= 0 AND current_minor <= target_minor"))
@@ -177,7 +185,12 @@ def create_app(database_url=None,secret_key=None,admin_user_ids=None):
             raise HTTPException(401,"Sign in required.")
         try:
             payload=signer.loads(token,max_age=43200)
+            record=db.query(SessionToken).filter(SessionToken.token_id==payload["sid"]).first()
+            if record is None or record.revoked_at is not None or record.expires_at<=int(datetime.now(timezone.utc).timestamp()):
+                raise BadSignature("Session is revoked or expired.")
             user=db.get(User,int(payload["uid"]))
+            if user is None or record.user_id!=user.id:
+                user=None
         except (BadSignature,SignatureExpired,KeyError,TypeError,ValueError):
             user=None
         if user is None:
@@ -222,8 +235,12 @@ def create_app(database_url=None,secret_key=None,admin_user_ids=None):
         if env=="production": response.headers["Strict-Transport-Security"]="max-age=31536000; includeSubDomains"
         return response
 
-    def set_session(response,user):
-        response.set_cookie(session_name,signer.dumps({"uid":user.id}),max_age=43200,httponly=True,secure=secure,samesite="lax",path="/")
+    def set_session(response,user,db):
+        issued=int(datetime.now(timezone.utc).timestamp())
+        token_id=secrets.token_urlsafe(32)
+        db.add(SessionToken(token_id=token_id,user_id=user.id,expires_at=issued+43200))
+        db.commit()
+        response.set_cookie(session_name,signer.dumps({"uid":user.id,"sid":token_id}),max_age=43200,httponly=True,secure=secure,samesite="lax",path="/")
 
     @app.get("/api/health")
     def health():
@@ -242,7 +259,7 @@ def create_app(database_url=None,secret_key=None,admin_user_ids=None):
             raise HTTPException(409,"Account already exists.")
         u=User(email=email,password_hash=hash_password(data.password))
         db.add(u); db.flush(); audit(db,u.id,"account.created","user",{})
-        db.commit(); set_session(response,u)
+        db.commit(); set_session(response,u,db)
         return {"user":user_json(u)}
 
     @app.post("/api/auth/login",dependencies=[Depends(csrf_dep)])
@@ -251,11 +268,18 @@ def create_app(database_url=None,secret_key=None,admin_user_ids=None):
         u=db.query(User).filter(User.email==email).first()
         if u is None or not verify_password(data.password,u.password_hash):
             raise HTTPException(401,"Email or password is incorrect.")
-        audit(db,u.id,"account.signed_in","user",{}); db.commit(); set_session(response,u)
+        audit(db,u.id,"account.signed_in","user",{}); db.commit(); set_session(response,u,db)
         return {"user":user_json(u)}
 
     @app.post("/api/auth/logout",dependencies=[Depends(csrf_dep)])
     def logout(response:Response,user=Depends(user_dep),db:Session=Depends(db_dep)):
+        token=request.cookies.get(session_name)
+        try:
+            payload=signer.loads(token,max_age=43200)
+            record=db.query(SessionToken).filter(SessionToken.token_id==payload["sid"],SessionToken.user_id==user.id).first()
+            if record is not None: record.revoked_at=int(datetime.now(timezone.utc).timestamp())
+        except (BadSignature,SignatureExpired,KeyError,TypeError,ValueError):
+            pass
         audit(db,user.id,"account.signed_out","user",{}); db.commit()
         response.delete_cookie(session_name,path="/",secure=secure,httponly=True,samesite="lax")
         return {"ok":True}
