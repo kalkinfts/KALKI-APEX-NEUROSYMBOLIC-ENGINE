@@ -2,7 +2,7 @@
 
 ## Implemented
 - FastAPI and SQLAlchemy backend. SQLite is the local default; DATABASE_URL accepts a PostgreSQL connection URL.
-- Registration, sign-in, scrypt password hashing, signed 12-hour HTTP-only sessions and double-submit CSRF checks.
+- Registration, sign-in, scrypt password hashing, signed 12-hour HTTP-only sessions with server-side revocation records, and double-submit CSRF checks.
 - User-owned recovery cases with owner filtering; admin-only case status changes.
 - Admin-only catalogue management, customer order requests and a bounded audit-event feed.
 - Order requests do not charge, hold, transfer or collect money.
@@ -20,10 +20,10 @@
 ## Persistent savings and administrator dashboard
 - Savings goals are database-backed and scoped to the authenticated owner. Users can create, update progress, and delete goals; progress cannot exceed the target.
 - Admin dashboard exposes aggregate counts, all recovery cases, and order requests only to server-configured administrator user IDs. Case status changes are audited.
-- New SQLAlchemy table: `savings_goals`. Local development uses `create_all`; production must apply versioned migrations before deploying this release.
+- New SQLAlchemy tables: `savings_goals` and `session_tokens`. Production schema is represented by ordered SQL migrations in `backend/migrations/`; apply and verify them before deploying. Local development uses `create_all` only.
 
 ## Production gate — not cleared
-Before real customer data: add email verification, password reset, MFA, distributed login throttling, session revocation, database migrations, encrypted backups and tested restores, retention/deletion policy, consent and privacy notices, dependency/SAST/DAST scans, independent security review, and external immutable audit storage. Configure APP_ENV=production, APP_SECRET_KEY, COOKIE_SECURE=true and ALLOWED_HOSTS. Do not rely on create_all for production migrations.
+Before real customer data: add email verification, password reset, MFA, distributed login throttling, database migration application and verification, encrypted backups and tested restores, retention/deletion policy, consent and privacy notices, dependency/SAST/DAST scans, independent security review, and external immutable audit storage. Configure APP_ENV=production, APP_SECRET_KEY, COOKIE_SECURE=true and ALLOWED_HOSTS. Do not rely on create_all for production migrations.
 
 Bank integrations require official authorized APIs and separate provider approval. Payment checkout requires a regulated provider and legal review. Never collect bank passwords, PINs, OTPs or full card credentials. This MVP does not custody funds, initiate transfers, promise reimbursement or guarantee returns.
 
