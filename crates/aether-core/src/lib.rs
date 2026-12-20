@@ -5,6 +5,12 @@
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::slice;
 use wasmtime::{Config, Engine, Linker, Module, Store, StoreLimits, StoreLimitsBuilder};
+pub mod dcd;
+pub mod policy;
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+use pyo3::types::PyDict;
+use std::sync::Mutex;
 
 const MAX_MODULE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_MEMORY_BYTES: usize = 256 * 1024 * 1024;
@@ -44,7 +50,7 @@ fn execute_inner(
     config.wasm_simd(false);
     config.wasm_relaxed_simd(false);
     let engine = Engine::new(&config).map_err(|_| -4)?;
-    let module = Module::from_binary(&engine, wasm_bytes).map_err(|_| -5)?;
+    let module = policy::compile_and_validate(&engine, wasm_bytes).map_err(|_| -11)?;
     let limits = StoreLimitsBuilder::new()
         .memory_size(memory_limit_bytes)
         .memories(1)
@@ -160,7 +166,7 @@ mod tests {
         let bad_limit = unsafe {
             aether_execute_and_converge(invalid.as_ptr(), invalid.len(), 1000, 0, &mut output)
         };
-        assert_eq!(bad_module, -5);
+        assert_eq!(bad_module, -11);
         assert_eq!(bad_limit, -2);
     }
 
@@ -201,4 +207,75 @@ mod tests {
         };
         assert_eq!(status, -9);
     }
+}
+
+
+fn py_error(error: impl std::fmt::Debug) -> PyErr {
+    PyValueError::new_err(format!("Aether policy or execution failure: {error:?}"))
+}
+
+#[pyfunction]
+#[pyo3(signature = (wasm_bytes, fuel_limit=1_000_000, memory_limit_bytes=67_108_864))]
+fn execute_wasm(
+    py: Python<'_>,
+    wasm_bytes: &[u8],
+    fuel_limit: u64,
+    memory_limit_bytes: usize,
+) -> PyResult<Py<PyDict>> {
+    let state = execute_inner(wasm_bytes, fuel_limit, memory_limit_bytes)
+        .map_err(|code| PyValueError::new_err(format!("Aether policy or execution failure ({code})")))?;
+    let hash = state.state_hash.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let result = PyDict::new_bound(py);
+    result.set_item("state_hash", hash)?;
+    result.set_item("fuel_consumed", state.fuel_consumed)?;
+    result.set_item("exit_code", state.exit_code)?;
+    result.set_item("memory_bytes", state.memory_bytes)?;
+    Ok(result.into())
+}
+
+#[pyclass(name = "DcdExtentPool")]
+struct PyDcdExtentPool {
+    inner: Mutex<dcd::ExtentPool>,
+}
+
+#[pymethods]
+impl PyDcdExtentPool {
+    #[new]
+    fn new(total_bytes: u64, extent_bytes: u64) -> PyResult<Self> {
+        let inner = dcd::ExtentPool::new(total_bytes, extent_bytes).map_err(py_error)?;
+        Ok(Self { inner: Mutex::new(inner) })
+    }
+
+    fn allocate(&self, host_id: &str, count: usize) -> PyResult<Vec<(u64, String, u64)>> {
+        let mut pool = self.inner.lock().map_err(py_error)?;
+        let leases = pool.allocate(host_id, count).map_err(py_error)?;
+        Ok(leases.into_iter().map(|lease| (lease.extent_id, lease.host_id, lease.generation)).collect())
+    }
+
+    fn transfer(&self, extent_id: u64, host_id: &str, generation: u64, new_host: &str)
+        -> PyResult<(u64, String, u64)>
+    {
+        let mut pool = self.inner.lock().map_err(py_error)?;
+        let lease = dcd::ExtentLease { extent_id, host_id: host_id.to_owned(), generation };
+        let moved = pool.transfer(&lease, new_host).map_err(py_error)?;
+        Ok((moved.extent_id, moved.host_id, moved.generation))
+    }
+
+    fn release(&self, extent_id: u64, host_id: &str, generation: u64) -> PyResult<()> {
+        let mut pool = self.inner.lock().map_err(py_error)?;
+        let lease = dcd::ExtentLease { extent_id, host_id: host_id.to_owned(), generation };
+        pool.release(&lease).map_err(py_error)
+    }
+
+    #[getter]
+    fn allocated_extents(&self) -> PyResult<usize> {
+        Ok(self.inner.lock().map_err(py_error)?.allocated_extents())
+    }
+}
+
+#[pymodule]
+fn aether_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(execute_wasm, module)?)?;
+    module.add_class::<PyDcdExtentPool>()?;
+    Ok(())
 }
