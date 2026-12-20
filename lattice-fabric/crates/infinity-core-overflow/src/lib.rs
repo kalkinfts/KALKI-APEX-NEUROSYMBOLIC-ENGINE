@@ -62,7 +62,7 @@ impl OverflowMatrix {
             .read(true)
             .append(true)
             .open(path)?;
-        let mut queue = ArrayQueue::new(queue_capacity);
+        let queue = ArrayQueue::new(queue_capacity);
         let mut queued_bytes = 0usize;
         let mut offset = 0u64;
         file.seek(SeekFrom::Start(0))?;
