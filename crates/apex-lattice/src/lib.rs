@@ -21,13 +21,21 @@ impl Q16_48 {
     pub const ZERO: Self = Self(0);
     pub const ONE: Self = Self(1_i64 << FRACTIONAL_BITS);
 
-    pub const fn from_raw(raw: i64) -> Self { Self(raw) }
-    pub const fn raw(self) -> i64 { self.0 }
+    pub const fn from_raw(raw: i64) -> Self {
+        Self(raw)
+    }
+
+    pub const fn raw(self) -> i64 {
+        self.0
+    }
 
     pub fn from_integer(value: i64) -> Result<Self, ArithmeticError> {
-        let raw = i128::from(value).checked_mul(SCALE)
+        let raw = i128::from(value)
+            .checked_mul(SCALE)
             .ok_or(ArithmeticError::IntegerOutOfRange)?;
-        i64::try_from(raw).map(Self).map_err(|_| ArithmeticError::IntegerOutOfRange)
+        i64::try_from(raw)
+            .map(Self)
+            .map_err(|_| ArithmeticError::IntegerOutOfRange)
     }
 
     /// Associative modulo-2^64 addition; not an unbounded mathematical sum.
@@ -38,9 +46,12 @@ impl Q16_48 {
     /// Checked signed sum; never silently wraps.
     pub fn checked_sum(values: &[Self]) -> Result<Self, ArithmeticError> {
         let total = values.iter().try_fold(0_i128, |acc, value| {
-            acc.checked_add(i128::from(value.0)).ok_or(ArithmeticError::SumOverflow)
+            acc.checked_add(i128::from(value.0))
+                .ok_or(ArithmeticError::SumOverflow)
         })?;
-        i64::try_from(total).map(Self).map_err(|_| ArithmeticError::ResultOutOfRange)
+        i64::try_from(total)
+            .map(Self)
+            .map_err(|_| ArithmeticError::ResultOutOfRange)
     }
 
     /// floor((a_raw * b_raw) / 2^48), then wrap to signed i64.
@@ -55,7 +66,9 @@ pub fn isqrt_u128(n: u128) -> u128 {
     let mut remainder = n;
     let mut root = 0_u128;
     let mut bit = 1_u128 << 126;
-    while bit > remainder { bit >>= 2; }
+    while bit > remainder {
+        bit >>= 2;
+    }
     while bit != 0 {
         if remainder >= root + bit {
             remainder -= root + bit;
@@ -75,16 +88,35 @@ mod tests {
     #[test]
     fn conversion_enforces_q16_48_range() {
         assert_eq!(Q16_48::from_integer(1), Ok(Q16_48::ONE));
-        assert_eq!(Q16_48::from_integer(32_768), Err(ArithmeticError::IntegerOutOfRange));
-        assert_eq!(Q16_48::from_integer(-32_769), Err(ArithmeticError::IntegerOutOfRange));
+        assert_eq!(
+            Q16_48::from_integer(32_768),
+            Err(ArithmeticError::IntegerOutOfRange)
+        );
+        assert_eq!(
+            Q16_48::from_integer(-32_769),
+            Err(ArithmeticError::IntegerOutOfRange)
+        );
     }
 
     #[test]
     fn modular_addition_is_associative_at_extremes() {
-        let xs = [Q16_48(i64::MIN), Q16_48(i64::MAX), Q16_48(-1), Q16_48(0), Q16_48(1)];
-        for a in xs { for b in xs { for c in xs {
-            assert_eq!(a.wrapping_add(b).wrapping_add(c), a.wrapping_add(b.wrapping_add(c)));
-        }}}
+        let xs = [
+            Q16_48(i64::MIN),
+            Q16_48(i64::MAX),
+            Q16_48(-1),
+            Q16_48(0),
+            Q16_48(1),
+        ];
+        for a in xs {
+            for b in xs {
+                for c in xs {
+                    assert_eq!(
+                        a.wrapping_add(b).wrapping_add(c),
+                        a.wrapping_add(b.wrapping_add(c))
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -97,16 +129,22 @@ mod tests {
 
     #[test]
     fn checked_sum_rejects_overflow() {
-        assert_eq!(Q16_48::checked_sum(&[Q16_48(i64::MAX), Q16_48(1)]),
-            Err(ArithmeticError::ResultOutOfRange));
+        assert_eq!(
+            Q16_48::checked_sum(&[Q16_48(i64::MAX), Q16_48(1)]),
+            Err(ArithmeticError::ResultOutOfRange)
+        );
     }
 
     #[test]
     fn multiplication_uses_i128_and_floor_rounding() {
         assert_eq!(Q16_48::ONE.wrapping_mul_floor(Q16_48::ONE), Q16_48::ONE);
         assert_eq!(Q16_48(-1).wrapping_mul_floor(Q16_48(1)), Q16_48(-1));
-        assert_eq!(Q16_48::from_integer(2).unwrap().wrapping_mul_floor(
-            Q16_48::from_integer(3).unwrap()), Q16_48::from_integer(6).unwrap());
+        assert_eq!(
+            Q16_48::from_integer(2)
+                .unwrap()
+                .wrapping_mul_floor(Q16_48::from_integer(3).unwrap()),
+            Q16_48::from_integer(6).unwrap()
+        );
     }
 
     #[test]
