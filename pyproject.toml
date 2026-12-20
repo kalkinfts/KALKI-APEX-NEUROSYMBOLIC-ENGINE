@@ -8,6 +8,9 @@ description = "Reference semantics and specification helpers for KALKI APEX"
 requires-python = ">=3.11"
 license = { text = "MIT" }
 dependencies = ["z3-solver>=4.13,<5"]
+[project.scripts]
+apex-spec-mine = "apex_spec.cli:main"
+
 [project.optional-dependencies]
 dev = ["pytest>=8,<9", "ruff>=0.6"]
 [tool.setuptools]
