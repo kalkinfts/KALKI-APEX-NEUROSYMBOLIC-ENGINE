@@ -57,3 +57,11 @@ Required headers: X-Kalki-Tenant, Idempotency-Key, X-Kalki-Timestamp, and X-Kalk
 - No multi-tenant key registry or key rotation API; this v1 uses one shared HMAC secret.
 - No TLS termination in this binary. Put it behind a TLS reverse proxy before exposing it beyond loopback.
 - No 1M-concurrency, zero-loss-under-disk-failure, or production SLA claim. Benchmark on the target hardware before changing limits.
+
+## Load test
+
+After deploying the service and configuring a valid connector rootfs, run the authenticated load generator from this module:
+
+    go run ./cmd/bench -url http://127.0.0.1:8080/v1/events -secret "$WEBHOOK_HMAC_SECRET" -requests 10000 -concurrency 32 -body-bytes 256
+
+The command reports accepted requests, failures, achieved requests/second, and p50/p95/p99 HTTP latency. It is an open-loop-free concurrency test (fixed worker count), not a million-connection benchmark. Run it on the actual target host, preserve the exact hardware/kernel/NATS/PostgreSQL/gVisor versions, and collect CPU, memory, disk latency, queue depth, and redelivery metrics. Increase concurrency only after the previous run shows stable p99 latency and bounded backlog.
