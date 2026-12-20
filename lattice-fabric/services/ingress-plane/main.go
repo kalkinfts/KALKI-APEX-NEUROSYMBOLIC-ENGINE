@@ -124,7 +124,7 @@ func (p *Plane) ensureStream() error {
 	_, err = p.js.AddStream(&nats.StreamConfig{
 		Name: streamName, Subjects: []string{subjectName}, Retention: nats.WorkQueuePolicy,
 		Storage: nats.FileStorage, Replicas: 1, MaxAge: 7*24*time.Hour,
-		MaxBytes: 10 << 30, MaxMsgSize: maxPayloadBytes + 4096, DuplicateWindow: 10*time.Minute,
+		MaxBytes: 10 << 30, MaxMsgSize: maxPayloadBytes + 4096, Duplicates: 10*time.Minute,
 	})
 	if err != nil { return fmt.Errorf("create JetStream stream: %w", err) }
 	return nil
