@@ -8,6 +8,7 @@ use wasmtime::{Config, Engine, Linker, Module, Store, StoreLimits, StoreLimitsBu
 
 const MAX_MODULE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_MEMORY_BYTES: usize = 256 * 1024 * 1024;
+const MAX_TABLE_ELEMENTS: usize = 100_000;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -46,6 +47,10 @@ fn execute_inner(
     let module = Module::from_binary(&engine, wasm_bytes).map_err(|_| -5)?;
     let limits = StoreLimitsBuilder::new()
         .memory_size(memory_limit_bytes)
+        .memories(1)
+        .tables(4)
+        .table_elements(MAX_TABLE_ELEMENTS)
+        .instances(1)
         .build();
     let mut store = Store::new(&engine, HostState { limits });
     store.limiter(|state| &mut state.limits);
