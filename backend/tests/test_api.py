@@ -2,7 +2,7 @@ from fastapi.testclient import TestClient
 from app.main import create_app
 
 def client_for(tmp_path):
-    app=create_app(database_url="sqlite:///"+str(tmp_path/"test.db"),secret_key="unit-test-secret-key-long-enough-123456",admin_emails={"admin@example.com"})
+    app=create_app(database_url="sqlite:///"+str(tmp_path/"test.db"),secret_key="unit-test-secret-key-long-enough-123456",admin_user_ids={"1"})
     return TestClient(app)
 
 def csrf(client):
