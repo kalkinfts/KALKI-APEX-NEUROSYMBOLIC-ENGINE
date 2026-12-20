@@ -21,7 +21,7 @@ jobs:
       - name: Bootstrap lockfiles when absent
         run: |
           if [ ! -f Cargo.lock ]; then cargo generate-lockfile --manifest-path Cargo.toml; fi
-          if [ ! -f crates/aether-core/Cargo.lock ]; then cargo generate-lockfile --manifest-path crates/aether-core/Cargo.toml; fi
+          cargo generate-lockfile --manifest-path crates/aether-core/Cargo.toml
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
