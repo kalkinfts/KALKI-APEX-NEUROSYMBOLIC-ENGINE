@@ -18,7 +18,7 @@ semantic equivalence of a chosen resolution.
 ## Wasmtime boundary
 
 The native runtime pins Wasmtime 51.0.2 and executes a module exporting memory and converge: () -> i32.
-It provides no WASI or host imports, meters guest fuel, limits linear memory,
+It provides no WASI or host imports, meters guest fuel, limits linear memory to one memory per store, caps tables and instances,
 canonicalizes NaNs, explicitly disables Wasm threads and both SIMD proposals in the engine configuration, and hashes exported linear memory
 with BLAKE3. The hash excludes globals, tables, and host state. Determinism is
 scoped to the pinned Wasmtime version, configuration, target, and guest module;
