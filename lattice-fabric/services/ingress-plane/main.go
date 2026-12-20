@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	_ "embed"
 	"errors"
 	"fmt"
 	"io"
@@ -22,6 +23,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 )
+
+//go:embed migrations/001_init.sql
+var schemaSQL string
 
 const (
 	maxPayloadBytes = 1 << 20
@@ -98,6 +102,7 @@ func NewPlane(ctx context.Context, cfg Config) (*Plane, error) {
 	db, err := pgxpool.New(ctx, cfg.DatabaseURL)
 	if err != nil { return nil, fmt.Errorf("connect postgres: %w", err) }
 	if err = db.Ping(ctx); err != nil { db.Close(); return nil, fmt.Errorf("ping postgres: %w", err) }
+	if _, err = db.Exec(ctx, schemaSQL); err != nil { db.Close(); return nil, fmt.Errorf("apply ingress schema: %w", err) }
 	nc, err := nats.Connect(cfg.NATSURL, nats.Name("KALKI ingress plane"), nats.Timeout(5*time.Second))
 	if err != nil { db.Close(); return nil, fmt.Errorf("connect NATS: %w", err) }
 	js, err := nc.JetStream()
@@ -172,11 +177,21 @@ func (p *Plane) webhook(w http.ResponseWriter, r *http.Request) {
 	}
 	if !errors.Is(err, pgx.ErrNoRows) { http.Error(w, "database unavailable", http.StatusServiceUnavailable); return }
 	payload := json.RawMessage(body)
-	_, err = tx.Exec(ctx, "INSERT INTO webhook_events(event_id,tenant,idempotency_key,payload) VALUES($1,$2,$3,$4)", eventID, tenant, key, payload)
+	var insertedID string
+	err = tx.QueryRow(ctx, "INSERT INTO webhook_events(event_id,tenant,idempotency_key,payload) VALUES($1,$2,$3,$4) ON CONFLICT (tenant,idempotency_key) DO NOTHING RETURNING event_id", eventID, tenant, key, payload).Scan(&insertedID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		var existing string
+		if lookupErr := tx.QueryRow(ctx, "SELECT event_id FROM webhook_events WHERE tenant=$1 AND idempotency_key=$2", tenant, key).Scan(&existing); lookupErr != nil {
+			http.Error(w, "idempotency lookup failed", http.StatusServiceUnavailable); return
+		}
+		_ = tx.Commit(ctx)
+		writeJSON(w, http.StatusAccepted, map[string]string{"event_id": existing, "status": "already_accepted"})
+		return
+	}
 	if err != nil {
 		http.Error(w, "event admission failed", http.StatusServiceUnavailable); return
 	}
-	_, err = tx.Exec(ctx, "INSERT INTO webhook_outbox(event_id) VALUES($1)", eventID)
+	_, err = tx.Exec(ctx, "INSERT INTO webhook_outbox(event_id) VALUES($1)", insertedID)
 	if err != nil { http.Error(w, "event admission failed", http.StatusServiceUnavailable); return }
 	if err = tx.Commit(ctx); err != nil { http.Error(w, "durable admission failed", http.StatusServiceUnavailable); return }
 	writeJSON(w, http.StatusAccepted, map[string]string{"event_id": eventID, "status": "accepted"})
