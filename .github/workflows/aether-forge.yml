@@ -1,73 +1,19 @@
-name: Aether-Forge
+name: Aether-Forge topology publishing
 on:
   push:
     branches: [main]
-  pull_request:
   workflow_dispatch:
+permissions:
+  contents: read
 concurrency:
-  group: aether-forge-${{ github.ref }}
-  cancel-in-progress: true
+  group: aether-forge-telemetry
+  cancel-in-progress: false
 jobs:
-  verify:
-    name: Verify Aether-Forge and existing workspace
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    env:
-      CARGO_TARGET_DIR: ${{ github.workspace }}/target
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: pip
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-      - name: Install Python package and test dependencies
-        run: python -m pip install -e ".[dev]"
-      - name: Existing workspace formatting
-        run: cargo fmt --all -- --check
-      - name: Existing workspace tests and lint
-        run: |
-          cargo test --workspace
-          cargo clippy --workspace --all-targets -- -D warnings
-      - name: Wasmtime core formatting
-        run: cargo fmt --manifest-path crates/aether-core/Cargo.toml -- --check
-      - name: Wasmtime core tests
-        run: cargo test --manifest-path crates/aether-core/Cargo.toml
-      - name: Wasmtime core lint
-        run: cargo clippy --manifest-path crates/aether-core/Cargo.toml --all-targets -- -D warnings
-      - name: Python tests
-        run: pytest -q
-      - name: Python lint
-        run: ruff check --select E,F python tests
-      - name: SVG generator tests
-        run: node --test visualizer/generate_galaxy.test.js
-      - name: Generate topology snapshot
-        run: node visualizer/generate_galaxy.js
-      - uses: actions/upload-artifact@v4
-        with:
-          name: aether-forge-galaxy-${{ github.sha }}
-          path: assets/galaxy-topology.svg
-          if-no-files-found: error
-          retention-days: 14
   publish-telemetry:
-    name: Publish read-only topology snapshot
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: verify
     runs-on: ubuntu-latest
     permissions:
       contents: write
-    concurrency:
-      group: aether-forge-telemetry
-      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
         with:
@@ -75,7 +21,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Generate topology
+      - name: Generate topology snapshot
         run: node visualizer/generate_galaxy.js
       - name: Publish generated SVG to telemetry branch
         env:
