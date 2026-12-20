@@ -285,7 +285,10 @@ impl PyDcdExtentPool {
     }
 
     fn release(&self, extent_id: u64, host_id: &str, generation: u64) -> PyResult<()> {
-        let mut pool = self.inner.lock().map_err(|_| PyValueError::new_err("DCD allocator lock poisoned"))?;
+        let mut pool = self
+            .inner
+            .lock()
+            .map_err(|_| PyValueError::new_err("DCD allocator lock poisoned"))?;
         let lease = dcd::ExtentLease {
             extent_id,
             host_id: host_id.to_owned(),
