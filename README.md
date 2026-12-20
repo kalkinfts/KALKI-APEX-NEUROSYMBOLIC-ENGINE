@@ -8,7 +8,7 @@ KALKI APEX is a free-first open-source research project exploring conservative P
 
 ## Implemented scaffold
 
-- Rust workspace with a typed IR and source-span model.
+- Rust workspace with a typed IR, source-span model, and `apex-cli` parser inspection command.
 - Tree-sitter Python parser that preserves syntax and traverses branch/loop structures, including nested function bodies. Unsupported syntax remains explicitly marked.
 - Python reference semantics for Unicode strings and slices.
 - Conservative issue-text miner for a small grammar of numeric constraints.
@@ -28,7 +28,7 @@ pytest -q
 ruff check python tests
 ```
 
-Mine specification candidates from stdin:
+Inspect a Python file's syntax/control-flow tree (not a proof):\n\n```bash\ncargo run -p apex-cli -- examples/sample.py\n```\n\nMine specification candidates from stdin:
 
 ```bash
 echo "retry_count must be at least 2" | apex-spec-mine
