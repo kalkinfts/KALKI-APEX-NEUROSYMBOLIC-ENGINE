@@ -107,7 +107,7 @@ def verify_password(value, stored):
     except (ValueError,TypeError):
         return False
 
-def create_app(database_url=None,secret_key=None,admin_emails=None):
+def create_app(database_url=None,secret_key=None,admin_user_ids=None):
     env=os.getenv("APP_ENV","development").lower()
     secret=secret_key or os.getenv("APP_SECRET_KEY","")
     if not secret and env=="production":
@@ -119,7 +119,7 @@ def create_app(database_url=None,secret_key=None,admin_emails=None):
     engine=create_engine(url,connect_args={"check_same_thread":False} if url.startswith("sqlite") else {},pool_pre_ping=True)
     SessionLocal=sessionmaker(bind=engine,autoflush=False,expire_on_commit=False)
     signer=URLSafeTimedSerializer(secret,salt="infinity-fused-session-v1")
-    admins={x.strip().lower() for x in (admin_emails or set()) if x.strip()}
+    admin_ids={str(x).strip() for x in (admin_user_ids if admin_user_ids is not None else os.getenv('ADMIN_USER_IDS','').split(',')) if str(x).strip()}
     secure=os.getenv("COOKIE_SECURE","false").lower()=="true"
     session_name="infinity_session"
     csrf_name="infinity_csrf"
@@ -157,7 +157,7 @@ def create_app(database_url=None,secret_key=None,admin_emails=None):
         return user
 
     def admin_dep(user=Depends(user_dep)):
-        if user.email not in admins:
+        if str(user.id) not in admin_ids:
             raise HTTPException(403,"Administrator access required.")
         return user
 
@@ -176,7 +176,7 @@ def create_app(database_url=None,secret_key=None,admin_emails=None):
         return value
 
     def user_json(u):
-        return {"id":u.id,"email":u.email,"is_admin":u.email in admins}
+        return {"id":u.id,"email":u.email,"is_admin":str(u.id) in admin_ids}
 
     def case_json(c):
         return {"id":c.id,"title":c.title,"category":c.category,"description":c.description,"amount_minor":c.amount_minor,"currency":c.currency,"status":c.status,"created_at":c.created_at.isoformat()}
