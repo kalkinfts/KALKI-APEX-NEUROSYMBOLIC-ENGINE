@@ -17,6 +17,11 @@
 5. Run: PYTHONPATH=backend uvicorn app.main:app --reload
 6. Open http://127.0.0.1:8000. Health: /api/health. Development API docs: /api/docs.
 
+## Persistent savings and administrator dashboard
+- Savings goals are database-backed and scoped to the authenticated owner. Users can create, update progress, and delete goals; progress cannot exceed the target.
+- Admin dashboard exposes aggregate counts, all recovery cases, and order requests only to server-configured administrator user IDs. Case status changes are audited.
+- New SQLAlchemy table: `savings_goals`. Local development uses `create_all`; production must apply versioned migrations before deploying this release.
+
 ## Production gate — not cleared
 Before real customer data: add email verification, password reset, MFA, distributed login throttling, session revocation, database migrations, encrypted backups and tested restores, retention/deletion policy, consent and privacy notices, dependency/SAST/DAST scans, independent security review, and external immutable audit storage. Configure APP_ENV=production, APP_SECRET_KEY, COOKIE_SECURE=true and ALLOWED_HOSTS. Do not rely on create_all for production migrations.
 
