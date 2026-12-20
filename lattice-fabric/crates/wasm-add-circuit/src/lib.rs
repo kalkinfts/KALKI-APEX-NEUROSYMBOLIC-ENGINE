@@ -28,7 +28,10 @@ impl Circuit<Fp> for WasmI32AddCircuit {
     type FloorPlanner = SimpleFloorPlanner;
 
     fn without_witnesses(&self) -> Self {
-        Self { lhs: None, rhs: None }
+        Self {
+            lhs: None,
+            rhs: None,
+        }
     }
 
     fn configure(meta: &mut ConstraintSystem<Fp>) -> Self::Config {
@@ -44,10 +47,18 @@ impl Circuit<Fp> for WasmI32AddCircuit {
             let out = meta.query_advice(advice, Rotation(2));
             vec![s * (lhs + rhs - out)]
         });
-        AddConfig { advice, instance, selector }
+        AddConfig {
+            advice,
+            instance,
+            selector,
+        }
     }
 
-    fn synthesize(&self, config: Self::Config, mut layouter: impl Layouter<Fp>) -> Result<(), Error> {
+    fn synthesize(
+        &self,
+        config: Self::Config,
+        mut layouter: impl Layouter<Fp>,
+    ) -> Result<(), Error> {
         let (out_cell, _out_value) = layouter.assign_region(
             || "one Wasm i32.add step",
             |mut region| {
@@ -58,10 +69,22 @@ impl Circuit<Fp> for WasmI32AddCircuit {
                     (Some(a), Some(b)) => Some(Fp::from(a.wrapping_add(b) & 0xffff_ffff)),
                     _ => None,
                 };
-                region.assign_advice(|| "lhs", config.advice, 0, || lhs.map(Value::known).unwrap_or(Value::unknown()))?;
-                region.assign_advice(|| "rhs", config.advice, 1, || rhs.map(Value::known).unwrap_or(Value::unknown()))?;
+                region.assign_advice(
+                    || "lhs",
+                    config.advice,
+                    0,
+                    || lhs.map(Value::known).unwrap_or(Value::unknown()),
+                )?;
+                region.assign_advice(
+                    || "rhs",
+                    config.advice,
+                    1,
+                    || rhs.map(Value::known).unwrap_or(Value::unknown()),
+                )?;
                 let cell = region.assign_advice(
-                    || "out", config.advice, 2,
+                    || "out",
+                    config.advice,
+                    2,
                     || out.map(Value::known).unwrap_or(Value::unknown()),
                 )?;
                 Ok((cell, out))
@@ -78,7 +101,10 @@ mod tests {
 
     #[test]
     fn proves_one_add_relation() {
-        let circuit = WasmI32AddCircuit { lhs: Some(7), rhs: Some(9) };
+        let circuit = WasmI32AddCircuit {
+            lhs: Some(7),
+            rhs: Some(9),
+        };
         let public = vec![Fp::from(16)];
         let prover = MockProver::run(4, &circuit, vec![public]).unwrap();
         prover.assert_satisfied();
@@ -86,7 +112,10 @@ mod tests {
 
     #[test]
     fn rejects_wrong_public_output() {
-        let circuit = WasmI32AddCircuit { lhs: Some(7), rhs: Some(9) };
+        let circuit = WasmI32AddCircuit {
+            lhs: Some(7),
+            rhs: Some(9),
+        };
         let public = vec![Fp::from(17)];
         let prover = MockProver::run(4, &circuit, vec![public]).unwrap();
         assert!(prover.verify().is_err());
