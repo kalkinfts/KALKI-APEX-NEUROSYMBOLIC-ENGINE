@@ -1,0 +1,21 @@
+name: Infinity Fused Full Stack
+on:
+  push:
+    paths: ["backend/**", "frontend/**", "Dockerfile", ".github/workflows/infinity-fused.yml"]
+  pull_request:
+    paths: ["backend/**", "frontend/**", "Dockerfile", ".github/workflows/infinity-fused.yml"]
+permissions:
+  contents: read
+jobs:
+  api-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - run: pip install -r backend/requirements.txt
+      - run: PYTHONPATH=backend pytest -q backend/tests
+      - run: python -m compileall -q backend/app backend/tests
