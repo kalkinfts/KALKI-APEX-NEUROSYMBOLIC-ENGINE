@@ -180,9 +180,7 @@ mod tests {
         let mut output = AetherGoldenState::default();
         // SAFETY: Input and output pointers refer to valid allocations.
         let status = unsafe {
-            aether_execute_and_converge(
-                wasm.as_ptr(), wasm.len(), 100, 65_536, &mut output,
-            )
+            aether_execute_and_converge(wasm.as_ptr(), wasm.len(), 100, 65_536, &mut output)
         };
         assert_eq!(status, -9);
     }
