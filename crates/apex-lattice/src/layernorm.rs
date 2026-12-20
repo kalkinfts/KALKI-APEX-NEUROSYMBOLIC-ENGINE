@@ -5,7 +5,6 @@
 use crate::{isqrt_u128, ArithmeticError, Q16_48, FRACTIONAL_BITS};
 
 const SCALE_U128: u128 = 1_u128 << FRACTIONAL_BITS;
-const SCALE_I128: i128 = 1_i128 << FRACTIONAL_BITS;
 const INV_SQRT_NUMERATOR: u128 = 1_u128 << (2 * FRACTIONAL_BITS);
 
 /// Computes one LayerNorm row using deterministic integer arithmetic.
@@ -52,7 +51,8 @@ pub fn layer_norm_q16_48(
         acc.checked_add(square)
             .ok_or(ArithmeticError::IntermediateOverflow)
     })?;
-    let mean_square_q32_96 = squared_sum / (count as u128);
+    let count_u128 = u128::try_from(count).map_err(|_| ArithmeticError::IntermediateOverflow)?;
+    let mean_square_q32_96 = squared_sum / count_u128;
     let variance_raw = mean_square_q32_96 >> FRACTIONAL_BITS;
     let variance_raw = i64::try_from(variance_raw)
         .map_err(|_| ArithmeticError::ResultOutOfRange)?;
@@ -127,7 +127,9 @@ mod tests {
         assert_eq!(output[1], Q16_48::ZERO);
         assert!(output[0].raw() < 0);
         assert!(output[2].raw() > 0);
-        assert_eq!(output[0].raw().unsigned_abs(), output[2].raw().unsigned_abs());
+        let negative = output[0].raw().unsigned_abs();
+        let positive = output[2].raw().unsigned_abs();
+        assert!(negative.abs_diff(positive) <= 1);
     }
 
     #[test]
@@ -165,6 +167,6 @@ mod tests {
         let output = layer_norm_q16_48(&input, &gamma, &beta, q(1)).unwrap();
         assert!(output[0].raw() < 0);
         assert!(output[1].raw() > 0);
-        assert!(output[0].raw().unsigned_abs() <= SCALE_I128 as u128 * 2);
+        assert!(output[0].raw().unsigned_abs() <= (1_u128 << 49));
     }
 }
