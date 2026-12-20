@@ -25,6 +25,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 blake3 = "1.5"
+pyo3 = { version = "0.22", features = ["abi3-py311"] }
 wasmtime = { version = "=51.0.2", default-features = false, features = ["cranelift", "runtime", "std", "threads"] }
 
 [dev-dependencies]
