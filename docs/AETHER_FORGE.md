@@ -28,14 +28,27 @@ time is not hard real-time bounded.
 ## Signaling boundary
 
 The WebSocket relay accepts bounded room names and JSON message types offer,
-answer, ice, and leave. It uses a bearer token, bounded room count, bounded
-message size, and bounded broadcast queues. It broadcasts to all peers in a
+answer, ice, and leave. It uses a shared bearer token, bounded room count,
+bounded message size, and bounded broadcast queues. Native clients send the
+token in the Authorization header. Browser clients offer both aether-forge.v1
+and aether-forge.bearer.<base64url-token> as WebSocket subprotocols; the server
+selects only aether-forge.v1, so the credential is not echoed in the response.
+Use TLS (wss://); never put the token in the URL. The token is shared by the
+service and is not a per-peer identity. The relay broadcasts to all peers in a
 room, including the sender. It does not create WebRTC connections, provide
 TURN/STUN, persist messages, authenticate individual peers, or offer high
-availability. Deploy behind TLS and add identity, room authorization, rate
-limiting, monitoring, and abuse controls before public exposure.
+availability. Add identity, room authorization, rate limiting, monitoring, and
+abuse controls before public exposure.
 
-Run with AETHER_SIGNALING_TOKEN set to a random secret of at least 32 bytes:
+Browser client example:
+
+    const socket = new WebSocket("wss://host.example/signal/team-room", [
+      "aether-forge.v1",
+      "aether-forge.bearer." + token
+    ]);
+
+Run with AETHER_SIGNALING_TOKEN set to a random base64url secret of at least
+32 bytes:
 cargo run -p aether-signaling
 
 ## Native library
