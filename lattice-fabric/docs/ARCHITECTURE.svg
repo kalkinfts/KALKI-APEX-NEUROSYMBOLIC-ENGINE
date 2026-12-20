@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="900" viewBox="0 0 1280 900">
+<rect width="1280" height="900" fill="#0b1020"/>
+<text x="640" y="55" text-anchor="middle" fill="#f4d27a" font-family="Arial" font-size="30" font-weight="bold">LATTICE FABRIC — VERIFIED COMPUTE PROTOTYPE</text>
+<g font-family="Arial" font-size="18" fill="#e9eefb" stroke="#8ea2c9" stroke-width="2">
+<rect x="80" y="120" width="330" height="115" rx="16" fill="#182743"/><text x="245" y="160" text-anchor="middle" stroke="none" font-weight="bold">Buyer / Control Plane</text><text x="245" y="192" text-anchor="middle" stroke="none">Ed25519 voucher + escrow</text>
+<rect x="870" y="120" width="330" height="115" rx="16" fill="#182743"/><text x="1035" y="160" text-anchor="middle" stroke="none" font-weight="bold">libp2p Edge Mesh</text><text x="1035" y="192" text-anchor="middle" stroke="none">Kademlia + signed Gossipsub</text>
+<rect x="870" y="340" width="330" height="115" rx="16" fill="#173a39"/><text x="1035" y="380" text-anchor="middle" stroke="none" font-weight="bold">Wasmtime Sandbox</text><text x="1035" y="412" text-anchor="middle" stroke="none">Fuel-metered, no host imports</text>
+<rect x="475" y="340" width="330" height="115" rx="16" fill="#352c4b"/><text x="640" y="380" text-anchor="middle" stroke="none" font-weight="bold">Halo2 Circuit</text><text x="640" y="412" text-anchor="middle" stroke="none">Single-add relation smoke test</text>
+<rect x="80" y="570" width="330" height="115" rx="16" fill="#4a2a2d"/><text x="245" y="610" text-anchor="middle" stroke="none" font-weight="bold">Solidity State Channel</text><text x="245" y="642" text-anchor="middle" stroke="none">EIP-712 + escrow + dispute</text>
+<rect x="870" y="570" width="330" height="115" rx="16" fill="#203c2d"/><text x="1035" y="610" text-anchor="middle" stroke="none" font-weight="bold">Provider Payout</text><text x="1035" y="642" text-anchor="middle" stroke="none">or buyer refund / slash</text>
+</g>
+<g stroke="#f4d27a" stroke-width="3" fill="none">
+<path d="M410 177 H870"/><path d="M1035 235 V340"/><path d="M870 398 H805"/><path d="M475 398 H410 V570"/><path d="M410 628 H870"/>
+</g>
+<g fill="#f4d27a" font-family="Arial" font-size="15"><text x="640" y="160" text-anchor="middle">task / bid exchange</text><text x="1060" y="292">selected task</text><text x="830" y="378">execution result</text><text x="420" y="490">proof / audit evidence</text><text x="640" y="612" text-anchor="middle">challenge window</text></g>
+<text x="640" y="760" text-anchor="middle" fill="#ffcc7a" font-family="Arial" font-size="20" font-weight="bold">Prototype boundary: not full Wasm ZK, not TEE attestation, not global sub-10ms SLA</text>
+<text x="640" y="805" text-anchor="middle" fill="#aab7d0" font-family="Arial" font-size="16">Proofs, runtime claims, and performance must be independently verified before production use.</text>
+</svg>

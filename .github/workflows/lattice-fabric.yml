@@ -1,0 +1,34 @@
+name: Lattice Fabric Prototype
+on:
+  push:
+    branches: ["lattice-fabric/prototype-v0"]
+    paths: ["lattice-fabric/**"]
+  pull_request:
+    paths: ["lattice-fabric/**"]
+permissions:
+  contents: read
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: lattice-fabric
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo test --workspace
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+  solidity:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: lattice-fabric
+    steps:
+      - uses: actions/checkout@v4
+      - uses: foundry-rs/foundry-toolchain@v1
+      - run: forge install OpenZeppelin/openzeppelin-contracts --no-commit
+      - run: forge test -vvv
