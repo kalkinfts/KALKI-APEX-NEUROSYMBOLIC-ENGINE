@@ -19,7 +19,7 @@ semantic equivalence of a chosen resolution.
 
 The native runtime pins Wasmtime 51.0.2 and executes a module exporting memory and converge: () -> i32.
 It provides no WASI or host imports, meters guest fuel, limits linear memory,
-canonicalizes NaNs, leaves the Wasmtime threads feature disabled at compile time, disables SIMD in the engine configuration, and hashes exported linear memory
+canonicalizes NaNs, explicitly disables Wasm threads and both SIMD proposals in the engine configuration, and hashes exported linear memory
 with BLAKE3. The hash excludes globals, tables, and host state. Determinism is
 scoped to the pinned Wasmtime version, configuration, target, and guest module;
 this is not a cross-version or cross-architecture proof. Module compilation
