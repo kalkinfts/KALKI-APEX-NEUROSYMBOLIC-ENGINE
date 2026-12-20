@@ -5,18 +5,20 @@
 - Gossipsub is message transport, not consensus, proof, or a latency guarantee.
 - Kademlia discovery is best-effort and Internet latency cannot be bounded globally.
 - Ed25519 vouchers authorize cumulative buyer payment; they do not prove that work was performed.
+- The Wasmtime runner executes a no-host-import module with fuel metering and a fixed i32 entrypoint. Fuel is not a FLOP meter or wall-clock SLA, and the current runner does not yet enforce a deterministic Wasm feature profile.
 - A TEE quote is meaningful only after certificate-chain, measurement, freshness, revocation and workload-binding validation.
 - A Merkle inclusion proof proves inclusion under a committed root, not correctness of the committed transition.
 - Randomly sampling trace branches is probabilistic detection, not a sound substitute for proving every state transition unless a formal soundness bound and adversarial model are established.
 
 ## Prototype gates
 - P0: voucher monotonicity and signature tests (implemented in control_plane).
-- P1: local P2P discovery and signed bid propagation (binary scaffold; integration tests still required).
-- P2: deterministic Wasm runner with fuel and restricted imports (not implemented).
-- P3: trace commitment and a constrained opcode subset circuit (not implemented; no ZK claim).
-- P4: TEE quote validation and hardware-specific trust roots (not implemented).
-- P5: escrow, dispute, slashing and withdrawal contract with adversarial Foundry tests (contract draft must pass review before deployment).
-- P6: multi-node benchmarks, p50/p95/p99, throughput, failure injection and cost accounting.
+- P1: fuel-metered Wasmtime execution with host imports denied (implemented; deterministic feature profile still open).
+- P2: local P2P discovery and signed bid propagation (binary scaffold; multi-peer integration tests still required).
+- P3: constrained opcode circuit (one-add Halo2 smoke test implemented; not a full Wasm trace proof).
+- P4: canonical trace commitment, complete opcode/state-transition constraints and independent proof verification (not implemented).
+- P5: TEE quote validation and hardware-specific trust roots (not implemented).
+- P6: escrow, dispute, slashing and withdrawal contract (draft plus Foundry tests; run and audit before deployment).
+- P7: multi-node benchmarks, p50/p95/p99, throughput, failure injection and cost accounting.
 
 ## Correctness requirements
 1. Freeze a Wasm feature profile and deterministic host ABI. Exclude clocks, random sources, ambient filesystem/network and nondeterministic imports from consensus execution.
