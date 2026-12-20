@@ -56,6 +56,16 @@ class Order(Base):
     currency: Mapped[str]=mapped_column(String(3))
     status: Mapped[str]=mapped_column(String(24),default="request_received")
 
+class SavingsGoal(Base):
+    __tablename__="savings_goals"
+    id: Mapped[int]=mapped_column(primary_key=True)
+    user_id: Mapped[int]=mapped_column(ForeignKey("users.id"),index=True)
+    title: Mapped[str]=mapped_column(String(120))
+    target_minor: Mapped[int]=mapped_column(Integer)
+    current_minor: Mapped[int]=mapped_column(Integer,default=0)
+    currency: Mapped[str]=mapped_column(String(3),default="MUR")
+    created_at: Mapped[datetime]=mapped_column(DateTime(timezone=True),default=now)
+
 class Audit(Base):
     __tablename__="audit_events"
     id: Mapped[int]=mapped_column(primary_key=True)
@@ -93,6 +103,19 @@ class ProductInput(BaseModel):
 class OrderInput(BaseModel):
     product_id: int=Field(gt=0)
     quantity: int=Field(ge=1,le=20)
+
+class SavingsGoalInput(BaseModel):
+    model_config=ConfigDict(str_strip_whitespace=True)
+    title: str=Field(min_length=2,max_length=120)
+    target_minor: int=Field(gt=0,le=1000000000000)
+    current_minor: int=Field(default=0,ge=0,le=1000000000000)
+    currency: str=Field(default="MUR",pattern="^[A-Z]{3}$")
+
+class SavingsGoalProgress(BaseModel):
+    current_minor: int=Field(ge=0,le=1000000000000)
+
+class CaseStatusInput(BaseModel):
+    status: str=Field(pattern="^(received|reviewing|submitted_to_provider|resolved|closed)$")
 
 def hash_password(value):
     salt=secrets.token_bytes(16)
@@ -188,10 +211,14 @@ def create_app(database_url=None,secret_key=None,admin_user_ids=None):
     def product_json(p):
         return {"id":p.id,"name":p.name,"description":p.description,"price_minor":p.price_minor,"currency":p.currency}
 
+    def goal_json(g):
+        return {"id":g.id,"title":g.title,"target_minor":g.target_minor,"current_minor":g.current_minor,"currency":g.currency,"created_at":g.created_at.isoformat(),"progress_percent":min(100,round(g.current_minor/g.target_minor*100))}
+
     @app.middleware("http")
     async def headers(request,call_next):
         response=await call_next(request)
-        response.headers.update({"X-Content-Type-Options":"nosniff","X-Frame-Options":"DENY","Referrer-Policy":"strict-origin-when-cross-origin","Permissions-Policy":"camera=(), microphone=(), geolocation=()","Content-Security-Policy":"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'","Cache-Control":"no-store" if request.url.path.startswith("/api/") else "no-cache"})
+        response.headers.update({"X-Content-Type-Options":"nosniff","X-Frame-Options":"DENY","Referrer-Policy":"strict-origin-when-cross-origin","Permissions-Policy":"camera=(), microphone=(), geolocation=()","Content-Security-Policy":"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'","Cache-Control":"no-store" if request.url.path.startswith("/api/") else "no-cache","X-Permitted-Cross-Domain-Policies":"none","Cross-Origin-Opener-Policy":"same-origin","Cross-Origin-Resource-Policy":"same-origin"})
+        if env=="production": response.headers["Strict-Transport-Security"]="max-age=31536000; includeSubDomains"
         return response
 
     def set_session(response,user):
@@ -250,10 +277,8 @@ def create_app(database_url=None,secret_key=None,admin_user_ids=None):
         return {"case":case_json(item)}
 
     @app.patch("/api/cases/{case_id}/status",dependencies=[Depends(csrf_dep)])
-    def case_status(case_id:int,data:dict,user=Depends(admin_dep),db:Session=Depends(db_dep)):
-        state=data.get("status")
-        if state not in {"received","reviewing","submitted_to_provider","resolved","closed"}:
-            raise HTTPException(422,"Invalid case status.")
+    def case_status(case_id:int,data:CaseStatusInput,user=Depends(admin_dep),db:Session=Depends(db_dep)):
+        state=data.status
         item=db.get(Case,case_id)
         if item is None: raise HTTPException(404,"Case not found.")
         previous=item.status; item.status=state
@@ -286,6 +311,50 @@ def create_app(database_url=None,secret_key=None,admin_user_ids=None):
         q=db.query(Order)
         if str(user.id) not in admin_ids: q=q.filter(Order.user_id==user.id)
         return {"orders":[{"id":x.id,"product_id":x.product_id,"quantity":x.quantity,"total_minor":x.total_minor,"currency":x.currency,"status":x.status,"payment_status":"not_paid"} for x in q.order_by(Order.id.desc()).limit(100).all()]}
+
+    @app.get("/api/savings-goals")
+    def savings_goals(user=Depends(user_dep),db:Session=Depends(db_dep)):
+        items=db.query(SavingsGoal).filter(SavingsGoal.user_id==user.id).order_by(SavingsGoal.id.desc()).limit(100).all()
+        return {"goals":[goal_json(x) for x in items]}
+
+    @app.post("/api/savings-goals",status_code=201,dependencies=[Depends(csrf_dep)])
+    def create_savings_goal(data:SavingsGoalInput,user=Depends(user_dep),db:Session=Depends(db_dep)):
+        item=SavingsGoal(user_id=user.id,**data.model_dump())
+        db.add(item); db.flush(); audit(db,user.id,"savings_goal.created",item.id,{})
+        db.commit(); db.refresh(item)
+        return {"goal":goal_json(item)}
+
+    @app.patch("/api/savings-goals/{goal_id}",dependencies=[Depends(csrf_dep)])
+    def update_savings_goal(goal_id:int,data:SavingsGoalProgress,user=Depends(user_dep),db:Session=Depends(db_dep)):
+        item=db.query(SavingsGoal).filter(SavingsGoal.id==goal_id,SavingsGoal.user_id==user.id).first()
+        if item is None: raise HTTPException(404,"Savings goal not found.")
+        if data.current_minor>item.target_minor: raise HTTPException(422,"Progress cannot exceed the target.")
+        item.current_minor=data.current_minor
+        audit(db,user.id,"savings_goal.progress_updated",item.id,{"current_minor":item.current_minor})
+        db.commit(); db.refresh(item)
+        return {"goal":goal_json(item)}
+
+    @app.delete("/api/savings-goals/{goal_id}",status_code=204,dependencies=[Depends(csrf_dep)])
+    def delete_savings_goal(goal_id:int,user=Depends(user_dep),db:Session=Depends(db_dep)):
+        item=db.query(SavingsGoal).filter(SavingsGoal.id==goal_id,SavingsGoal.user_id==user.id).first()
+        if item is None: raise HTTPException(404,"Savings goal not found.")
+        audit(db,user.id,"savings_goal.deleted",item.id,{})
+        db.delete(item); db.commit()
+        return Response(status_code=204)
+
+    @app.get("/api/admin/overview")
+    def admin_overview(_:User=Depends(admin_dep),db:Session=Depends(db_dep)):
+        return {"users":db.query(User).count(),"open_cases":db.query(Case).filter(Case.status.notin_(["resolved","closed"])).count(),"total_cases":db.query(Case).count(),"orders":db.query(Order).count(),"products":db.query(Product).count(),"savings_goals":db.query(SavingsGoal).count()}
+
+    @app.get("/api/admin/cases")
+    def admin_cases(_:User=Depends(admin_dep),db:Session=Depends(db_dep)):
+        items=db.query(Case).order_by(Case.id.desc()).limit(200).all()
+        return {"cases":[{**case_json(x),"owner_id":x.user_id} for x in items]}
+
+    @app.get("/api/admin/orders")
+    def admin_orders(_:User=Depends(admin_dep),db:Session=Depends(db_dep)):
+        items=db.query(Order).order_by(Order.id.desc()).limit(200).all()
+        return {"orders":[{"id":x.id,"user_id":x.user_id,"product_id":x.product_id,"quantity":x.quantity,"total_minor":x.total_minor,"currency":x.currency,"status":x.status,"payment_status":"not_paid"} for x in items]}
 
     @app.get("/api/admin/audit")
     def audit_events(_:User=Depends(admin_dep),db:Session=Depends(db_dep)):
