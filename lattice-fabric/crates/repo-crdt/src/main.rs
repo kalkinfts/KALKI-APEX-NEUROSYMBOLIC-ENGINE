@@ -7,7 +7,9 @@ use std::process::ExitCode;
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args_os().skip(1);
-    let output = args.next().ok_or("usage: repo-crdt-merge OUTPUT.json INPUT.json...")?;
+    let output = args
+        .next()
+        .ok_or("usage: repo-crdt-merge OUTPUT.json INPUT.json...")?;
     let inputs: Vec<PathBuf> = args.map(PathBuf::from).collect();
     if inputs.is_empty() {
         return Err("at least one input manifest is required".into());
@@ -26,16 +28,22 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn atomic_replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let name = path.file_name().ok_or_else(|| io::Error::new(
-        io::ErrorKind::InvalidInput, "output path must name a file"
-    ))?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let name = path.file_name().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "output path must name a file")
+    })?;
     let mut temporary = PathBuf::from(parent);
     let mut temp_name = name.to_os_string();
     temp_name.push(format!(".{}.tmp", std::process::id()));
     temporary.push(temp_name);
 
-    let mut file = OpenOptions::new().write(true).create_new(true).open(&temporary)?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)?;
     let result = (|| {
         file.write_all(bytes)?;
         file.sync_all()?;
