@@ -1,0 +1,9 @@
+[package]
+name = "lattice-control-plane"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+ed25519-dalek = { version = "2.1", features = ["rand_core"] }
+sha2 = "0.10"
+thiserror = "2"
