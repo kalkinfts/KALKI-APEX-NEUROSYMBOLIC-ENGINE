@@ -280,7 +280,7 @@ def create_app(database_url=None,secret_key=None,admin_user_ids=None):
     @app.get("/api/orders")
     def orders(user=Depends(user_dep),db:Session=Depends(db_dep)):
         q=db.query(Order)
-        if user.email not in admins: q=q.filter(Order.user_id==user.id)
+        if str(user.id) not in admin_ids: q=q.filter(Order.user_id==user.id)
         return {"orders":[{"id":x.id,"product_id":x.product_id,"quantity":x.quantity,"total_minor":x.total_minor,"currency":x.currency,"status":x.status,"payment_status":"not_paid"} for x in q.order_by(Order.id.desc()).limit(100).all()]}
 
     @app.get("/api/admin/audit")
