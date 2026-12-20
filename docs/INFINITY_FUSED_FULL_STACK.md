@@ -32,7 +32,7 @@ Deny by default; authenticate every private API; filter records by owner; requir
 
 ## Vercel deployment configuration
 - Root `requirements.txt` delegates to `backend/requirements.txt`; `[tool.vercel]` points Vercel's Python runtime at `backend.app.main:app`.
-- The frontend is served by the same FastAPI app from the repository `frontend/` directory.
+- The frontend is served by the same FastAPI app from the repository `frontend/` directory; `vercel.json` explicitly includes those static assets in the Python function bundle.
 - Production deploy requires a ready PostgreSQL URL, `APP_ENV=production`, a random `APP_SECRET_KEY` (32+ characters), `ADMIN_USER_IDS` set to the verified numeric administrator ID, `COOKIE_SECURE=true`, and `ALLOWED_HOSTS` set to the production hostname. Never commit secrets.
 
 ## Deployment status
