@@ -9,6 +9,7 @@ interface Vm {
     function sign(uint256 privateKey, bytes32 digest) external returns (uint8 v, bytes32 r, bytes32 s);
     function prank(address) external;
     function warp(uint256) external;
+    function expectRevert(bytes4) external;
 }
 
 contract MockToken is IERC20 {
@@ -55,6 +56,7 @@ contract MockFraudVerifier is IFraudVerifier {
 contract SovereignComputeChannelTest {
     Vm private constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
     uint256 private constant BUYER_KEY = 0xA11CE;
+    uint256 private constant PROVIDER_KEY = 0xB0B;
     address private buyer;
     address private provider;
     MockToken private token;
@@ -62,7 +64,7 @@ contract SovereignComputeChannelTest {
 
     function setUp() public {
         buyer = vm.addr(BUYER_KEY);
-        provider = address(0xBEEF);
+        provider = vm.addr(PROVIDER_KEY);
         token = new MockToken();
         MockFraudVerifier verifier = new MockFraudVerifier();
         channel = new SovereignComputeChannel(IERC20(address(token)), verifier, 1 days);
@@ -82,6 +84,16 @@ contract SovereignComputeChannelTest {
     function _voucher(bytes32 id, uint64 nonce, uint128 amount, bytes32 stateHash)
         private returns (SovereignComputeChannel.Voucher memory v, bytes memory signature)
     {
+        return _voucherWithSigner(id, nonce, amount, stateHash, PROVIDER_KEY);
+    }
+
+    function _voucherWithSigner(
+        bytes32 id,
+        uint64 nonce,
+        uint128 amount,
+        bytes32 stateHash,
+        uint256 signerKey
+    ) private returns (SovereignComputeChannel.Voucher memory v, bytes memory signature) {
         v = SovereignComputeChannel.Voucher(nonce, amount, stateHash);
         bytes32 domain = keccak256(abi.encode(
             keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
@@ -92,7 +104,7 @@ contract SovereignComputeChannelTest {
         );
         bytes32 structHash = keccak256(abi.encode(typeHash, id, nonce, amount, stateHash));
         bytes32 digest = keccak256(abi.encodePacked("\x19\x01", domain, structHash));
-        (uint8 vSig, bytes32 r, bytes32 s) = vm.sign(BUYER_KEY, digest);
+        (uint8 vSig, bytes32 r, bytes32 s) = vm.sign(signerKey, digest);
         signature = abi.encodePacked(r, s, vSig);
     }
 
@@ -114,6 +126,14 @@ contract SovereignComputeChannelTest {
         channel.finalize(id);
         require(token.balanceOf(provider) == 1_120, "provider payout and stake return");
         require(token.balanceOf(buyer) == 880, "buyer remainder");
+    }
+
+    function testBuyerSignedVoucherIsRejected() public {
+        bytes32 id = _open();
+        (SovereignComputeChannel.Voucher memory v, bytes memory sig) =
+            _voucherWithSigner(id, 1, 120, keccak256("result"), BUYER_KEY);
+        vm.expectRevert(SovereignComputeChannel.InvalidVoucher.selector);
+        channel.submitVoucher(id, v, sig);
     }
 
     function testFraudProofReturnsEscrowAndSlashesProviderStake() public {
