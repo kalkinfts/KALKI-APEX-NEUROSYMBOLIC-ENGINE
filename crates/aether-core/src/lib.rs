@@ -4,7 +4,7 @@
 //! Determinism is scoped to this runtime/configuration and guest instruction set.
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::slice;
-use wasmtime::{Config, Engine, Linker, Module, Store, StoreLimits, StoreLimitsBuilder};
+use wasmtime::{Config, Engine, Linker, Store, StoreLimits, StoreLimitsBuilder};
 pub mod dcd;
 pub mod policy;
 use pyo3::exceptions::PyValueError;
