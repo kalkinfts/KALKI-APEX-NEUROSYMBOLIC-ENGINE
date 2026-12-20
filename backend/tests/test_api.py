@@ -213,3 +213,26 @@ def test_logout_revokes_server_side_session(client_factory):
     assert client.get("/api/me").status_code == 200
     assert client.post("/api/auth/logout", headers={"X-CSRF-Token": token}).status_code == 200
     assert client.get("/api/me").status_code == 401
+
+
+def test_admin_dashboard_and_case_status_work_for_configured_admin(client_factory):
+    client = client_factory()
+    token = csrf(client)
+    signup(client, "admin-dashboard@example.com", token)
+    created = client.post(
+        "/api/cases", headers={"X-CSRF-Token": token},
+        json={
+            "title": "Admin review case",
+            "category": "other",
+            "description": "A documented case for the administrator queue.",
+        },
+    )
+    assert created.status_code == 201
+    case_id = created.json()["case"]["id"]
+    overview = client.get("/api/admin/overview")
+    assert overview.status_code == 200
+    assert overview.json()["total_cases"] == 1
+    assert client.patch(
+        f"/api/cases/{case_id}/status", headers={"X-CSRF-Token": token},
+        json={"status": "reviewing"},
+    ).json()["case"]["status"] == "reviewing"
