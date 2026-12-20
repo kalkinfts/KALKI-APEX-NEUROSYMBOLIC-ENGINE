@@ -235,7 +235,7 @@ def create_app(database_url=None,secret_key=None,admin_user_ids=None):
     @app.get("/api/cases")
     def cases(user=Depends(user_dep),db:Session=Depends(db_dep)):
         q=db.query(Case)
-        if user.email not in admins: q=q.filter(Case.user_id==user.id)
+        if str(user.id) not in admin_ids: q=q.filter(Case.user_id==user.id)
         return {"cases":[case_json(x) for x in q.order_by(Case.id.desc()).limit(100).all()]}
 
     @app.post("/api/cases",status_code=201,dependencies=[Depends(csrf_dep)])
