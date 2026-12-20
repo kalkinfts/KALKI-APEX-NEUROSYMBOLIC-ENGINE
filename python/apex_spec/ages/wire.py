@@ -40,7 +40,11 @@ class ReplayGuard:
             return True
         if sequence > self._highest:
             shift = sequence - self._highest
-            self._bitmap = 1 if shift >= self.window else ((self._bitmap << shift) | 1) & ((1 << self.window) - 1)
+            if shift >= self.window:
+                self._bitmap = 1
+            else:
+                mask = (1 << self.window) - 1
+                self._bitmap = ((self._bitmap << shift) | 1) & mask
             self._highest = sequence
             return True
         distance = self._highest - sequence
@@ -77,8 +81,14 @@ def encode_air_packet(packet: AirPacket, key: bytes) -> bytes:
         raise ValueError("indices contain out-of-range values")
     if np.unique(indices).size != indices.size:
         raise ValueError("indices must be unique")
-    if not np.isfinite(values).all() or not np.isfinite(packet.residual_norm) or packet.residual_norm < 0:
-        raise ValueError("values and residual norm must be finite; residual norm must be non-negative")
+    if (
+        not np.isfinite(values).all()
+        or not np.isfinite(packet.residual_norm)
+        or packet.residual_norm < 0
+    ):
+        raise ValueError(
+            "values and residual norm must be finite; residual norm must be non-negative"
+        )
     if packet.step < 0:
         raise ValueError("step must be non-negative")
 
@@ -86,7 +96,10 @@ def encode_air_packet(packet: AirPacket, key: bytes) -> bytes:
         encoded_values = np.asarray(values, dtype="<f2")
     if not np.isfinite(encoded_values).all():
         raise ValueError("values must be representable as finite float16 numbers")
-    header = _HEADER.pack(_MAGIC, _VERSION, packet.step, packet.dimension, indices.size, float(packet.residual_norm))
+    header = _HEADER.pack(
+        _MAGIC, _VERSION, packet.step, packet.dimension,
+        indices.size, float(packet.residual_norm),
+    )
     index_bytes = np.asarray(indices, dtype="<u4").tobytes()
     value_bytes = encoded_values.tobytes()
     body = header + index_bytes + value_bytes
@@ -133,9 +146,13 @@ def decode_air_packet(
         raise ValueError("invalid residual norm")
 
     index_start = _HEADER.size
-    indices = np.frombuffer(body, dtype="<u4", count=count, offset=index_start).astype(np.int64, copy=True)
+    indices = np.frombuffer(
+        body, dtype="<u4", count=count, offset=index_start,
+    ).astype(np.int64, copy=True)
     value_start = index_start + count * 4
-    values = np.frombuffer(body, dtype="<f2", count=count, offset=value_start).astype(np.float16, copy=True)
+    values = np.frombuffer(
+        body, dtype="<f2", count=count, offset=value_start,
+    ).astype(np.float16, copy=True)
     if np.any(indices >= dimension) or np.unique(indices).size != count:
         raise ValueError("invalid sparse indices")
     if not np.isfinite(values).all():
