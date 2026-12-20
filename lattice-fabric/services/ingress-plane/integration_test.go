@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -80,5 +79,4 @@ func TestWebhookOutboxJetStreamAndCompletion(t *testing.T) {
 	if status!="completed" || resultHash=="" { t.Fatalf("event did not settle: status=%s hash=%s",status,resultHash) }
 	if _,err=p.db.Exec(ctx,"DELETE FROM webhook_events WHERE event_id=$1",eventID); err!=nil { t.Fatal(err) }
 	if _,err=hex.DecodeString(resultHash); err!=nil { t.Fatalf("result hash is not hexadecimal: %v",err) }
-	_ = sha256.Size
 }
