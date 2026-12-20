@@ -29,12 +29,6 @@ jobs:
           --health-interval 5s
           --health-timeout 3s
           --health-retries 20
-      nats:
-        image: nats:2.11.8-alpine
-        command: ["-js", "-m", "8222", "-sd", "/data"]
-        ports:
-          - 4222:4222
-          - 8222:8222
     defaults:
       run:
         working-directory: lattice-fabric/services/ingress-plane
@@ -46,6 +40,8 @@ jobs:
           cache-dependency-path: lattice-fabric/services/ingress-plane/go.mod
       - run: gofmt -w $(find . -name '*.go' -type f)
       - run: go mod tidy -diff
+      - name: Start NATS JetStream
+        run: docker run -d --name ingress-test-nats -p 4222:4222 -p 8222:8222 nats:2.11.8-alpine -js -m 8222 -sd /data
       - name: Wait for PostgreSQL and NATS JetStream
         run: |
           for i in $(seq 1 60); do
