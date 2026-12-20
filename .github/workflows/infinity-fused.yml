@@ -20,4 +20,4 @@ jobs:
       - run: PYTHONPATH=backend pytest -q backend/tests
       - run: python -m compileall -q backend/app backend/tests
       - run: ruff check --select F backend/app backend/tests
-      - run: pip-audit -r backend/requirements.txt
+      - run: pip-audit -r backend/requirements-dev.txt
