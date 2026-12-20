@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="900" viewBox="0 0 1440 900" role="img" aria-labelledby="title desc">
+  <title id="title">APEX Lattice Engine architecture</title>
+  <desc id="desc">Architecture diagram separating implemented deterministic Q16.48 reference semantics from hardware-gated CUDA, NCCL, UCX, PyO3, cluster control plane, secure MCP gateway, and benchmark stages.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#090d18"/><stop offset="1" stop-color="#17142a"/></linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#e6b84a"/><stop offset="1" stop-color="#ffe7a1"/></linearGradient>
+    <style>
+      text{font-family:Inter,Segoe UI,Arial,sans-serif;fill:#f4f6fb}
+      .h1{font-size:34px;font-weight:800;letter-spacing:1px}
+      .sub{font-size:16px;fill:#aeb8ca}
+      .head{font-size:18px;font-weight:700}
+      .body{font-size:14px;fill:#d0d7e5}
+      .small{font-size:12px;fill:#aeb8ca}
+      .implemented{fill:#123d36;stroke:#43d6a3;stroke-width:2}
+      .gated{fill:#28213a;stroke:#a78bfa;stroke-width:2;stroke-dasharray:8 5}
+      .service{fill:#172d43;stroke:#58b9ef;stroke-width:2;stroke-dasharray:8 5}
+      .lane{fill:#101827;stroke:#35435a;stroke-width:1.5}
+      .arrow{stroke:#e7c46c;stroke-width:3;fill:none;marker-end:url(#arrow)}
+      .softarrow{stroke:#8e9bb1;stroke-width:2;fill:none;stroke-dasharray:6 5;marker-end:url(#arrow2)}
+    </style>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0 0 L0 6 L9 3z" fill="#e7c46c"/></marker>
+    <marker id="arrow2" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0 0 L0 6 L9 3z" fill="#8e9bb1"/></marker>
+  </defs>
+  <rect width="1440" height="900" fill="url(#bg)"/>
+  <text x="64" y="70" class="h1">APEX LATTICE ENGINE</text>
+  <text x="66" y="102" class="sub">Q16.48 deterministic reference → hardware-gated distributed execution → secure external tool interface</text>
+  <rect x="64" y="130" width="1312" height="54" rx="12" fill="#201c2c" stroke="#8e7440"/>
+  <text x="88" y="163" font-size="15" font-weight="700" fill="#ffe7a1">STATUS KEY</text>
+  <rect x="230" y="147" width="16" height="16" rx="4" class="implemented"/><text x="256" y="161" class="small">Implemented / CI-verified reference</text>
+  <rect x="520" y="147" width="16" height="16" rx="4" class="gated"/><text x="546" y="161" class="small">Planned / requires hardware validation</text>
+  <rect x="865" y="147" width="16" height="16" rx="4" class="service"/><text x="891" y="161" class="small">Service / security and deployment gate</text>
+
+  <rect x="64" y="220" width="1312" height="385" rx="18" class="lane"/>
+  <text x="88" y="255" class="head">EXECUTION DATA PLANE</text>
+  <rect x="90" y="290" width="240" height="116" rx="12" class="implemented"/>
+  <text x="112" y="322" class="head">Rust Q16.48 core</text>
+  <text x="112" y="349" class="body">Checked i128 / u128 math</text>
+  <text x="112" y="373" class="body">Scalar LayerNorm reference</text>
+  <text x="112" y="392" class="small">Implemented • CI tests</text>
+
+  <path d="M330 348 H382" class="arrow"/>
+  <rect x="384" y="290" width="240" height="116" rx="12" class="gated"/>
+  <text x="406" y="322" class="head">CUDA kernels</text>
+  <text x="406" y="349" class="body">Block reductions + attention</text>
+  <text x="406" y="373" class="body">Reference parity tests</text>
+  <text x="406" y="392" class="small">GPU / toolkit required</text>
+
+  <path d="M624 348 H676" class="arrow"/>
+  <rect x="678" y="290" width="240" height="116" rx="12" class="gated"/>
+  <text x="700" y="322" class="head">NCCL collectives</text>
+  <text x="700" y="349" class="body">Explicit integer sum contract</text>
+  <text x="700" y="373" class="body">Rank / dtype / count checks</text>
+  <text x="700" y="392" class="small">Multi-GPU validation</text>
+
+  <path d="M918 348 H970" class="arrow"/>
+  <rect x="972" y="290" width="240" height="116" rx="12" class="gated"/>
+  <text x="994" y="322" class="head">UCX transport</text>
+  <text x="994" y="349" class="body">Async worker progress</text>
+  <text x="994" y="373" class="body">Registration + buffer lifetime</text>
+  <text x="994" y="392" class="small">RDMA path must be measured</text>
+
+  <path d="M1212 348 H1264" class="softarrow"/>
+  <rect x="1266" y="290" width="86" height="116" rx="12" class="gated"/>
+  <text x="1309" y="337" text-anchor="middle" class="head">N</text>
+  <text x="1309" y="362" text-anchor="middle" class="small">GPU</text>
+  <text x="1309" y="380" text-anchor="middle" class="small">nodes</text>
+
+  <rect x="90" y="455" width="370" height="108" rx="12" class="gated"/>
+  <text x="112" y="487" class="head">Rust / PyO3 tensor boundary</text>
+  <text x="112" y="514" class="body">DLPack or validated tensor API</text>
+  <text x="112" y="539" class="small">Device, shape, stream and lifetime checks</text>
+  <path d="M460 509 H565 V425 H504 V407" class="softarrow"/>
+
+  <rect x="500" y="455" width="350" height="108" rx="12" class="gated"/>
+  <text x="522" y="487" class="head">Lock-aware cluster scheduler</text>
+  <text x="522" y="514" class="body">Admission, topology, cancellation</text>
+  <text x="522" y="539" class="small">No lock-free claim until measured</text>
+  <path d="M850 509 H1060 V425" class="softarrow"/>
+
+  <rect x="890" y="455" width="462" height="108" rx="12" class="service"/>
+  <text x="912" y="487" class="head">Secure MCP / HTTPS bridge</text>
+  <text x="912" y="514" class="body">TLS • auth • quotas • audit • idempotency</text>
+  <text x="912" y="539" class="small">Only expose after local engine + auth tests pass</text>
+
+  <rect x="64" y="635" width="630" height="190" rx="18" class="lane"/>
+  <text x="88" y="670" class="head">VALIDATION LANE</text>
+  <rect x="90" y="695" width="250" height="92" rx="12" class="implemented"/>
+  <text x="110" y="728" class="head">CPU reference tests</text>
+  <text x="110" y="754" class="body">Rounding • overflow • edge cases</text>
+  <path d="M340 741 H398" class="arrow"/>
+  <rect x="400" y="695" width="264" height="92" rx="12" class="gated"/>
+  <text x="420" y="728" class="head">GPU / cluster benchmarks</text>
+  <text x="420" y="754" class="body">Same workload • clones • CUDA events</text>
+
+  <rect x="724" y="635" width="652" height="190" rx="18" class="lane"/>
+  <text x="748" y="670" class="head">CHATGPT INTEGRATION BOUNDARY</text>
+  <rect x="750" y="695" width="260" height="92" rx="12" class="service"/>
+  <text x="770" y="728" class="head">Remote MCP / Action</text>
+  <text x="770" y="754" class="body">Tool schema + signed requests</text>
+  <path d="M1010 741 H1066" class="softarrow"/>
+  <rect x="1068" y="695" width="280" height="92" rx="12" class="service"/>
+  <text x="1088" y="728" class="head">ChatGPT tool client</text>
+  <text x="1088" y="754" class="body">Submits bounded compute tasks</text>
+  <text x="66" y="866" class="small">No CUDA execution occurs inside ChatGPT itself. External compute requires a user-controlled, reachable, secured cluster.</text>
+</svg>
