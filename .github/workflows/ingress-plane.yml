@@ -11,6 +11,30 @@ concurrency:
 jobs:
   go:
     runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: postgres://kalki:test-password@127.0.0.1:5432/kalki?sslmode=disable
+      NATS_URL: nats://127.0.0.1:4222
+      WEBHOOK_HMAC_SECRET: integration-test-secret-0123456789abcdef
+    services:
+      postgres:
+        image: postgres:17.2-alpine
+        env:
+          POSTGRES_USER: kalki
+          POSTGRES_PASSWORD: test-password
+          POSTGRES_DB: kalki
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U kalki -d kalki"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+      nats:
+        image: nats:2.11.8-alpine
+        command: ["-js", "-m", "8222", "-sd", "/data"]
+        ports:
+          - 4222:4222
+          - 8222:8222
     defaults:
       run:
         working-directory: lattice-fabric/services/ingress-plane
@@ -22,6 +46,14 @@ jobs:
           cache-dependency-path: lattice-fabric/services/ingress-plane/go.mod
       - run: gofmt -w $(find . -name '*.go' -type f)
       - run: go mod tidy -diff
+      - name: Wait for PostgreSQL and NATS JetStream
+        run: |
+          for i in $(seq 1 60); do
+            pg_isready -h 127.0.0.1 -p 5432 -U kalki >/dev/null 2>&1 && curl -fsS http://127.0.0.1:8222/healthz >/dev/null && exit 0
+            sleep 1
+          done
+          echo "PostgreSQL or NATS did not become healthy" >&2
+          exit 1
       - run: go test -race ./...
       - run: go vet ./...
       - run: go build -trimpath ./...
