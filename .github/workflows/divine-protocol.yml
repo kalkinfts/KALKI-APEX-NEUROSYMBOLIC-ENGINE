@@ -63,7 +63,8 @@ jobs:
                 });
               }
             } else if (context.eventName === "schedule") {
-              const since = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+              const since = new Date(Date.now() - 60 * 60 * 1000)
+                .toISOString().replace(/\\.\\d{3}Z$/, "Z");
               const response = await github.rest.actions.listWorkflowRunsForRepo({
                 owner, repo, per_page: 100, created: ">=" + since
               });
