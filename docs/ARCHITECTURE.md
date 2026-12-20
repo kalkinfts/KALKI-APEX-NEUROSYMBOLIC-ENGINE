@@ -1,21 +1,30 @@
-# Architecture (bootstrap)
+# Architecture (current scaffold)
 
-## Intended pipeline
+## Implemented pipeline pieces
 
-1. Parse Python source with Tree-sitter while preserving byte and line spans.
-2. Lift only supported constructs into typed ApexIR.
-3. Mark every unsupported construct explicitly; never erase it.
-4. Build path conditions and loop obligations.
-5. Encode a documented subset of Python semantics into SMT.
-6. Ask the solver for a result and retain the exact query.
-7. Emit a proof report bound to source hash, IR hash, assumptions, solver version, and obligation.
-8. Treat AI patches as untrusted proposals; require independent tests and human review.
+1. Tree-sitter parses Python and preserves byte/line source spans.
+2. The conservative syntax tree exposes if/while/for structures, including those nested inside function definitions.
+3. Unknown syntax remains an explicit unsupported node with child traversal; syntax errors are surfaced.
+4. The `apex-cli` binary prints the preserved syntax/control-flow tree for inspection.
+5. A separate `apex-egraph` crate simplifies a deliberately small pure arithmetic language using `egg`.
+6. Python helpers provide reference slicing semantics, low-confidence issue-spec candidates, and Z3 formula checks.
+7. GitHub Actions can produce a JSON artifact from issue descriptions labelled `spec-mining`.
 
-## Current implementation
+## Deliberate separation
 
-- Rust: a small typed IR with source spans and explicit unsupported nodes.
-- Python: executable reference helpers for native string-slice behavior.
-- Not implemented yet: Tree-sitter parser/lifter, alias-aware heap, SMT translation, proof certificates, GitHub issue workflow, model proposer.
+The e-graph language is not connected to Python source semantics. Its rewrite rules must not be applied to arbitrary Python programs until a sound lowering pass establishes type, side-effect, exception, and overflow semantics.
+
+The Tree-sitter layer is syntax-preserving, not a complete semantic lifter. Function definitions and other unsupported constructs are retained as opaque nodes whose descendants are traversed for structural analysis.
+
+## Not implemented yet
+
+- Lowering of Python functions and expressions into executable typed ApexIR.
+- Path-condition generation and loop invariant obligations.
+- Alias-aware heap semantics for mutable objects.
+- A sound Python-to-SMT translation.
+- Proof certificates and an independent certificate checker.
+- Counterexample mapping to Python inputs.
+- A trusted automated repair pipeline.
 
 ## Non-goals for the bootstrap
 
