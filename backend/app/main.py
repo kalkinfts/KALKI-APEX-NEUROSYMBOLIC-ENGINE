@@ -9,7 +9,7 @@ from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.staticfiles import StaticFiles
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, create_engine
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, Integer, String, Text, create_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 def now():
@@ -58,11 +58,12 @@ class Order(Base):
 
 class SavingsGoal(Base):
     __tablename__="savings_goals"
+    __table_args__=(CheckConstraint("target_minor > 0"),CheckConstraint("current_minor >= 0 AND current_minor <= target_minor"))
     id: Mapped[int]=mapped_column(primary_key=True)
-    user_id: Mapped[int]=mapped_column(ForeignKey("users.id"),index=True)
+    user_id: Mapped[int]=mapped_column(ForeignKey("users.id",ondelete="CASCADE"),index=True)
     title: Mapped[str]=mapped_column(String(120))
-    target_minor: Mapped[int]=mapped_column(Integer)
-    current_minor: Mapped[int]=mapped_column(Integer,default=0)
+    target_minor: Mapped[int]=mapped_column(BigInteger)
+    current_minor: Mapped[int]=mapped_column(BigInteger,default=0)
     currency: Mapped[str]=mapped_column(String(3),default="MUR")
     created_at: Mapped[datetime]=mapped_column(DateTime(timezone=True),default=now)
 
