@@ -32,6 +32,6 @@ def python_slice_string_bounded(value:Any,max_length:int,start:int|None=None,sto
     for n in reversed(range(max_length+1)):
         indexes=range(*slice(start,stop,step).indices(n))
         chars=[z3.SubString(value,z3.IntVal(i),z3.IntVal(1)) for i in indexes]
-        selected=z3.Concat(*chars) if chars else z3.StringVal("")
+        selected=(z3.Concat(*chars) if len(chars) > 1 else chars[0] if chars else z3.StringVal(""))
         result=z3.If(length==n,selected,result)
     return result
