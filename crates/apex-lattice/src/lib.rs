@@ -3,6 +3,7 @@
 //! available when callers require a non-overflowing signed mathematical sum.
 #![forbid(unsafe_code)]
 
+pub mod attention;
 pub mod layernorm;
 
 pub const FRACTIONAL_BITS: u32 = 48;
