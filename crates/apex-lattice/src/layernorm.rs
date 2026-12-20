@@ -2,7 +2,7 @@
 //!
 //! This module defines arithmetic and rounding semantics for future CUDA kernels.
 //! It is not a GPU implementation and makes no performance or distributed-execution claim.
-use crate::{isqrt_u128, ArithmeticError, Q16_48, FRACTIONAL_BITS};
+use crate::{isqrt_u128, ArithmeticError, FRACTIONAL_BITS, Q16_48};
 
 const SCALE_U128: u128 = 1_u128 << FRACTIONAL_BITS;
 const INV_SQRT_NUMERATOR: u128 = 1_u128 << (2 * FRACTIONAL_BITS);
