@@ -4,7 +4,13 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"context"
 	"time"
 )
 
@@ -36,4 +42,67 @@ func TestEventIDIsDeterministicAndTenantScoped(t *testing.T) {
 func fmtHash(s string) string {
 	h:=sha256.Sum256([]byte(s))
 	return hex.EncodeToString(h[:])
+}
+
+func TestRunscSandboxBuildsRestrictedOCIConfig(t *testing.T) {
+	base:=t.TempDir()
+	rootfs:=filepath.Join(base,"rootfs")
+	for _,dir:=range []string{
+		filepath.Join(rootfs,"usr/local/bin"),
+		filepath.Join(rootfs,"run/kalki/out"),
+	} {
+		if err:=os.MkdirAll(dir,0755); err!=nil { t.Fatal(err) }
+	}
+	for _,file:=range []string{
+		filepath.Join(rootfs,"usr/local/bin/kalki-connector"),
+		filepath.Join(rootfs,"run/kalki/input.json"),
+	} {
+		if err:=os.WriteFile(file,[]byte{},0644); err!=nil { t.Fatal(err) }
+	}
+	capture:=filepath.Join(base,"captured-config.json")
+	fakeRunsc:=filepath.Join(base,"runsc")
+	script:=fmt.Sprintf(`#!/bin/sh
+bundle=""
+previous=""
+mode=""
+for arg do
+  if [ "$previous" = "--bundle" ]; then bundle="$arg"; fi
+  if [ "$arg" = "run" ]; then mode="run"; fi
+  previous="$arg"
+done
+if [ "$mode" = "run" ]; then
+  cp "$bundle/config.json" %q
+  printf '{"sandbox":"ok"}' > "$bundle/output/result.json"
+fi
+exit 0
+`,capture)
+	if err:=os.WriteFile(fakeRunsc,[]byte(script),0755); err!=nil { t.Fatal(err) }
+	payload:=[]byte(`{"untrusted":"data-only"}`)
+	event:=Event{ID:strings.Repeat("a",64),Tenant:"unit-test",IdempotencyKey:"job-1",Payload:payload}
+	sandbox:=RunscSandbox{cfg:Config{
+		RunscPath:fakeRunsc,RootFS:rootfs,
+		RunscRoot:filepath.Join(base,"runsc-state"),
+		JobRoot:filepath.Join(base,"jobs"),
+	}}
+	result,err:=sandbox.Execute(context.Background(),event)
+	if err!=nil { t.Fatal(err) }
+	if string(result)!=`{"sandbox":"ok"}` { t.Fatalf("unexpected sandbox result: %s",result) }
+	configBytes,err:=os.ReadFile(capture)
+	if err!=nil { t.Fatal(err) }
+	if strings.Contains(string(configBytes),string(payload)) { t.Fatal("webhook payload must not be interpolated into OCI config") }
+	var spec map[string]any
+	if err=json.Unmarshal(configBytes,&spec); err!=nil { t.Fatal(err) }
+	root:=spec["root"].(map[string]any)
+	if root["readonly"]!=true { t.Fatal("root filesystem must be read-only") }
+	process:=spec["process"].(map[string]any)
+	if process["noNewPrivileges"]!=true { t.Fatal("noNewPrivileges must be enabled") }
+	user:=process["user"].(map[string]any)
+	if user["uid"]!=float64(65532) || user["gid"]!=float64(65532) { t.Fatal("connector must run as the unprivileged UID/GID") }
+	capabilities:=process["capabilities"].(map[string]any)
+	if len(capabilities["bounding"].([]any))!=0 { t.Fatal("sandbox must have no Linux capabilities") }
+	linux:=spec["linux"].(map[string]any)
+	namespaces:=linux["namespaces"].([]any)
+	networkIsolated:=false
+	for _,entry:=range namespaces { if entry.(map[string]any)["type"]=="network" { networkIsolated=true } }
+	if !networkIsolated { t.Fatal("sandbox must have a private network namespace") }
 }
