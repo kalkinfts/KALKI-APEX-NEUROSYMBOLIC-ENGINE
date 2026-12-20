@@ -6,11 +6,11 @@ This is a fail-open instrumentation harness, not an authentication or rate-limit
 
 Install clang/LLVM, iproute2, bpftool, libbpf development headers, and matching Linux headers. Then run:
 
-    sudo IFACE=ens3 XDP_MODE=skb ./load-xdp-observe.sh
+    sudo IFACE=ens3 XDP_MODE=skb sh ./load-xdp-observe.sh
 
 The default generic/SKB mode is intended for safe functional smoke tests. Native driver mode is opt-in:
 
-    sudo IFACE=ens3 XDP_MODE=drv ./load-xdp-observe.sh
+    sudo IFACE=ens3 XDP_MODE=drv sh ./load-xdp-observe.sh
 
 Ctrl-C detaches the program. If the process is terminated uncleanly, detach manually:
 
