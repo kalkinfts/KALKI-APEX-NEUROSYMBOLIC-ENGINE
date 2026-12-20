@@ -188,5 +188,19 @@ def test_savings_goal_cannot_exceed_target(client_factory):
 def test_admin_dashboard_is_forbidden_to_regular_users(client_factory):
     client = client_factory()
     token = csrf(client)
-    signup(client, "regular@example.com", token)
+    signup(client, "configured-admin@example.com", token)  # fixture grants admin only to user id 1
+    client.post("/api/auth/logout", headers={"X-CSRF-Token": token})
+    regular_token = csrf(client)
+    signup(client, "regular@example.com", regular_token)
     assert client.get("/api/admin/overview").status_code == 403
+
+
+def test_savings_goal_initial_progress_cannot_exceed_target(client_factory):
+    client = client_factory()
+    token = csrf(client)
+    signup(client, "saver-initial@example.com", token)
+    response = client.post(
+        "/api/savings-goals", headers={"X-CSRF-Token": token},
+        json={"title": "Reserve", "target_minor": 100, "current_minor": 101},
+    )
+    assert response.status_code == 422
