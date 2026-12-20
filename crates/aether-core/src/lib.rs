@@ -107,8 +107,7 @@ pub unsafe extern "C" fn aether_execute_and_converge(
 mod tests {
     use super::*;
     const GUEST: &str = include_str!("../../../examples/wasm/ast_merge_guest.wat");
-    const CONFLICT_GUEST: &str =
-        include_str!("../../../examples/wasm/ast_conflict_guest.wat");
+    const CONFLICT_GUEST: &str = include_str!("../../../examples/wasm/ast_conflict_guest.wat");
 
     #[test]
     fn executes_guest_deterministically_and_hashes_memory() {
@@ -117,15 +116,11 @@ mod tests {
         let mut second = AetherGoldenState::default();
         // SAFETY: Input slice and output structs are valid for both calls.
         let a = unsafe {
-            aether_execute_and_converge(
-                wasm.as_ptr(), wasm.len(), 100_000, 65_536, &mut first,
-            )
+            aether_execute_and_converge(wasm.as_ptr(), wasm.len(), 100_000, 65_536, &mut first)
         };
         // SAFETY: Same valid input/output contract.
         let b = unsafe {
-            aether_execute_and_converge(
-                wasm.as_ptr(), wasm.len(), 100_000, 65_536, &mut second,
-            )
+            aether_execute_and_converge(wasm.as_ptr(), wasm.len(), 100_000, 65_536, &mut second)
         };
         assert_eq!(a, 0);
         assert_eq!(b, 0);
@@ -141,9 +136,7 @@ mod tests {
         let mut output = AetherGoldenState::default();
         // SAFETY: Input slice and output struct are valid for this call.
         let status = unsafe {
-            aether_execute_and_converge(
-                wasm.as_ptr(), wasm.len(), 100_000, 65_536, &mut output,
-            )
+            aether_execute_and_converge(wasm.as_ptr(), wasm.len(), 100_000, 65_536, &mut output)
         };
         assert_eq!(status, 0);
         assert_eq!(output.exit_code, 1);
@@ -155,15 +148,11 @@ mod tests {
         let invalid = b"not wasm";
         // SAFETY: Input and output pointers refer to valid allocations.
         let bad_module = unsafe {
-            aether_execute_and_converge(
-                invalid.as_ptr(), invalid.len(), 1000, 65_536, &mut output,
-            )
+            aether_execute_and_converge(invalid.as_ptr(), invalid.len(), 1000, 65_536, &mut output)
         };
         // SAFETY: Input and output pointers refer to valid allocations.
         let bad_limit = unsafe {
-            aether_execute_and_converge(
-                invalid.as_ptr(), invalid.len(), 1000, 0, &mut output,
-            )
+            aether_execute_and_converge(invalid.as_ptr(), invalid.len(), 1000, 0, &mut output)
         };
         assert_eq!(bad_module, -5);
         assert_eq!(bad_limit, -2);
