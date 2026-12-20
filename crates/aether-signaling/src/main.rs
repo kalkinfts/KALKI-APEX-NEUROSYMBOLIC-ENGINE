@@ -55,7 +55,11 @@ async fn signal(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Response, StatusCode> {
-    if !valid_room(&room) || !authorized(&headers, &state.token) {
+    let requested_protocols: Vec<String> = ws
+        .requested_protocols()
+        .filter_map(|value| value.to_str().ok().map(str::to_owned))
+        .collect();
+    if !valid_room(&room) || !authorized(&headers, &requested_protocols, &state.token) {
         return Err(StatusCode::UNAUTHORIZED);
     }
     let sender = {
@@ -198,7 +202,17 @@ mod tests {
         let mut headers = HeaderMap::new();
         let token = "01234567890123456789012345678901";
         headers.insert(AUTHORIZATION, format!("Bearer {token}").parse().unwrap());
-        assert!(authorized(&headers, token));
-        assert!(!authorized(&headers, "different-secret"));
+        assert!(authorized(&headers, &[], token));
+        assert!(!authorized(&headers, &[], "different-secret"));
+        let browser_protocols = vec![
+            "aether-forge.v1".to_string(),
+            format!("aether-forge.bearer.{token}"),
+        ];
+        assert!(authorized(&HeaderMap::new(), &browser_protocols, token));
+        assert!(!authorized(
+            &HeaderMap::new(),
+            &["aether-forge.bearer.wrong-token".to_string()],
+            token
+        ));
     }
 }
