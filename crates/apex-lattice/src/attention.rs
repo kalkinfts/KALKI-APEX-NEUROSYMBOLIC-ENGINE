@@ -99,8 +99,8 @@ mod tests {
 
     #[test]
     fn large_accumulation_reports_overflow_instead_of_wrapping() {
-        let lhs = [Q16_48(i64::MAX), Q16_48(i64::MAX)];
-        let rhs = [Q16_48(i64::MAX), Q16_48(i64::MAX)];
+        let lhs = [Q16_48(i64::MAX); 3];
+        let rhs = [Q16_48(i64::MAX); 3];
         assert_eq!(
             dot_product_q16_48(&lhs, &rhs),
             Err(ArithmeticError::IntermediateOverflow)
