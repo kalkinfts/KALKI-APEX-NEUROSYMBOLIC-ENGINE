@@ -82,9 +82,12 @@ def encode_air_packet(packet: AirPacket, key: bytes) -> bytes:
     if packet.step < 0:
         raise ValueError("step must be non-negative")
 
+    encoded_values = np.asarray(values, dtype="<f2")
+    if not np.isfinite(encoded_values).all():
+        raise ValueError("values must be representable as finite float16 numbers")
     header = _HEADER.pack(_MAGIC, _VERSION, packet.step, packet.dimension, indices.size, float(packet.residual_norm))
     index_bytes = np.asarray(indices, dtype="<u4").tobytes()
-    value_bytes = np.asarray(values, dtype="<f2").tobytes()
+    value_bytes = encoded_values.tobytes()
     body = header + index_bytes + value_bytes
     return body + hmac.new(key, body, hashlib.sha256).digest()
 
