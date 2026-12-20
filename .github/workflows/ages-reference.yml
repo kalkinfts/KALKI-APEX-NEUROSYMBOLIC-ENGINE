@@ -1,0 +1,29 @@
+name: AGES Tri-Fold Reference CI
+
+on:
+  push:
+    branches: [main, "trifold/**"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  reference-tests:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - name: Install package and test dependencies
+        run: python -m pip install -e ".[dev]"
+      - name: Run AGES tests
+        run: pytest -q tests/test_ages.py
+      - name: Run local reference benchmark (no speedup gate)
+        run: PYTHONPATH=python python benchmarks/ages_reference.py --dim 8192 --steps 10
