@@ -1,0 +1,342 @@
+package main
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nats-io/nats.go"
+)
+
+const (
+	maxPayloadBytes = 1 << 20
+	maxResultBytes  = 1 << 20
+	signatureWindow = 5 * time.Minute
+	streamName      = "KALKI_WEBHOOKS"
+	subjectName     = "kalki.webhook.accepted"
+	consumerName    = "kalki-sandbox-workers"
+)
+
+type Config struct {
+	DatabaseURL string
+	NATSURL     string
+	Secret      []byte
+	HTTPAddr    string
+	RunscPath   string
+	RootFS      string
+	RunscRoot   string
+	JobRoot     string
+}
+
+type Event struct {
+	ID             string          `json:"id"`
+	Tenant         string          `json:"tenant"`
+	IdempotencyKey string          `json:"idempotency_key"`
+	ReceivedAt     time.Time       `json:"received_at"`
+	Payload        json.RawMessage `json:"payload"`
+}
+
+type Plane struct {
+	cfg Config
+	db  *pgxpool.Pool
+	nc  *nats.Conn
+	js  nats.JetStreamContext
+	log *slog.Logger
+}
+
+func loadConfig() (Config, error) {
+	required := func(k string) (string, error) {
+		v := strings.TrimSpace(os.Getenv(k))
+		if v == "" {
+			return "", fmt.Errorf("%s is required", k)
+		}
+		return v, nil
+	}
+	db, err := required("DATABASE_URL")
+	if err != nil { return Config{}, err }
+	natsURL, err := required("NATS_URL")
+	if err != nil { return Config{}, err }
+	secret, err := required("WEBHOOK_HMAC_SECRET")
+	if err != nil { return Config{}, err }
+	if len(secret) < 32 { return Config{}, errors.New("WEBHOOK_HMAC_SECRET must contain at least 32 bytes") }
+	rootfs := strings.TrimSpace(os.Getenv("KALKI_ROOTFS"))
+	if rootfs == "" { return Config{}, errors.New("KALKI_ROOTFS must point to an immutable, pre-provisioned connector rootfs") }
+	for _, p := range []string{rootfs} {
+		info, e := os.Stat(p)
+		if e != nil || !info.IsDir() { return Config{}, fmt.Errorf("configured rootfs is not a directory: %s", p) }
+	}
+	return Config{
+		DatabaseURL: db, NATSURL: natsURL, Secret: []byte(secret),
+		HTTPAddr: envOr("HTTP_ADDR", "127.0.0.1:8080"),
+		RunscPath: envOr("RUNSC_PATH", "/usr/bin/runsc"),
+		RootFS: rootfs, RunscRoot: envOr("RUNSC_STATE_ROOT", "/var/lib/kalki/runsc"),
+		JobRoot: envOr("JOB_ROOT", "/var/lib/kalki/jobs"),
+	}, nil
+}
+
+func envOr(k, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(k)); v != "" { return v }
+	return fallback
+}
+
+func NewPlane(ctx context.Context, cfg Config) (*Plane, error) {
+	db, err := pgxpool.New(ctx, cfg.DatabaseURL)
+	if err != nil { return nil, fmt.Errorf("connect postgres: %w", err) }
+	if err = db.Ping(ctx); err != nil { db.Close(); return nil, fmt.Errorf("ping postgres: %w", err) }
+	nc, err := nats.Connect(cfg.NATSURL, nats.Name("KALKI ingress plane"), nats.Timeout(5*time.Second))
+	if err != nil { db.Close(); return nil, fmt.Errorf("connect NATS: %w", err) }
+	js, err := nc.JetStream()
+	if err != nil { nc.Close(); db.Close(); return nil, fmt.Errorf("open JetStream: %w", err) }
+	p := &Plane{cfg: cfg, db: db, nc: nc, js: js, log: slog.New(slog.NewJSONHandler(os.Stdout, nil))}
+	if err = p.ensureStream(); err != nil { p.Close(); return nil, err }
+	return p, nil
+}
+
+func (p *Plane) Close() {
+	if p.nc != nil { p.nc.Drain(); p.nc.Close() }
+	if p.db != nil { p.db.Close() }
+}
+
+func (p *Plane) ensureStream() error {
+	_, err := p.js.StreamInfo(streamName)
+	if err == nil { return nil }
+	if !errors.Is(err, nats.ErrStreamNotFound) { return fmt.Errorf("inspect JetStream stream: %w", err) }
+	_, err = p.js.AddStream(&nats.StreamConfig{
+		Name: streamName, Subjects: []string{subjectName}, Retention: nats.WorkQueuePolicy,
+		Storage: nats.FileStorage, Replicas: 1, MaxAge: 7*24*time.Hour,
+		MaxBytes: 10 << 30, MaxMsgSize: maxPayloadBytes + 4096, DuplicateWindow: 10*time.Minute,
+	})
+	if err != nil { return fmt.Errorf("create JetStream stream: %w", err) }
+	return nil
+}
+
+func signature(secret []byte, timestamp, tenant, key string, body []byte) string {
+	mac := hmac.New(sha256.New, secret)
+	mac.Write([]byte(timestamp)); mac.Write([]byte("."))
+	mac.Write([]byte(tenant)); mac.Write([]byte("."))
+	mac.Write([]byte(key)); mac.Write([]byte("."))
+	mac.Write(body)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func (p *Plane) webhook(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost { http.Error(w, "method not allowed", http.StatusMethodNotAllowed); return }
+	tenant := strings.TrimSpace(r.Header.Get("X-Kalki-Tenant"))
+	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	ts := strings.TrimSpace(r.Header.Get("X-Kalki-Timestamp"))
+	sig := strings.TrimSpace(r.Header.Get("X-Kalki-Signature"))
+	if tenant == "" || len(tenant) > 128 || key == "" || len(key) > 200 {
+		http.Error(w, "tenant and idempotency key are required and bounded", http.StatusBadRequest); return
+	}
+	unix, err := strconv.ParseInt(ts, 10, 64)
+	if err != nil { http.Error(w, "invalid timestamp", http.StatusUnauthorized); return }
+	delta := time.Since(time.Unix(unix, 0))
+	if delta > signatureWindow || delta < -signatureWindow {
+		http.Error(w, "signature timestamp outside allowed window", http.StatusUnauthorized); return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxPayloadBytes))
+	if err != nil { http.Error(w, "payload exceeds 1 MiB or cannot be read", http.StatusRequestEntityTooLarge); return }
+	if !json.Valid(body) { http.Error(w, "body must be valid JSON", http.StatusBadRequest); return }
+	expected, err := hex.DecodeString(signature(p.cfg.Secret, ts, tenant, key, body))
+	actual, decodeErr := hex.DecodeString(sig)
+	if err != nil || decodeErr != nil || !hmac.Equal(expected, actual) {
+		http.Error(w, "invalid signature", http.StatusUnauthorized); return
+	}
+	eventID := fmt.Sprintf("%x", sha256.Sum256([]byte(tenant+"\x00"+key)))
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	tx, err := p.db.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil { http.Error(w, "database unavailable", http.StatusServiceUnavailable); return }
+	defer tx.Rollback(ctx)
+	var existing string
+	err = tx.QueryRow(ctx, "SELECT event_id FROM webhook_events WHERE tenant=$1 AND idempotency_key=$2", tenant, key).Scan(&existing)
+	if err == nil {
+		_ = tx.Commit(ctx)
+		writeJSON(w, http.StatusAccepted, map[string]string{"event_id": existing, "status": "already_accepted"})
+		return
+	}
+	if !errors.Is(err, pgx.ErrNoRows) { http.Error(w, "database unavailable", http.StatusServiceUnavailable); return }
+	payload := json.RawMessage(body)
+	_, err = tx.Exec(ctx, "INSERT INTO webhook_events(event_id,tenant,idempotency_key,payload) VALUES($1,$2,$3,$4)", eventID, tenant, key, payload)
+	if err != nil {
+		http.Error(w, "event admission failed", http.StatusServiceUnavailable); return
+	}
+	_, err = tx.Exec(ctx, "INSERT INTO webhook_outbox(event_id) VALUES($1)", eventID)
+	if err != nil { http.Error(w, "event admission failed", http.StatusServiceUnavailable); return }
+	if err = tx.Commit(ctx); err != nil { http.Error(w, "durable admission failed", http.StatusServiceUnavailable); return }
+	writeJSON(w, http.StatusAccepted, map[string]string{"event_id": eventID, "status": "accepted"})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func (p *Plane) publishOutbox(ctx context.Context) error {
+	tx, err := p.db.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil { return err }
+	defer tx.Rollback(ctx)
+	rows, err := tx.Query(ctx, `SELECT e.event_id,e.tenant,e.idempotency_key,e.payload,e.created_at
+		FROM webhook_outbox o JOIN webhook_events e USING(event_id)
+		WHERE o.published_at IS NULL AND o.available_at <= now()
+		ORDER BY o.available_at,e.created_at
+		FOR UPDATE OF o SKIP LOCKED LIMIT 100`)
+	if err != nil { return err }
+	var events []Event
+	for rows.Next() {
+		var e Event
+		if err = rows.Scan(&e.ID,&e.Tenant,&e.IdempotencyKey,&e.Payload,&e.ReceivedAt); err != nil { rows.Close(); return err }
+		events = append(events,e)
+	}
+	rows.Close()
+	if err = rows.Err(); err != nil { return err }
+	for _, e := range events {
+		data, marshalErr := json.Marshal(e)
+		if marshalErr != nil { return marshalErr }
+		_, pubErr := p.js.Publish(subjectName, data, nats.MsgId(e.ID), nats.Context(ctx))
+		if pubErr != nil {
+			_, _ = tx.Exec(ctx, "UPDATE webhook_outbox SET attempts=attempts+1, available_at=now()+LEAST(interval '60 seconds', interval '1 second' * power(2,LEAST(attempts,6))) WHERE event_id=$1", e.ID)
+			return pubErr
+		}
+		_, err = tx.Exec(ctx, "UPDATE webhook_outbox SET published_at=now(),attempts=attempts+1 WHERE event_id=$1", e.ID)
+		if err != nil { return err }
+		_, err = tx.Exec(ctx, "UPDATE webhook_events SET status='published' WHERE event_id=$1 AND status='accepted'", e.ID)
+		if err != nil { return err }
+	}
+	return tx.Commit(ctx)
+}
+
+type Sandbox interface { Execute(context.Context, Event) ([]byte, error) }
+
+type RunscSandbox struct { cfg Config }
+
+func (s RunscSandbox) Execute(ctx context.Context, e Event) ([]byte, error) {
+	if strings.ContainsAny(e.ID, "/\\") || len(e.ID) != 64 { return nil, errors.New("invalid event id") }
+	if err := os.MkdirAll(s.cfg.JobRoot, 0700); err != nil { return nil, err }
+	if err := os.MkdirAll(s.cfg.RunscRoot, 0700); err != nil { return nil, err }
+	jobDir := filepath.Join(s.cfg.JobRoot, e.ID)
+	if err := os.Mkdir(jobDir, 0700); err != nil && !errors.Is(err, os.ErrExist) { return nil, err }
+	defer os.RemoveAll(jobDir)
+	input := filepath.Join(jobDir, "input.json")
+	if err := os.WriteFile(input, e.Payload, 0400); err != nil { return nil, err }
+	output := filepath.Join(jobDir, "result.json")
+	if err := os.WriteFile(output, []byte{}, 0600); err != nil { return nil, err }
+	// The OCI bundle is generated from a trusted, administrator-owned template.
+	// This process only starts a preinstalled connector; webhook content is data.
+	bundle := strings.TrimSpace(os.Getenv("KALKI_OCI_BUNDLE"))
+	if bundle == "" { return nil, errors.New("KALKI_OCI_BUNDLE must reference a reviewed OCI bundle") }
+	containerID := "kalki-" + e.ID
+	run := exec.CommandContext(ctx, s.cfg.RunscPath, "--root", s.cfg.RunscRoot, "run", "--bundle", bundle, containerID)
+	run.Env = []string{"PATH=/usr/bin:/bin"}
+	var stderr limitedBuffer
+	run.Stderr = &stderr
+	if err := run.Run(); err != nil { return nil, fmt.Errorf("gVisor execution failed: %w: %s", err, stderr.String()) }
+	result, err := os.ReadFile(output)
+	if err != nil { return nil, err }
+	if len(result) > maxResultBytes { return nil, errors.New("sandbox result exceeds 1 MiB") }
+	return result, nil
+}
+
+type limitedBuffer struct { b []byte }
+func (l *limitedBuffer) Write(p []byte) (int,error) {
+	n := len(p)
+	remaining := 64*1024-len(l.b)
+	if remaining > 0 { if len(p)>remaining { p=p[:remaining] }; l.b=append(l.b,p...) }
+	return n,nil
+}
+func (l *limitedBuffer) String() string { return string(l.b) }
+
+func (p *Plane) processEvent(ctx context.Context, sandbox Sandbox, msg *nats.Msg) error {
+	var e Event
+	if err := json.Unmarshal(msg.Data,&e); err != nil { return fmt.Errorf("decode event: %w",err) }
+	var status string
+	err := p.db.QueryRow(ctx,"SELECT status FROM webhook_events WHERE event_id=$1",e.ID).Scan(&status)
+	if err != nil { return err }
+	if status == "completed" { return msg.Ack() }
+	execCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	result, err := sandbox.Execute(execCtx,e)
+	if err != nil { return err }
+	hash := sha256.Sum256(result)
+	tag, err := p.db.Exec(ctx,"UPDATE webhook_events SET status='completed',result_hash=$2,completed_at=now() WHERE event_id=$1 AND status <> 'completed'",e.ID,hex.EncodeToString(hash[:]))
+	if err != nil { return err }
+	if tag.RowsAffected()!=1 {
+		var current string
+		if err = p.db.QueryRow(ctx,"SELECT status FROM webhook_events WHERE event_id=$1",e.ID).Scan(&current); err != nil || current!="completed" { return errors.New("event completion state conflict") }
+	}
+	return msg.Ack()
+}
+
+func (p *Plane) runOutbox(ctx context.Context) {
+	ticker := time.NewTicker(100*time.Millisecond); defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done(): return
+		case <-ticker.C:
+			workCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			if err := p.publishOutbox(workCtx); err != nil { p.log.Error("outbox publish failed","error",err) }
+			cancel()
+		}
+	}
+}
+
+func (p *Plane) runWorker(ctx context.Context) error {
+	sub, err := p.js.PullSubscribe(subjectName,consumerName,
+		nats.BindStream(streamName),
+		nats.ManualAck(),
+		nats.AckWait(45*time.Second),
+		nats.MaxDeliver(5),
+		nats.MaxAckPending(64),
+	)
+	if err != nil { return fmt.Errorf("create durable pull consumer: %w",err) }
+	sandbox := RunscSandbox{cfg:p.cfg}
+	for {
+		if ctx.Err()!=nil { return ctx.Err() }
+		msgs, fetchErr := sub.Fetch(16,nats.MaxWait(1*time.Second))
+		if fetchErr != nil && !errors.Is(fetchErr,nats.ErrTimeout) { return fetchErr }
+		for _, msg := range msgs {
+			workCtx,cancel := context.WithTimeout(ctx,35*time.Second)
+			if err := p.processEvent(workCtx,sandbox,msg); err != nil {
+				p.log.Error("sandbox job failed","error",err)
+				_ = msg.NakWithDelay(5*time.Second)
+			}
+			cancel()
+		}
+	}
+}
+
+func main() {
+	cfg, err := loadConfig()
+	if err != nil { slog.Error("configuration invalid","error",err); os.Exit(2) }
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	p, err := NewPlane(ctx,cfg)
+	if err != nil { slog.Error("startup failed","error",err); os.Exit(1) }
+	defer p.Close()
+	if err = p.db.Ping(ctx); err != nil { slog.Error("database unavailable","error",err); os.Exit(1) }
+	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz",func(w http.ResponseWriter,r *http.Request){ if p.nc.Status()!=nats.CONNECTED { http.Error(w,"nats unavailable",503); return }; if err:=p.db.Ping(r.Context()); err!=nil { http.Error(w,"postgres unavailable",503); return }; w.WriteHeader(http.StatusOK); _,_=w.Write([]byte("ok\n")) })
+	mux.HandleFunc("/v1/events",p.webhook)
+	server := &http.Server{Addr:cfg.HTTPAddr,Handler:mux,ReadHeaderTimeout:3*time.Second,ReadTimeout:10*time.Second,WriteTimeout:10*time.Second,IdleTimeout:60*time.Second,MaxHeaderBytes:16<<10}
+	go p.runOutbox(ctx)
+	go func(){ if workerErr:=p.runWorker(ctx); workerErr!=nil && !errors.Is(workerErr,context.Canceled) { p.log.Error("worker stopped","error",workerErr); cancel() } }()
+	go func(){ <-ctx.Done(); shutdownCtx,shutdownCancel:=context.WithTimeout(context.Background(),5*time.Second); defer shutdownCancel(); _=server.Shutdown(shutdownCtx) }()
+	p.log.Info("KALKI ingress plane starting","addr",cfg.HTTPAddr)
+	if err=server.ListenAndServe(); err!=nil && !errors.Is(err,http.ErrServerClosed) { slog.Error("HTTP server failed","error",err); os.Exit(1) }
+}
