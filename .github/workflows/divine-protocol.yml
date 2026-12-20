@@ -4,7 +4,7 @@ on:
   workflow_run:
     workflows:
       - CI
-      - Aether-Forge
+      - Aether-Forge topology publishing
       - AGES Tri-Fold Reference CI
       - Security
     types: [completed]
