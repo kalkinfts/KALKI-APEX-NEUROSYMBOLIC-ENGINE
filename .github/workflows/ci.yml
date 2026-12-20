@@ -28,6 +28,15 @@ jobs:
         run: cargo test --manifest-path crates/aether-core/Cargo.toml
       - name: Lint isolated Wasmtime C-ABI crate
         run: cargo clippy --manifest-path crates/aether-core/Cargo.toml --all-targets -- -D warnings
+      - name: Build native shared library
+        run: cargo build --manifest-path crates/aether-core/Cargo.toml --release
+      - name: Compile and link C ABI example
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror \
+            -I crates/aether-core/include \
+            crates/aether-core/examples/native/main.c \
+            -L target/release -Wl,-rpath,"$GITHUB_WORKSPACE/target/release" \
+            -laether_core -o /tmp/aether-native
   python:
     runs-on: ubuntu-latest
     strategy:
