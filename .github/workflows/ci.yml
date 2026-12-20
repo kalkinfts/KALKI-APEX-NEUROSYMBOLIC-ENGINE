@@ -27,4 +27,4 @@ jobs:
           cache: pip
       - run: python -m pip install -e ".[dev]"
       - run: pytest -q
-      - run: ruff check python tests
+      - run: ruff check --select E,F python tests
