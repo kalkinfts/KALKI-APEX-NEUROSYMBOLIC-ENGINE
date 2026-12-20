@@ -1,0 +1,7 @@
+table inet kalki_worker {
+  chain output {
+    type filter hook output priority 0; policy drop;
+    oifname "lo" accept
+    ct state established,related accept
+  }
+}
