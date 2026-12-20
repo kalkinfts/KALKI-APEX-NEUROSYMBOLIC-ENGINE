@@ -165,6 +165,25 @@ mod tests {
     }
 
     #[test]
+    fn enforces_linear_memory_growth_limit() {
+        let wasm = wat::parse_str(
+            r#"(module
+                (memory (export "memory") 1)
+                (func (export "converge") (result i32)
+                    (i32.eq (memory.grow (i32.const 1)) (i32.const -1))))"#,
+        )
+        .expect("valid WAT");
+        let mut output = AetherGoldenState::default();
+        // SAFETY: Input slice and output struct are valid for this call.
+        let status = unsafe {
+            aether_execute_and_converge(wasm.as_ptr(), wasm.len(), 100_000, 65_536, &mut output)
+        };
+        assert_eq!(status, 0);
+        assert_eq!(output.exit_code, 1, "memory.grow must fail at the configured cap");
+        assert_eq!(output.memory_bytes, 65_536);
+    }
+
+    #[test]
     fn rejects_guest_that_exhausts_fuel() {
         let wasm = wat::parse_str(
             r#"(module (memory (export "memory") 1)
