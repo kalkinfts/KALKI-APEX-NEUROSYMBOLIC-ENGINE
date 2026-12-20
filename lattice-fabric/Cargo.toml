@@ -1,0 +1,3 @@
+[workspace]
+resolver = "2"
+members = ["crates/control_plane", "crates/edge_node"]
