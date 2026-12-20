@@ -38,7 +38,7 @@ pub struct ExtentPool {
 
 impl ExtentPool {
     pub fn new(total_bytes: u64, extent_bytes: u64) -> Result<Self, DcdError> {
-        if extent_bytes == 0 || total_bytes == 0 || total_bytes % extent_bytes != 0 {
+        if extent_bytes == 0 || total_bytes == 0 || !total_bytes.is_multiple_of(extent_bytes) {
             return Err(DcdError::InvalidConfiguration);
         }
         Ok(Self {
