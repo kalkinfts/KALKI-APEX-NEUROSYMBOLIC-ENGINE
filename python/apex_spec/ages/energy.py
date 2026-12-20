@@ -12,7 +12,10 @@ class EnergyEstimate:
 
 class EnergySpeedGovernor:
     """Shannon-capacity upper bound and first-order CMOS power estimate, not DVFS control."""
-    def __init__(self, bandwidth_hz: float = 4.0e8, voltage_v: float = 0.85, effective_capacitance_f: float = 1.2e-9) -> None:
+    def __init__(
+        self, bandwidth_hz: float = 4.0e8, voltage_v: float = 0.85,
+        effective_capacitance_f: float = 1.2e-9,
+    ) -> None:
         if bandwidth_hz <= 0 or voltage_v <= 0 or effective_capacitance_f <= 0:
             raise ValueError("bandwidth, voltage, and capacitance must be positive")
         self.bandwidth_hz = bandwidth_hz
