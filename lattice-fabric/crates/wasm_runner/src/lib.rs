@@ -77,11 +77,7 @@ impl WasmRunner {
         Ok(Self { engine, fuel_limit })
     }
 
-    fn execute_i32(
-        &self,
-        wasm: &[u8],
-        input: i32,
-    ) -> Result<(i32, u64, [u8; 32]), RunnerError> {
+    fn execute_i32(&self, wasm: &[u8], input: i32) -> Result<(i32, u64, [u8; 32]), RunnerError> {
         let module =
             Module::new(&self.engine, wasm).map_err(|e| RunnerError::Module(e.to_string()))?;
         if module.imports().next().is_some() {
