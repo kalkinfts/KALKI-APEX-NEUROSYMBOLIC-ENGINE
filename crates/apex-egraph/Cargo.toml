@@ -1,0 +1,12 @@
+[package]
+name = "apex-egraph"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure-expression equality saturation experiments for KALKI APEX"
+
+[dependencies]
+egg = "0.9"
+
+[lints]
+workspace = true
