@@ -81,7 +81,7 @@ jobs:
               incidents.push({
                 id: "manual-" + context.runId,
                 title: String(context.payload.inputs.incident_title || "Manual incident")
-                  .replace(/[\\r\\n]/g, " ").slice(0, 180),
+                  .replace(/[\r\n]/g, " ").slice(0, 180),
                 source: context.payload.inputs.source_url || context.serverUrl + "/" + owner + "/" + repo,
                 sha: context.sha,
                 details: String(context.payload.inputs.incident_body || "").slice(0, 8000)
