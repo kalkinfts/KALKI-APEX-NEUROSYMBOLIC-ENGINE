@@ -96,6 +96,14 @@ contract SovereignComputeChannelTest {
         signature = abi.encodePacked(r, s, vSig);
     }
 
+    function testUnstartedChannelCanBeCancelledAfterTimeout() public {
+        bytes32 id = _open();
+        vm.warp(block.timestamp + 1 days + 1);
+        channel.cancelUnstarted(id);
+        require(token.balanceOf(buyer) == 1_000, "buyer escrow refunded");
+        require(token.balanceOf(provider) == 1_000, "provider stake returned");
+    }
+
     function testVoucherCanFinalizeAndPaysProvider() public {
         bytes32 id = _open();
         (SovereignComputeChannel.Voucher memory v, bytes memory sig) =
