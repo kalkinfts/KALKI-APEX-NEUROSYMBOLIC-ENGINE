@@ -155,7 +155,11 @@ impl OverflowMatrix {
 
         let record_len = (HEADER_LEN + payload.len()) as u64;
         let offset = file.metadata()?.len();
-        if offset.checked_add(record_len).filter(|n| *n <= self.max_wal_bytes).is_none() {
+        if offset
+            .checked_add(record_len)
+            .filter(|n| *n <= self.max_wal_bytes)
+            .is_none()
+        {
             return Err(OverflowError::WalFull);
         }
 
