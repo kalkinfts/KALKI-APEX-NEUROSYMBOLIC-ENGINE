@@ -3,6 +3,8 @@
 //! available when callers require a non-overflowing signed mathematical sum.
 #![forbid(unsafe_code)]
 
+pub mod layernorm;
+
 pub const FRACTIONAL_BITS: u32 = 48;
 pub const SCALE: i128 = 1_i128 << FRACTIONAL_BITS;
 
@@ -15,6 +17,10 @@ pub enum ArithmeticError {
     SumOverflow,
     ResultOutOfRange,
     IntegerOutOfRange,
+    EmptyInput,
+    LengthMismatch,
+    NonPositiveEpsilon,
+    IntermediateOverflow,
 }
 
 impl Q16_48 {
