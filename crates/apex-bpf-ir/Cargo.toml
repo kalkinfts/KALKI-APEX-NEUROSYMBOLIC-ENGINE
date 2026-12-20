@@ -1,0 +1,12 @@
+[package]
+name = "apex-bpf-ir"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Deterministic, bounded 64-bit instruction IR and SMT-LIB emitter for KALKI APEX"
+
+[lib]
+path = "src/lib.rs"
+
+[lints]
+workspace = true
