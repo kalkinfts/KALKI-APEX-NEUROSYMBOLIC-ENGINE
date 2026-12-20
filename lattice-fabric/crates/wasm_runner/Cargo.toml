@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+blake3 = "1.8"
 thiserror = "2"
 wasmtime = { version = "25", default-features = false, features = ["cranelift", "runtime", "std"] }
 
