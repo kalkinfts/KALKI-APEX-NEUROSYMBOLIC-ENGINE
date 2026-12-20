@@ -21,6 +21,8 @@ cargo test --workspace
 cargo run -p lattice-edge-node
 forge install OpenZeppelin/openzeppelin-contracts --no-commit
 forge test -vvv
+# Testnet deployment only; see docs/DEPLOYMENT.md before running.
+bash scripts/deploy-channel.sh
 ```
 
 The settlement module verifies Merkle inclusion in O(log N) hashes for a committed tick and charges only the monotonic tick delta. It does not prove that the committed computation was correct or that a TEE quote is authentic. The Merkle root must be anchored by authenticated channel state.
@@ -33,5 +35,6 @@ The edge-node currently receives and prints signed gossip messages. It does not 
 - `docs/SECURITY_MODEL.md`
 - `docs/MONETIZATION.md`
 - `docs/SPONSORSHIP_AND_PARTNERS.md`
+- `docs/DEPLOYMENT.md`
 
 No token launch, speculative yield, or claims of guaranteed returns are part of this prototype. Never sell unverified execution as cryptographically proven compute.
