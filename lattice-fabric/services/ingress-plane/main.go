@@ -191,6 +191,17 @@ func (p *Plane) webhook(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, "event admission failed", http.StatusServiceUnavailable); return
 	}
+	var pending int64
+	err = tx.QueryRow(ctx, "UPDATE webhook_capacity SET pending=pending+1 WHERE id=1 AND pending<max_pending RETURNING pending").Scan(&pending)
+	if errors.Is(err, pgx.ErrNoRows) {
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, "admission backpressure: durable queue capacity reached", http.StatusServiceUnavailable)
+		return
+	}
+	if err != nil {
+		http.Error(w, "capacity accounting unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	_, err = tx.Exec(ctx, "INSERT INTO webhook_outbox(event_id) VALUES($1)", insertedID)
 	if err != nil { http.Error(w, "event admission failed", http.StatusServiceUnavailable); return }
 	if err = tx.Commit(ctx); err != nil { http.Error(w, "durable admission failed", http.StatusServiceUnavailable); return }
@@ -235,6 +246,9 @@ func (p *Plane) publishOutbox(ctx context.Context) error {
 		if err != nil { return err }
 		_, err = tx.Exec(ctx, "UPDATE webhook_events SET status='published' WHERE event_id=$1 AND status='accepted'", e.ID)
 		if err != nil { return err }
+		capacityTag, capacityErr := tx.Exec(ctx, "UPDATE webhook_capacity SET pending=pending-1 WHERE id=1 AND pending>0")
+		if capacityErr != nil { return capacityErr }
+		if capacityTag.RowsAffected()!=1 { return errors.New("durable admission capacity accounting underflow") }
 	}
 	return tx.Commit(ctx)
 }
