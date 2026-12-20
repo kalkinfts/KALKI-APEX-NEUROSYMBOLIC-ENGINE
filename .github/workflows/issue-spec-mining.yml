@@ -1,0 +1,29 @@
+name: Issue specification candidates
+
+on:
+  issues:
+    types: [opened, edited, labeled]
+
+permissions:
+  contents: read
+  issues: read
+
+jobs:
+  mine-candidates:
+    if: contains(github.event.issue.labels.*.name, 'spec-mining')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -e .
+      - name: Extract review-only candidates
+        env:
+          EVENT_PATH: ${{ github.event_path }}
+        run: python -m apex_spec.cli --github-event "$EVENT_PATH" > issue-spec-candidates.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: issue-spec-candidates-${{ github.event.issue.number }}
+          path: issue-spec-candidates.json
+          if-no-files-found: error
