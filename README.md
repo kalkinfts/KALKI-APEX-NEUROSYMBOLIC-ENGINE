@@ -14,6 +14,8 @@ KALKI APEX is a free-first open-source research project exploring conservative P
 - Authenticated AGES v1 binary packet format with HMAC-SHA256, payload bounds, structural validation, and replay-window protection. This is serialization/authentication, not a network transport.
 - Optional Triton INT4 dequantization kernel; host/CXL staging and GPUDirect RDMA are not implemented.
 - **Aether-Forge foundation:** immutable AST-edit operation-set CRDT, explicit concurrent-edit conflict reporting, fuel-metered Wasmtime guest execution, BLAKE3 linear-memory snapshots, C ABI, authenticated WebSocket signaling relay, and static Git topology SVG generator.
+- **Native Python bridge:** PyO3 extension packaged with maturin; Python API exposes bounded Wasm execution and a generation-checked DCD extent-lease model.
+- **DCD and sandbox boundary:** deterministic in-memory extent allocator with exclusive host leases and stale-lease rejection; Wasm policy gate rejects host imports and requires the expected exports.
 - Rust/Python CI, CodeQL, Aether-Forge CI, architecture, soundness, threat-model, and contribution docs.
 
 ## Aether-Forge topology
@@ -22,7 +24,7 @@ KALKI APEX is a free-first open-source research project exploring conservative P
 
 The image is a static Git-ref snapshot, not CI health or proof of merge compatibility.
 
-See [Aether-Forge implementation and security boundaries](docs/AETHER_FORGE.md), the [DIVINE Observe → Think → Search → Act operating protocol](docs/DIVINE_PROTOCOL.md), and the [agent operating contract](AGENTS.md). The DIVINE watcher records CI failures and external incident signals as GitHub issues; LLM investigation and code changes still require an active authorized session.
+See [Aether-Forge implementation and security boundaries](docs/AETHER_FORGE.md), the [PyO3, CXL DCD, and sandbox integration boundary](docs/CXL_DCD_AND_SANDBOX.md), the [DIVINE Observe → Think → Search → Act operating protocol](docs/DIVINE_PROTOCOL.md), and the [agent operating contract](AGENTS.md). The DIVINE watcher records CI failures and external incident signals as GitHub issues; LLM investigation and code changes still require an active authorized session.
 
 ## Development
 
