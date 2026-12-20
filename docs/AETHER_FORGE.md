@@ -47,8 +47,8 @@ Browser client example:
       "aether-forge.bearer." + token
     ]);
 
-Run with AETHER_SIGNALING_TOKEN set to a random base64url secret of at least
-32 bytes:
+Run with AETHER_SIGNALING_TOKEN set to an unpadded base64url encoding of at
+least 32 random bytes (at least 43 characters):
 cargo run -p aether-signaling
 
 ## Native library
