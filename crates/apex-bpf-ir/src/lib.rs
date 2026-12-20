@@ -308,6 +308,7 @@ mod tests {
                 imm: 1_u64 << 63,
             },
             Instruction::MovImm { dst: 1, imm: 1 },
+            Instruction::Mov { dst: 2, src: 0 },
             Instruction::Ult { dst: 2, src: 1 },
             Instruction::Slt { dst: 0, src: 1 },
             Instruction::Exit,
