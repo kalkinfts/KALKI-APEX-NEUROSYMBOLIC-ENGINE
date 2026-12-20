@@ -11,7 +11,7 @@ def _guest() -> bytes:
         "0105016000017f"
         "03020100"
         "0503010001"
-        "071302066d656d6f7279020008636f6e76657267650000"
+        "071502066d656d6f7279020008636f6e76657267650000"
         "0a0601040041000b"
     )
 
@@ -38,3 +38,15 @@ def test_native_gate_rejects_imports():
     )
     with pytest.raises(ValueError, match="policy"):
         native.execute_wasm(imported, 100_000, 65_536)
+
+
+def test_native_dcd_pool_enforces_generation_checked_leases():
+    pool = native.DcdExtentPool(1024, 256)
+    lease = pool.allocate("node-a", 2)[0]
+    moved = pool.transfer(*lease, "node-b")
+    assert moved[0] == lease[0]
+    assert moved[2] > lease[2]
+    with pytest.raises(ValueError, match="failure"):
+        pool.release(*lease)
+    pool.release(*moved)
+    assert pool.allocated_extents == 1
