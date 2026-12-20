@@ -8,7 +8,10 @@ from .gold import GalaxyCommit, GoldMerkleLedger
 
 class ApexTrifoldingNode:
     """A reproducible local simulator; it does not implement distributed training."""
-    def __init__(self, node_id: str, dim: int = 65536, density: float = 0.01, seed: int = 0) -> None:
+    def __init__(
+        self, node_id: str, dim: int = 65536,
+        density: float = 0.01, seed: int = 0,
+    ) -> None:
         if not node_id.strip() or dim <= 0:
             raise ValueError("node_id must be non-empty and dim must be positive")
         rng = np.random.default_rng(seed)
@@ -19,7 +22,11 @@ class ApexTrifoldingNode:
         self.governor = EnergySpeedGovernor()
         self.last_commit: GalaxyCommit | None = None
 
-    def step(self, grad: NDArray[np.floating], step_idx: int, lr: float = 0.01, snr_db: float = 28.0, frequency_hz: float = 2.1e9) -> dict[str, object]:
+    def step(
+        self, grad: NDArray[np.floating], step_idx: int,
+        lr: float = 0.01, snr_db: float = 28.0,
+        frequency_hz: float = 2.1e9,
+    ) -> dict[str, object]:
         if not np.isfinite(lr) or lr < 0:
             raise ValueError("lr must be finite and non-negative")
         gradient = np.asarray(grad, dtype=np.float32)
@@ -37,7 +44,8 @@ class ApexTrifoldingNode:
         commit = self.gold.commit_state(self.weights, step_idx)
         self.last_commit = commit
         return {
-            "step": step_idx, "commit": commit.commit_hash,
+            "step": step_idx,
+            "commit": commit.commit_hash,
             "residual_norm": packet.residual_norm,
             "shannon_capacity_bps": estimate.capacity_bps,
             "estimated_transfer_seconds": estimate.transfer_seconds,
