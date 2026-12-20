@@ -68,9 +68,9 @@ async fn signal(
     if !valid_room(&room) || !authorized(&headers, &requested_protocols, &state.token) {
         return Err(StatusCode::UNAUTHORIZED);
     }
-    let sender = {
+    let (sender, receiver) = {
         let mut rooms = state.rooms.lock().await;
-        if let Some(existing) = rooms.get(&room) {
+        let sender = if let Some(existing) = rooms.get(&room) {
             existing.clone()
         } else {
             if rooms.len() >= MAX_ROOMS {
@@ -79,13 +79,17 @@ async fn signal(
             let sender = broadcast::channel(ROOM_BUFFER).0;
             rooms.insert(room.clone(), sender.clone());
             sender
-        }
+        };
+        // Subscribe while holding the room lock so cleanup cannot remove a room
+        // between selecting its sender and registering this peer.
+        let receiver = sender.subscribe();
+        (sender, receiver)
     };
     Ok(ws
         .max_message_size(MAX_SIGNAL_BYTES)
         .max_frame_size(MAX_SIGNAL_BYTES)
         .protocols(["aether-forge.v1"])
-        .on_upgrade(move |socket| handle_socket(socket, room, state, sender)))
+        .on_upgrade(move |socket| handle_socket(socket, room, state, sender, receiver)))
 }
 
 fn valid_room(room: &str) -> bool {
@@ -128,9 +132,9 @@ async fn handle_socket(
     room: String,
     state: AppState,
     sender: broadcast::Sender<String>,
+    mut receiver: broadcast::Receiver<String>,
 ) {
     let (mut sink, mut stream) = socket.split();
-    let mut receiver = sender.subscribe();
     loop {
         tokio::select! {
             incoming = stream.next() => {
@@ -174,14 +178,13 @@ async fn handle_socket(
         }
     }
     drop(receiver);
-    if sender.receiver_count() == 0 {
-        let mut rooms = state.rooms.lock().await;
-        if rooms
+    let mut rooms = state.rooms.lock().await;
+    if sender.receiver_count() == 0
+        && rooms
             .get(&room)
             .is_some_and(|current| current.same_channel(&sender))
-        {
-            rooms.remove(&room);
-        }
+    {
+        rooms.remove(&room);
     }
 }
 
