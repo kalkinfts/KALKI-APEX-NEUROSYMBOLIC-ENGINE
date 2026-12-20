@@ -37,7 +37,10 @@ class AirFountainEngine:
         reconstructed = np.zeros_like(compensated)
         reconstructed[indices] = values.astype(np.float32)
         self.residual = compensated - reconstructed
-        return AirPacket(step, self.dim, indices.astype(np.int64, copy=True), values.copy(), float(np.linalg.norm(self.residual)))
+        return AirPacket(
+            step, self.dim, indices.astype(np.int64, copy=True),
+            values.copy(), float(np.linalg.norm(self.residual)),
+        )
 
     def decompress(self, packet: AirPacket) -> NDArray[np.float32]:
         if packet.dimension != self.dim:
