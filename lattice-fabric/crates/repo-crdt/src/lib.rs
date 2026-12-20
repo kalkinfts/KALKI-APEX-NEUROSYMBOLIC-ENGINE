@@ -58,11 +58,7 @@ impl ManifestState {
         Ok(())
     }
 
-    pub fn remove(
-        &mut self,
-        key: impl Into<String>,
-        version: Version,
-    ) -> Result<(), CrdtError> {
+    pub fn remove(&mut self, key: impl Into<String>, version: Version) -> Result<(), CrdtError> {
         let key = key.into();
         validate_key(&key)?;
         validate_version(&version)?;
@@ -102,8 +98,8 @@ impl ManifestState {
     }
 
     pub fn to_json(&self) -> Result<Vec<u8>, CrdtError> {
-        let bytes = serde_json::to_vec(self)
-            .map_err(|e| CrdtError::InvalidEncoding(e.to_string()))?;
+        let bytes =
+            serde_json::to_vec(self).map_err(|e| CrdtError::InvalidEncoding(e.to_string()))?;
         if bytes.len() > 16 * 1024 * 1024 {
             return Err(CrdtError::StateTooLarge);
         }
@@ -114,12 +110,16 @@ impl ManifestState {
         if bytes.len() > 16 * 1024 * 1024 {
             return Err(CrdtError::StateTooLarge);
         }
-        let state: Self = serde_json::from_slice(bytes)
-            .map_err(|e| CrdtError::InvalidEncoding(e.to_string()))?;
+        let state: Self =
+            serde_json::from_slice(bytes).map_err(|e| CrdtError::InvalidEncoding(e.to_string()))?;
         for (key, register) in &state.entries {
             validate_key(key)?;
             validate_version(&register.version)?;
-            if register.value.as_ref().is_some_and(|v| v.len() > 1024 * 1024) {
+            if register
+                .value
+                .as_ref()
+                .is_some_and(|v| v.len() > 1024 * 1024)
+            {
                 return Err(CrdtError::ValueTooLarge);
             }
         }
@@ -186,7 +186,9 @@ mod tests {
     #[test]
     fn tombstone_wins_by_version_and_prevents_resurrection() {
         let mut value = ManifestState::default();
-        value.set("feature/x", "enabled", version(1, 0, "a")).unwrap();
+        value
+            .set("feature/x", "enabled", version(1, 0, "a"))
+            .unwrap();
         let mut deleted = ManifestState::default();
         deleted.remove("feature/x", version(2, 0, "b")).unwrap();
 
@@ -194,7 +196,9 @@ mod tests {
         assert_eq!(value.get("feature/x"), None);
 
         let mut stale = ManifestState::default();
-        stale.set("feature/x", "enabled", version(1, 9, "z")).unwrap();
+        stale
+            .set("feature/x", "enabled", version(1, 9, "z"))
+            .unwrap();
         value.merge(&stale);
         assert_eq!(value.get("feature/x"), None);
     }
@@ -214,7 +218,9 @@ mod tests {
     #[test]
     fn json_roundtrip_is_canonical_and_bounded() {
         let mut state = ManifestState::default();
-        state.set("service", "stable", version(42, 2, "node-1")).unwrap();
+        state
+            .set("service", "stable", version(42, 2, "node-1"))
+            .unwrap();
         let encoded = state.to_json().unwrap();
         let decoded = ManifestState::from_json(&encoded).unwrap();
         assert_eq!(decoded, state);
