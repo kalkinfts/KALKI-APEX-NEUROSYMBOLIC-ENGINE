@@ -14,7 +14,7 @@ pub enum ControlFlow {
     While { condition: Option<SyntaxExpr>, body: Box<ControlFlow>, span: SourceSpan },
     For { header: SyntaxExpr, body: Box<ControlFlow>, span: SourceSpan },
     Statement(SyntaxExpr),
-    Unsupported { kind: String, span: SourceSpan },
+    Unsupported { kind: String, span: SourceSpan, children: Vec<ControlFlow> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,7 +29,7 @@ fn span(node: Node<'_>, file: &str) -> SourceSpan {
 fn source_expr(node:Node<'_>,source:&str,file:&str)->SyntaxExpr {
     SyntaxExpr { kind:node.kind().to_owned(), source:source.get(node.byte_range()).unwrap_or("").to_owned(), span:span(node,file) }
 }
-fn named_children(node:Node<'_>)->Vec<Node<'_>> { let mut c=node.walk(); node.named_children(&mut c).collect() }
+fn named_children<'tree>(node:Node<'tree>)->Vec<Node<'tree>> { let mut c=node.walk(); node.named_children(&mut c).collect() }
 fn field<'a>(node:Node<'a>,name:&str)->Option<Node<'a>> { node.child_by_field_name(name) }
 fn lift(node:Node<'_>,source:&str,file:&str)->ControlFlow {
     match node.kind() {
@@ -45,7 +45,8 @@ fn lift(node:Node<'_>,source:&str,file:&str)->ControlFlow {
             header:source_expr(field(node,"right").or_else(||field(node,"left")).unwrap_or(node),source,file),
             body:Box::new(field(node,"body").map(|n|lift(n,source,file)).unwrap_or(ControlFlow::Block(vec![]))), span:span(node,file) },
         "expression_statement"|"assignment"|"augmented_assignment"|"return_statement"|"assert_statement"|"break_statement"|"continue_statement"|"pass_statement"|"raise_statement"=>ControlFlow::Statement(source_expr(node,source,file)),
-        _=>ControlFlow::Unsupported { kind:node.kind().to_owned(), span:span(node,file) }
+        kind=>ControlFlow::Unsupported { kind:kind.to_owned(), span:span(node,file),
+            children:named_children(node).into_iter().map(|n|lift(n,source,file)).collect() }
     }
 }
 
@@ -61,15 +62,33 @@ pub fn parse_python(source:&str,file:&str)->Result<ParsedModule,String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn contains_kinds(node:&ControlFlow, kinds:&[&str])->bool {
+        match node {
+            ControlFlow::If{consequence,alternative,..} =>
+                (kinds.contains(&"if") || contains_kinds(consequence,kinds))
+                || alternative.as_deref().is_some_and(|n|contains_kinds(n,kinds)),
+            ControlFlow::While{body,..} => kinds.contains(&"while") || contains_kinds(body,kinds),
+            ControlFlow::For{body,..} => kinds.contains(&"for") || contains_kinds(body,kinds),
+            ControlFlow::Block(items) => items.iter().any(|n|contains_kinds(n,kinds)),
+            ControlFlow::Unsupported{children,..} => children.iter().any(|n|contains_kinds(n,kinds)),
+            ControlFlow::Statement(_) => false,
+        }
+    }
     #[test] fn malformed_python_is_flagged() {
         assert!(parse_python("def broken(:\n","bad.py").unwrap().has_syntax_errors);
     }
+    #[test] fn discovers_branches_and_loops_inside_function_bodies() {
+        let src="def f(xs):\n    if xs:\n        while xs:\n            for x in xs:\n                pass\n";
+        let parsed=parse_python(src,"nested.py").unwrap();
+        assert!(!parsed.has_syntax_errors);
+        assert!(contains_kinds(&parsed.root,&["if"]));
+        assert!(contains_kinds(&parsed.root,&["while"]));
+        assert!(contains_kinds(&parsed.root,&["for"]));
+    }
     #[test] fn source_offsets_are_preserved() {
-        let src="x = 1\n";
-        let parsed=parse_python(src,"fixture.py").unwrap();
-        let ControlFlow::Block(items)=parsed.root else { panic!("module block") };
-        let ControlFlow::Statement(expr)=&items[0] else { panic!("assignment statement") };
-        assert_eq!(expr.span.start_line,1);
-        assert_eq!(expr.source,"x = 1");
+        let src="x = 1\n"; let parsed=parse_python(src,"fixture.py").unwrap();
+        let ControlFlow::Block(items)=parsed.root else {panic!("module block")};
+        let ControlFlow::Statement(expr)=&items[0] else {panic!("assignment statement")};
+        assert_eq!(expr.span.start_line,1); assert_eq!(expr.source,"x = 1");
     }
 }
