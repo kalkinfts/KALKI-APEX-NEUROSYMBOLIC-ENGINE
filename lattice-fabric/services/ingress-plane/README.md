@@ -9,6 +9,7 @@ This service is a bounded, single-node vertical slice for authenticated webhook 
 - A unique constraint on (tenant,idempotency_key) makes concurrent retries converge to one durable event.
 - The outbox publisher uses Nats-Msg-Id for broker-side deduplication. A crash after publish but before the database update can cause a later republish; consumers must remain idempotent.
 - The JetStream consumer is durable, pull-based, bounded to 16 fetched messages and 64 pending acknowledgements.
+- PostgreSQL admission is capped at 10,000 unpublished outbox events. Capacity is reserved in the same transaction as the inbox/outbox insert and released only after broker publication is committed. Saturation returns HTTP 503 with Retry-After; the NATS stream independently caps stored data at 10 GiB.
 - The connector receives one read-only input file and one per-job writable output directory. Its OCI spec disables network namespace connectivity, removes Linux capabilities, sets a non-root UID, and applies CPU, memory, PID, file-size, and file-descriptor limits.
 - A failed sandbox execution is retried by JetStream up to five deliveries. Execution is at least once, not exactly once. The connector must be deterministic and side-effect-free; external network access is not provided.
 
@@ -56,7 +57,8 @@ Required headers: X-Kalki-Tenant, Idempotency-Key, X-Kalki-Timestamp, and X-Kalk
 - No DLQ workflow or operator replay UI yet. Messages reaching the JetStream delivery ceiling are retained for operator inspection.
 - No multi-tenant key registry or key rotation API; this v1 uses one shared HMAC secret.
 - No TLS termination in this binary. Put it behind a TLS reverse proxy before exposing it beyond loopback.
-- No 1M-concurrency, zero-loss-under-disk-failure, or production SLA claim. Benchmark on the target hardware before changing limits.
+- CI runs a real PostgreSQL + NATS JetStream integration test for signed admission, duplicate idempotency, outbox publication, durable consumption, completion, and capacity backpressure. A fake runsc executable verifies the generated OCI isolation policy; CI does not execute a real gVisor kernel or connector rootfs.
+- No 1M-concurrency, zero-loss-under-disk-failure, cross-region HA, or production SLA claim. Benchmark on the target hardware before changing limits.
 
 ## Load test
 
