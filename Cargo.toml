@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/apex-ir"]
+members = ["crates/apex-ir", "crates/apex-cli"]
 
 [workspace.package]
 edition = "2021"
