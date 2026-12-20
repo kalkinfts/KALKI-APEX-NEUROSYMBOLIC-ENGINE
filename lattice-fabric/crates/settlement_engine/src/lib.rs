@@ -218,11 +218,8 @@ mod tests {
         let channel_id = [7; 32];
         let preimage = [8; 32];
         let receipt = [9; 32];
-        let (root, _, proof) = two_leaf_tree(
-            channel_id,
-            (1, [1; 32], [2; 32]),
-            (9, preimage, receipt),
-        );
+        let (root, _, proof) =
+            two_leaf_tree(channel_id, (1, [1; 32], [2; 32]), (9, preimage, receipt));
         let mut channel = MicroPaymentChannel {
             channel_id,
             merkle_root: root,
