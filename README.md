@@ -8,7 +8,7 @@ KALKI APEX is a free-first open-source research project exploring conservative P
 
 ## Implemented scaffold
 
-- Rust workspace with a typed IR, source-span model, and `apex-cli` parser inspection command.
+- Rust workspace with a typed IR, source-span model, `apex-cli` parser inspection command, and a small `egg` equality-saturation crate for pure arithmetic expressions.
 - Tree-sitter Python parser that preserves syntax and traverses branch/loop structures, including nested function bodies. Unsupported syntax remains explicitly marked.
 - Python reference semantics for Unicode strings and slices.
 - Conservative issue-text miner for a small grammar of numeric constraints.
