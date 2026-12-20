@@ -141,3 +141,52 @@ def test_production_fails_closed_without_host_allowlist(monkeypatch):
     monkeypatch.delenv("ALLOWED_HOSTS", raising=False)
     with pytest.raises(RuntimeError, match="ALLOWED_HOSTS"):
         create_app(secret_key="production-secret-key-long-enough-123456")
+
+
+def test_savings_goals_are_persistent_and_owner_scoped(client_factory):
+    client_a = client_factory()
+    token_a = csrf(client_a)
+    signup(client_a, "saver-a@example.com", token_a)
+    created = client_a.post(
+        "/api/savings-goals", headers={"X-CSRF-Token": token_a},
+        json={"title": "Emergency fund", "target_minor": 100000, "current_minor": 1000},
+    )
+    assert created.status_code == 201
+    goal = created.json()["goal"]
+    assert goal["progress_percent"] == 1
+    updated = client_a.patch(
+        f"/api/savings-goals/{goal['id']}", headers={"X-CSRF-Token": token_a},
+        json={"current_minor": 25000},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["goal"]["progress_percent"] == 25
+    client_b = client_factory()
+    token_b = csrf(client_b)
+    signup(client_b, "saver-b@example.com", token_b)
+    assert client_b.get("/api/savings-goals").json()["goals"] == []
+    assert client_b.patch(
+        f"/api/savings-goals/{goal['id']}", headers={"X-CSRF-Token": token_b},
+        json={"current_minor": 30000},
+    ).status_code == 404
+
+
+def test_savings_goal_cannot_exceed_target(client_factory):
+    client = client_factory()
+    token = csrf(client)
+    signup(client, "saver@example.com", token)
+    goal = client.post(
+        "/api/savings-goals", headers={"X-CSRF-Token": token},
+        json={"title": "Travel", "target_minor": 1000},
+    ).json()["goal"]
+    response = client.patch(
+        f"/api/savings-goals/{goal['id']}", headers={"X-CSRF-Token": token},
+        json={"current_minor": 1001},
+    )
+    assert response.status_code == 422
+
+
+def test_admin_dashboard_is_forbidden_to_regular_users(client_factory):
+    client = client_factory()
+    token = csrf(client)
+    signup(client, "regular@example.com", token)
+    assert client.get("/api/admin/overview").status_code == 403
