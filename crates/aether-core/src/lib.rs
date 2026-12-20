@@ -38,6 +38,7 @@ fn execute_inner(
     }
     let mut config = Config::new();
     config.consume_fuel(true);
+    config.wasm_threads(false);
     config.cranelift_nan_canonicalization(true);
     config.wasm_simd(false);
     config.wasm_relaxed_simd(false);
