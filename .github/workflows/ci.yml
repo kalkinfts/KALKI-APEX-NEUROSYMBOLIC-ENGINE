@@ -15,10 +15,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      - name: Resolve reproducible Rust dependency graphs
+      - name: Bootstrap lockfiles when absent
         run: |
-          cargo generate-lockfile --manifest-path Cargo.toml
-          cargo generate-lockfile --manifest-path crates/aether-core/Cargo.toml
+          if [ ! -f Cargo.lock ]; then cargo generate-lockfile --manifest-path Cargo.toml; fi
+          if [ ! -f crates/aether-core/Cargo.lock ]; then cargo generate-lockfile --manifest-path crates/aether-core/Cargo.toml; fi
       - uses: Swatinem/rust-cache@v2
       - name: Format root workspace
         run: cargo fmt --all -- --check
