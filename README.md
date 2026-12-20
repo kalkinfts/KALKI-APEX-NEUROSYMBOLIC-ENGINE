@@ -8,59 +8,42 @@ KALKI APEX is a free-first open-source research project exploring conservative P
 
 ## Implemented scaffold
 
-- Rust workspace with a typed IR, source-span model, `apex-cli` parser inspection command, and a small `egg` equality-saturation crate for pure arithmetic expressions.
-- Tree-sitter Python parser that preserves syntax and traverses branch/loop structures, including nested function bodies. Unsupported syntax remains explicitly marked.
-- Python reference semantics for Unicode strings and slices.
-- Conservative issue-text miner for a small grammar of numeric constraints.
-- Read-only GitHub issue workflow: apply the `spec-mining` label to an issue to produce a JSON artifact. Candidates are low-confidence and require maintainer confirmation.
-- Z3 helper for integer implication checks and bounded concrete-slice expressions over symbolic strings.
-- AGES Tri-Fold reference subsystem: Top-k/error-feedback sparsification, a SHA-256 hash-linked state ledger, explicit Shannon/power estimates, and a deterministic single-process simulator.
-- Authenticated AGES v1 binary packet format (HMAC-SHA256), strict payload bounds, structural validation, and bounded replay-window protection. This is a serialization/authentication layer, not a network transport.
-- Optional Triton INT4 dequantization kernel for CUDA-resident buffers; host/CXL staging and GPUDirect RDMA are not implemented.
-- Rust/Python CI, CodeQL workflow, architecture, soundness, threat-model, and contribution docs.
+- Rust workspace with typed IR, source spans, Tree-sitter Python parsing, a small equality-saturation crate, and CLI inspection.
+- Conservative Python requirement mining and Z3 helpers.
+- AGES Tri-Fold reference subsystem: Top-k/error-feedback sparsification, SHA-256 hash-linked state ledger, Shannon/power estimates, and deterministic single-process simulator.
+- Authenticated AGES v1 binary packet format with HMAC-SHA256, payload bounds, structural validation, and replay-window protection. This is serialization/authentication, not a network transport.
+- Optional Triton INT4 dequantization kernel; host/CXL staging and GPUDirect RDMA are not implemented.
+- **Aether-Forge foundation:** immutable AST-edit operation-set CRDT, explicit concurrent-edit conflict reporting, fuel-metered Wasmtime guest execution, BLAKE3 linear-memory snapshots, C ABI, authenticated WebSocket signaling relay, and static Git topology SVG generator.
+- Rust/Python CI, CodeQL, Aether-Forge CI, architecture, soundness, threat-model, and contribution docs.
+
+## Aether-Forge topology
+
+![Aether-Forge branch topology snapshot](https://raw.githubusercontent.com/kalkinfts/KALKI-APEX-NEUROSYMBOLIC-ENGINE/telemetry/assets/galaxy-topology.svg)
+
+The image is a static Git-ref snapshot, not CI health or proof of merge compatibility.
+
+See [Aether-Forge implementation and security boundaries](docs/AETHER_FORGE.md).
 
 ## Development
 
-Requirements: Rust stable, Python 3.11+, and pip.
+Requirements: Rust stable, Python 3.11+, Node.js 22+, and pip.
 
-```bash
-cargo fmt --all -- --check
-cargo test --workspace
-python -m pip install -e ".[dev]"
-pytest -q
-ruff check --select E,F python tests
-```
-
-Inspect a Python file's syntax/control-flow tree (not a proof):
-
-```bash
-cargo run -p apex-cli -- examples/sample.py
-```
-
-Run the AGES reference simulator (no distributed speedup claim):
-
-```bash
-PYTHONPATH=python python benchmarks/ages_reference.py --dim 8192 --steps 10
-```
-
-Mine specification candidates from stdin:
-
-```bash
-echo "retry_count must be at least 2" | apex-spec-mine
-```
+    cargo fmt --all -- --check
+    cargo test --workspace
+    cargo clippy --workspace --all-targets -- -D warnings
+    python -m pip install -e ".[dev]"
+    pytest -q
+    ruff check --select E,F python tests
+    node --test visualizer/generate_galaxy.test.js
 
 ## Critical soundness boundary
 
-An SMT result applies only to the exact formula and assumptions supplied. UNSAT does not prove source-level correctness unless the source program semantics are correctly connected to the encoded obligation. The current string helper requires an explicit maximum-length assumption. No general heap/alias model or full Python semantics is implemented.
+An SMT result applies only to the exact formula and assumptions supplied. UNSAT does not prove source-level correctness unless source semantics are correctly connected to the encoded obligation. Unsupported syntax, solver UNKNOWN, missing assumptions, or incomplete models must never authorize a proof or patch. AI-generated patches are untrusted. No automatic patch application or merge is enabled.
 
-Unsupported syntax, solver UNKNOWN, missing assumptions, or incomplete models must never authorize a proof or patch. AI-generated patches are untrusted. No automatic patch application or merge is enabled.
+## AGES boundary
 
-See [Architecture](docs/ARCHITECTURE.md), [Soundness](docs/SOUNDNESS.md), [Specification mining](docs/SPEC_MINING.md), and [Roadmap](docs/ROADMAP.md).
+See [AGES implementation boundary](docs/AGES_TRIFOLD.md), [mathematical review](docs/AGES_MATHEMATICAL_REVIEW.md), and [Triton kernel boundary](docs/TRITON_KERNEL_BOUNDARY.md).
 
 ## Contributing
 
-Start with a minimal reproducer and a failing test. Document the supported semantic subset and its limits. Never claim test, proof, benchmark, or security results unless they are backed by recorded runs.
-
-## AGES scope
-
-See [AGES Tri-Fold implementation boundary](docs/AGES_TRIFOLD.md), [mathematical review](docs/AGES_MATHEMATICAL_REVIEW.md), and [Triton kernel boundary](docs/TRITON_KERNEL_BOUNDARY.md). The reference implementation is not a production distributed optimizer and makes no measured speedup or convergence claim.
+Start with a minimal reproducer and a failing test. Document the supported semantic subset and its limits. Never claim test, proof, benchmark, or security results unless backed by recorded runs.
