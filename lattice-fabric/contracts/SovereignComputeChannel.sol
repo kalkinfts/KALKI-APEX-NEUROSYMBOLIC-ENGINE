@@ -94,7 +94,6 @@ contract SovereignComputeChannel is EIP712, ReentrancyGuard {
         emit ChannelOpened(channelId, msg.sender, provider);
     }
 
-
     /// @notice Refund both parties if no voucher was ever accepted.
     function cancelUnstarted(bytes32 channelId) external nonReentrant {
         Channel storage c = channels[channelId];
@@ -111,6 +110,8 @@ contract SovereignComputeChannel is EIP712, ReentrancyGuard {
         if (providerReturn > 0) token.safeTransfer(provider, providerReturn);
     }
 
+    /// @notice Accepts a provider-signed cumulative voucher; anyone may relay it.
+    /// EIP-712 binds the signature to this chain and contract domain.
     function submitVoucher(bytes32 channelId, Voucher calldata voucher, bytes calldata signature)
         external
     {
@@ -123,7 +124,7 @@ contract SovereignComputeChannel is EIP712, ReentrancyGuard {
             VOUCHER_TYPEHASH, channelId, voucher.nonce, voucher.cumulativeAmount, voucher.stateHash
         ));
         address signer = ECDSA.recover(_hashTypedDataV4(structHash), signature);
-        if (signer != c.buyer) revert InvalidVoucher();
+        if (signer != c.provider) revert InvalidVoucher();
 
         c.latestNonce = voucher.nonce;
         c.latestAmount = voucher.cumulativeAmount;
