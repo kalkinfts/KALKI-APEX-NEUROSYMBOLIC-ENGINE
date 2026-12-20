@@ -247,7 +247,7 @@ impl PyDcdExtentPool {
     }
 
     fn allocate(&self, host_id: &str, count: usize) -> PyResult<Vec<(u64, String, u64)>> {
-        let mut pool = self.inner.lock().map_err(py_error)?;
+        let mut pool = self.inner.lock().map_err(|_| PyValueError::new_err("DCD allocator lock poisoned"))?;
         let leases = pool.allocate(host_id, count).map_err(py_error)?;
         Ok(leases.into_iter().map(|lease| (lease.extent_id, lease.host_id, lease.generation)).collect())
     }
@@ -255,21 +255,21 @@ impl PyDcdExtentPool {
     fn transfer(&self, extent_id: u64, host_id: &str, generation: u64, new_host: &str)
         -> PyResult<(u64, String, u64)>
     {
-        let mut pool = self.inner.lock().map_err(py_error)?;
+        let mut pool = self.inner.lock().map_err(|_| PyValueError::new_err("DCD allocator lock poisoned"))?;
         let lease = dcd::ExtentLease { extent_id, host_id: host_id.to_owned(), generation };
         let moved = pool.transfer(&lease, new_host).map_err(py_error)?;
         Ok((moved.extent_id, moved.host_id, moved.generation))
     }
 
     fn release(&self, extent_id: u64, host_id: &str, generation: u64) -> PyResult<()> {
-        let mut pool = self.inner.lock().map_err(py_error)?;
+        let mut pool = self.inner.lock().map_err(|_| PyValueError::new_err("DCD allocator lock poisoned"))?;
         let lease = dcd::ExtentLease { extent_id, host_id: host_id.to_owned(), generation };
         pool.release(&lease).map_err(py_error)
     }
 
     #[getter]
     fn allocated_extents(&self) -> PyResult<usize> {
-        Ok(self.inner.lock().map_err(py_error)?.allocated_extents())
+        Ok(self.inner.lock().map_err(|_| PyValueError::new_err("DCD allocator lock poisoned"))?.allocated_extents())
     }
 }
 
