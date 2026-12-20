@@ -7,7 +7,7 @@ version = "0.2.0"
 description = "Reference semantics and specification helpers for KALKI APEX"
 requires-python = ">=3.11"
 license = { text = "MIT" }
-dependencies = ["z3-solver>=4.13,<5"]
+dependencies = ["z3-solver>=4.13,<5", "numpy>=1.26,<3"]
 [project.scripts]
 apex-spec-mine = "apex_spec.cli:main"
 
