@@ -15,7 +15,7 @@ KALKI APEX is a free-first open-source research project exploring conservative P
 - Read-only GitHub issue workflow: apply the `spec-mining` label to an issue to produce a JSON artifact. Candidates are low-confidence and require maintainer confirmation.
 - Z3 helper for integer implication checks and bounded concrete-slice expressions over symbolic strings.
 - AGES Tri-Fold reference subsystem: Top-k/error-feedback sparsification, a SHA-256 hash-linked state ledger, explicit Shannon/power estimates, and a deterministic single-process simulator.
-- Optional Triton INT4 dequantization kernel for CUDA-resident buffers; host/CXL staging and GPUDirect RDMA are not implemented.
+- Authenticated AGES v1 binary packet format (HMAC-SHA256), strict payload bounds, structural validation, and bounded replay-window protection. This is a serialization/authentication layer, not a network transport.\n- Optional Triton INT4 dequantization kernel for CUDA-resident buffers; host/CXL staging and GPUDirect RDMA are not implemented.
 - Rust/Python CI, CodeQL workflow, architecture, soundness, threat-model, and contribution docs.
 
 ## Development
