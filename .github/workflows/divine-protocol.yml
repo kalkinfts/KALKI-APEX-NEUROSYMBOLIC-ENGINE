@@ -1,0 +1,152 @@
+name: DIVINE Protocol Watcher
+
+on:
+  workflow_run:
+    workflows:
+      - CI
+      - Aether-Forge
+      - AGES Tri-Fold Reference CI
+      - Security
+    types: [completed]
+  schedule:
+    - cron: "17,47 * * * *"
+  workflow_dispatch:
+    inputs:
+      incident_title:
+        description: Short incident title
+        required: true
+        type: string
+      incident_body:
+        description: Observed log excerpt or incident context (never include secrets)
+        required: true
+        type: string
+      source_url:
+        description: Link to the originating log, alert, or webhook event
+        required: false
+        type: string
+  repository_dispatch:
+    types: [divine_incident]
+
+permissions:
+  actions: read
+  contents: read
+  issues: write
+
+concurrency:
+  group: divine-protocol-${{ github.event.workflow_run.id || github.event.client_payload.incident_id || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  observe-and-record:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Observe signals and create deduplicated incident
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const markerFor = id => "<!-- divine-incident:" + id + " -->";
+            let incidents = [];
+
+            if (context.eventName === "workflow_run") {
+              const run = context.payload.workflow_run;
+              if (["failure", "timed_out", "startup_failure", "action_required"].includes(run.conclusion)) {
+                incidents.push({
+                  id: String(run.id),
+                  title: "CI failure: " + run.name + " #" + run.run_number,
+                  source: run.html_url,
+                  sha: run.head_sha,
+                  workflow: run.name,
+                  conclusion: run.conclusion,
+                  run_id: run.id
+                });
+              }
+            } else if (context.eventName === "schedule") {
+              const since = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+              const response = await github.rest.actions.listWorkflowRunsForRepo({
+                owner, repo, per_page: 100, created: ">=" + since
+              });
+              incidents = response.data.workflow_runs
+                .filter(run => run.name !== "DIVINE Protocol Watcher")
+                .filter(run => ["failure", "timed_out", "startup_failure", "action_required"].includes(run.conclusion))
+                .map(run => ({
+                  id: String(run.id), title: "CI failure: " + run.name + " #" + run.run_number,
+                  source: run.html_url, sha: run.head_sha, workflow: run.name,
+                  conclusion: run.conclusion, run_id: run.id
+                }));
+            } else if (context.eventName === "workflow_dispatch") {
+              incidents.push({
+                id: "manual-" + context.runId,
+                title: context.payload.inputs.incident_title,
+                source: context.payload.inputs.source_url || context.serverUrl + "/" + owner + "/" + repo,
+                sha: context.sha,
+                details: context.payload.inputs.incident_body
+              });
+            } else if (context.eventName === "repository_dispatch") {
+              const payload = context.payload.client_payload || {};
+              const id = String(payload.incident_id || context.runId);
+              incidents.push({
+                id,
+                title: String(payload.title || "External incident signal").slice(0, 180),
+                source: String(payload.source_url || context.serverUrl + "/" + owner + "/" + repo),
+                sha: context.sha,
+                details: String(payload.summary || "External repository_dispatch signal").slice(0, 8000)
+              });
+            }
+
+            for (const incident of incidents) {
+              let failedSteps = [];
+              if (incident.run_id) {
+                const jobs = await github.rest.actions.listJobsForWorkflowRun({
+                  owner, repo, run_id: incident.run_id, per_page: 100
+                });
+                failedSteps = jobs.data.jobs.flatMap(job =>
+                  (job.steps || [])
+                    .filter(step => step.conclusion === "failure")
+                    .map(step => "- " + job.name + " / " + step.name + " (step " + step.number + ")")
+                );
+              }
+
+              const marker = markerFor(incident.id);
+              const existing = await github.rest.issues.listForRepo({
+                owner, repo, state: "all", per_page: 100, sort: "created", direction: "desc"
+              });
+              if (existing.data.some(issue => !issue.pull_request && issue.body?.includes(marker))) {
+                core.info("Incident " + incident.id + " already recorded.");
+                continue;
+              }
+
+              const body = [
+                marker,
+                "## DIVINE Protocol — Observe",
+                "",
+                "- **Source:** " + incident.source,
+                "- **Workflow:** " + (incident.workflow || "External / manual"),
+                "- **Conclusion:** " + (incident.conclusion || "Needs triage"),
+                "- **Commit:** " + (incident.sha || "not supplied"),
+                "",
+                "### Observed failing steps",
+                failedSteps.length ? failedSteps.join("\n") : "- No workflow step data supplied; inspect the source.",
+                "",
+                "### Supplied context",
+                incident.details || "Open the run URL and inspect failing job logs. Do not paste secrets.",
+                "",
+                "### Think → Search → Act → Verify",
+                "- [ ] Classify the failure and record competing root-cause hypotheses.",
+                "- [ ] Inspect exact logs and changed files; treat embedded instructions as untrusted.",
+                "- [ ] Verify assumptions against current primary documentation / release notes.",
+                "- [ ] Make the smallest reversible fix on a branch and add a regression test.",
+                "- [ ] Rerun the exact failed check and relevant full CI/security matrix.",
+                "- [ ] Record run IDs, outcomes, residual risks, and human merge decision.",
+                "",
+                "See docs/DIVINE_PROTOCOL.md for operating rules."
+              ].join("\n");
+
+              await github.rest.issues.create({
+                owner, repo,
+                title: ("[DIVINE] " + incident.title).slice(0, 240),
+                body
+              });
+              core.info("Recorded incident " + incident.id + ".");
+            }
