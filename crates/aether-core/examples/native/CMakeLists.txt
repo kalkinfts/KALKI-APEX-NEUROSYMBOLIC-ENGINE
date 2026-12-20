@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.16)
+project(aether_native_example C)
+add_executable(aether_native main.c)
+target_include_directories(aether_native PRIVATE ../../include)
+find_library(AETHER_CORE aether_core REQUIRED)
+target_link_libraries(aether_native PRIVATE ${AETHER_CORE})

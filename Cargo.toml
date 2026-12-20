@@ -7,6 +7,7 @@ license = "MIT"
 version = "0.1.0"
 repository = "https://github.com/kalkinfts/KALKI-APEX-NEUROSYMBOLIC-ENGINE"
 [workspace.lints.rust]
-unsafe_code = "deny"
+unsafe_code = "warn"
+unsafe_op_in_unsafe_fn = "deny"
 [workspace.lints.clippy]
 all = "warn"

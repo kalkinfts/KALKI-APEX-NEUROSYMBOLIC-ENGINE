@@ -1,0 +1,15 @@
+[package]
+name = "aether-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+[lib]
+name = "aether_core"
+crate-type = ["cdylib", "rlib"]
+[dependencies]
+blake3 = "1.5"
+wasmtime = { version = "29.0.2", default-features = false, features = ["cranelift", "runtime", "std"] }
+[dev-dependencies]
+wat = "1.0"
+[lints]
+workspace = true
