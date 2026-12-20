@@ -4,14 +4,13 @@
 
 use halo2_proofs::{
     circuit::{Layouter, SimpleFloorPlanner, Value},
-    dev::MockProver,
     plonk::{Advice, Circuit, Column, ConstraintSystem, Error, Instance, Selector},
     poly::Rotation,
 };
 use pasta_curves::Fp;
 
 #[derive(Clone, Debug)]
-struct AddConfig {
+pub struct AddConfig {
     advice: Column<Advice>,
     instance: Column<Instance>,
     selector: Selector,
@@ -98,6 +97,7 @@ impl Circuit<Fp> for WasmI32AddCircuit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use halo2_proofs::dev::MockProver;
 
     #[test]
     fn proves_one_add_relation() {
