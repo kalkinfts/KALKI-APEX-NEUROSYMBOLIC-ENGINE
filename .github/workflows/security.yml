@@ -7,6 +7,9 @@ on:
     - cron: "23 4 * * 1"
 permissions:
   contents: read
+concurrency:
+  group: security-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 jobs:
   codeql:
     runs-on: ubuntu-latest
