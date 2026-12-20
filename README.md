@@ -15,7 +15,8 @@ KALKI APEX is a free-first open-source research project exploring conservative P
 - Read-only GitHub issue workflow: apply the `spec-mining` label to an issue to produce a JSON artifact. Candidates are low-confidence and require maintainer confirmation.
 - Z3 helper for integer implication checks and bounded concrete-slice expressions over symbolic strings.
 - AGES Tri-Fold reference subsystem: Top-k/error-feedback sparsification, a SHA-256 hash-linked state ledger, explicit Shannon/power estimates, and a deterministic single-process simulator.
-- Authenticated AGES v1 binary packet format (HMAC-SHA256), strict payload bounds, structural validation, and bounded replay-window protection. This is a serialization/authentication layer, not a network transport.\n- Optional Triton INT4 dequantization kernel for CUDA-resident buffers; host/CXL staging and GPUDirect RDMA are not implemented.
+- Authenticated AGES v1 binary packet format (HMAC-SHA256), strict payload bounds, structural validation, and bounded replay-window protection. This is a serialization/authentication layer, not a network transport.
+- Optional Triton INT4 dequantization kernel for CUDA-resident buffers; host/CXL staging and GPUDirect RDMA are not implemented.
 - Rust/Python CI, CodeQL workflow, architecture, soundness, threat-model, and contribution docs.
 
 ## Development
@@ -36,7 +37,13 @@ Inspect a Python file's syntax/control-flow tree (not a proof):
 cargo run -p apex-cli -- examples/sample.py
 ```
 
-Run the AGES reference simulator (no distributed speedup claim):\n\n```bash\nPYTHONPATH=python python benchmarks/ages_reference.py --dim 8192 --steps 10\n```\n\nMine specification candidates from stdin:
+Run the AGES reference simulator (no distributed speedup claim):
+
+```bash
+PYTHONPATH=python python benchmarks/ages_reference.py --dim 8192 --steps 10
+```
+
+Mine specification candidates from stdin:
 
 ```bash
 echo "retry_count must be at least 2" | apex-spec-mine
@@ -53,4 +60,7 @@ See [Architecture](docs/ARCHITECTURE.md), [Soundness](docs/SOUNDNESS.md), [Speci
 ## Contributing
 
 Start with a minimal reproducer and a failing test. Document the supported semantic subset and its limits. Never claim test, proof, benchmark, or security results unless they are backed by recorded runs.
-\n## AGES scope\n\nSee [AGES Tri-Fold implementation boundary](docs/AGES_TRIFOLD.md), [mathematical review](docs/AGES_MATHEMATICAL_REVIEW.md), and [Triton kernel boundary](docs/TRITON_KERNEL_BOUNDARY.md). The reference implementation is not a production distributed optimizer and makes no measured speedup or convergence claim.\n
+
+## AGES scope
+
+See [AGES Tri-Fold implementation boundary](docs/AGES_TRIFOLD.md), [mathematical review](docs/AGES_MATHEMATICAL_REVIEW.md), and [Triton kernel boundary](docs/TRITON_KERNEL_BOUNDARY.md). The reference implementation is not a production distributed optimizer and makes no measured speedup or convergence claim.
