@@ -1,52 +1,127 @@
+import pytest
 from fastapi.testclient import TestClient
 from app.main import create_app
 
-def client_for(tmp_path):
-    app=create_app(database_url="sqlite:///"+str(tmp_path/"test.db"),secret_key="unit-test-secret-key-long-enough-123456",admin_user_ids={"1"})
-    return TestClient(app)
+
+@pytest.fixture
+def client_factory(tmp_path):
+    clients = []
+
+    def make_client():
+        app = create_app(
+            database_url="sqlite:///" + str(tmp_path / "test.db"),
+            secret_key="unit-test-secret-key-long-enough-123456",
+            admin_user_ids={"1"},
+        )
+        client = TestClient(app)
+        client.__enter__()
+        clients.append(client)
+        return client
+
+    yield make_client
+    for client in clients:
+        client.__exit__(None, None, None)
+
 
 def csrf(client):
     return client.get("/api/csrf").json()["csrf_token"]
 
-def signup(client,email,token):
-    return client.post("/api/auth/register",headers={"X-CSRF-Token":token},json={"email":email,"password":"a-long-test-password-123"})
 
-def test_health_and_headers(tmp_path):
-    c=client_for(tmp_path); r=c.get("/api/health")
-    assert r.status_code==200 and r.json()["status"]=="ok"
-    assert r.headers["x-frame-options"]=="DENY"
+def signup(client, email, token):
+    return client.post(
+        "/api/auth/register",
+        headers={"X-CSRF-Token": token},
+        json={"email": email, "password": "a-long-test-password-123"},
+    )
 
-def test_csrf_and_password_policy(tmp_path):
-    c=client_for(tmp_path); token=csrf(c)
-    assert signup(c,"user@example.com","bad").status_code==403
-    r=c.post("/api/auth/register",headers={"X-CSRF-Token":token},json={"email":"user@example.com","password":"short"})
-    assert r.status_code==422
 
-def test_user_can_create_case(tmp_path):
-    c=client_for(tmp_path); token=csrf(c)
-    assert signup(c,"user@example.com",token).status_code==201
-    r=c.post("/api/cases",headers={"X-CSRF-Token":token},json={"title":"Unexpected transfer","category":"unauthorized","description":"A transfer appeared that I did not authorize.","amount_minor":250000})
-    assert r.status_code==201 and len(c.get("/api/cases").json()["cases"])==1
+def test_health_and_headers(client_factory):
+    response = client_factory().get("/api/health")
+    assert response.status_code == 200
+    assert response.json()["status"] == "ok"
+    assert response.headers["x-frame-options"] == "DENY"
 
-def test_users_cannot_read_each_others_cases(tmp_path):
-    a=client_for(tmp_path); ta=csrf(a); signup(a,"a@example.com",ta)
-    a.post("/api/cases",headers={"X-CSRF-Token":ta},json={"title":"Private case","category":"scam","description":"I need to document a suspected scam transfer."})
-    b=client_for(tmp_path); tb=csrf(b); signup(b,"b@example.com",tb)
-    assert b.get("/api/cases").json()["cases"]==[]
 
-def test_admin_catalogue_and_audit(tmp_path):
-    c=client_for(tmp_path); token=csrf(c); signup(c,"admin@example.com",token)
-    r=c.post("/api/products",headers={"X-CSRF-Token":token},json={"name":"Digital guide","price_minor":500})
-    assert r.status_code==201
-    assert len(c.get("/api/admin/audit").json()["events"])>=2
+def test_csrf_and_password_policy(client_factory):
+    client = client_factory()
+    token = csrf(client)
+    assert signup(client, "user@example.com", "bad").status_code == 403
+    response = client.post(
+        "/api/auth/register",
+        headers={"X-CSRF-Token": token},
+        json={"email": "user@example.com", "password": "short"},
+    )
+    assert response.status_code == 422
 
-def test_order_request_does_not_charge(tmp_path):
-    c=client_for(tmp_path); token=csrf(c); signup(c,"admin@example.com",token)
-    p=c.post("/api/products",headers={"X-CSRF-Token":token},json={"name":"Digital guide","price_minor":500}).json()["product"]
-    order=c.post("/api/orders",headers={"X-CSRF-Token":token},json={"product_id":p["id"],"quantity":2})
-    assert order.status_code==201
-    assert order.json()["order"]["payment_status"]=="not_paid"
+
+def test_user_can_create_case(client_factory):
+    client = client_factory()
+    token = csrf(client)
+    assert signup(client, "user@example.com", token).status_code == 201
+    response = client.post(
+        "/api/cases",
+        headers={"X-CSRF-Token": token},
+        json={
+            "title": "Unexpected transfer",
+            "category": "unauthorized",
+            "description": "A transfer appeared that I did not authorize.",
+            "amount_minor": 250000,
+        },
+    )
+    assert response.status_code == 201
+    assert len(client.get("/api/cases").json()["cases"]) == 1
+
+
+def test_users_cannot_read_each_others_cases(client_factory):
+    client_a = client_factory()
+    token_a = csrf(client_a)
+    signup(client_a, "a@example.com", token_a)
+    client_a.post(
+        "/api/cases",
+        headers={"X-CSRF-Token": token_a},
+        json={
+            "title": "Private case",
+            "category": "scam",
+            "description": "I need to document a suspected scam transfer.",
+        },
+    )
+    client_b = client_factory()
+    token_b = csrf(client_b)
+    signup(client_b, "b@example.com", token_b)
+    assert client_b.get("/api/cases").json()["cases"] == []
+
+
+def test_admin_catalogue_and_audit(client_factory):
+    client = client_factory()
+    token = csrf(client)
+    signup(client, "admin@example.com", token)
+    response = client.post(
+        "/api/products",
+        headers={"X-CSRF-Token": token},
+        json={"name": "Digital guide", "price_minor": 500},
+    )
+    assert response.status_code == 201
+    assert len(client.get("/api/admin/audit").json()["events"]) >= 2
+
+
+def test_order_request_does_not_charge(client_factory):
+    client = client_factory()
+    token = csrf(client)
+    signup(client, "admin@example.com", token)
+    product = client.post(
+        "/api/products",
+        headers={"X-CSRF-Token": token},
+        json={"name": "Digital guide", "price_minor": 500},
+    ).json()["product"]
+    order = client.post(
+        "/api/orders",
+        headers={"X-CSRF-Token": token},
+        json={"product_id": product["id"], "quantity": 2},
+    )
+    assert order.status_code == 201
+    assert order.json()["order"]["payment_status"] == "not_paid"
     assert "No payment was collected" in order.json()["notice"]
 
-def test_private_api_requires_auth(tmp_path):
-    assert client_for(tmp_path).get("/api/cases").status_code==401
+
+def test_private_api_requires_auth(client_factory):
+    assert client_factory().get("/api/cases").status_code == 401
