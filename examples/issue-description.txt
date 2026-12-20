@@ -1,0 +1,3 @@
+The retry_count must be at least 2.
+The timeout must be less than 30.
+The offset must not be negative.
