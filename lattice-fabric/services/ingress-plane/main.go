@@ -27,6 +27,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -313,11 +314,15 @@ func (p *Plane) webhook(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "payload exceeds the 1 MiB envelope budget or cannot be read", http.StatusRequestEntityTooLarge)
 		return
 	}
-	if !json.Valid(body) {
-		http.Error(w, "body must be valid JSON", http.StatusBadRequest)
+	if !utf8.Valid(body) || !json.Valid(body) {
+		http.Error(w, "body must be valid UTF-8 JSON", http.StatusBadRequest)
 		return
 	}
 	payload := bytes.TrimSpace(body)
+	if err = validateJSONNoDuplicateKeys(payload); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	units, err := requestedResourceUnits(payload)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -401,6 +406,78 @@ func (p *Plane) webhook(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]string{"event_id": eventID, "status": status})
 }
 
+func consumeJSONValue(decoder *json.Decoder, token json.Token) error {
+	delim, ok := token.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch delim {
+	case '{':
+		seen := make(map[string]struct{})
+		for decoder.More() {
+			keyToken, err := decoder.Token()
+			if err != nil {
+				return err
+			}
+			key, ok := keyToken.(string)
+			if !ok {
+				return errors.New("JSON object key is not a string")
+			}
+			if _, exists := seen[key]; exists {
+				return fmt.Errorf("duplicate JSON object key %q", key)
+			}
+			seen[key] = struct{}{}
+			valueToken, err := decoder.Token()
+			if err != nil {
+				return err
+			}
+			if err = consumeJSONValue(decoder, valueToken); err != nil {
+				return err
+			}
+		}
+		closing, err := decoder.Token()
+		if err != nil || closing != json.Delim('}') {
+			return errors.New("malformed JSON object")
+		}
+	case '[':
+		for decoder.More() {
+			valueToken, err := decoder.Token()
+			if err != nil {
+				return err
+			}
+			if err = consumeJSONValue(decoder, valueToken); err != nil {
+				return err
+			}
+		}
+		closing, err := decoder.Token()
+		if err != nil || closing != json.Delim(']') {
+			return errors.New("malformed JSON array")
+		}
+	default:
+		return errors.New("unexpected JSON closing delimiter")
+	}
+	return nil
+}
+
+func validateJSONNoDuplicateKeys(raw []byte) error {
+	if !utf8.Valid(raw) || !json.Valid(raw) {
+		return errors.New("payload must be valid UTF-8 JSON")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	first, err := decoder.Token()
+	if err != nil || first != json.Delim('{') {
+		return errors.New("payload must be a JSON object")
+	}
+	if err = consumeJSONValue(decoder, first); err != nil {
+		return err
+	}
+	if _, err = decoder.Token(); err != io.EOF {
+		return errors.New("payload contains trailing JSON data")
+	}
+	return nil
+}
+
 func appendEventJSONField(buf *bytes.Buffer, name string, value any) error {
 	if buf.Len() > 1 {
 		buf.WriteByte(',')
@@ -423,9 +500,8 @@ func (e Event) MarshalJSON() ([]byte, error) {
 	if len(e.Payload) == 0 || !bytes.Equal(bytes.TrimSpace(e.Payload), e.Payload) {
 		return nil, errors.New("event payload must be a trimmed JSON object")
 	}
-	var payload map[string]json.RawMessage
-	if err := json.Unmarshal(e.Payload, &payload); err != nil || payload == nil {
-		return nil, errors.New("event payload must be a JSON object")
+	if err := validateJSONNoDuplicateKeys(e.Payload); err != nil {
+		return nil, err
 	}
 	var buf bytes.Buffer
 	buf.WriteByte('{')
@@ -495,9 +571,8 @@ func validateEventEnvelope(secret []byte, keyID string, e Event) error {
 	if len(e.Payload) == 0 || !bytes.Equal(bytes.TrimSpace(e.Payload), e.Payload) {
 		return errors.New("canonical event payload has invalid outer whitespace")
 	}
-	var payload map[string]json.RawMessage
-	if err := json.Unmarshal(e.Payload, &payload); err != nil || payload == nil {
-		return errors.New("canonical event payload must be a JSON object")
+	if err := validateJSONNoDuplicateKeys(e.Payload); err != nil {
+		return err
 	}
 	if _, err := requestedResourceUnits(e.Payload); err != nil {
 		return err
