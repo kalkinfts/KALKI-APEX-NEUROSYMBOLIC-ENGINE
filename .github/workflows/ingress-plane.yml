@@ -15,6 +15,8 @@ jobs:
       DATABASE_URL: postgres://kalki:test-password@127.0.0.1:5432/kalki?sslmode=disable
       NATS_URL: nats://127.0.0.1:4222
       WEBHOOK_HMAC_SECRET: integration-test-secret-0123456789abcdef
+      KALKI_ALLOW_DEV_STREAM_BOOTSTRAP: "true"
+      NATS_EXPECTED_REPLICAS: "1"
     services:
       postgres:
         image: postgres:17.2-alpine
@@ -50,6 +52,8 @@ jobs:
           done
           echo "PostgreSQL or NATS did not become healthy" >&2
           exit 1
+      - name: Apply canonical execution ledger migration
+        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f ../../db/migrations/0001_execution_ledger.sql
       - run: go test -race ./...
       - run: go vet ./...
       - run: go build -trimpath ./...
