@@ -32,35 +32,35 @@ resource "aws_globalaccelerator_endpoint_group" "primary" {
   }
 }
 resource "cloudflare_record" "accelerator" {
-  count   = var.routing_mode == "aws_global_accelerator" ? 1 : 0
-  zone_id = var.cloudflare_zone_id
-  name    = var.hostname
+  for_each = var.routing_mode == "aws_global_accelerator" ? var.dns_records : {}
+  zone_id  = each.value.cloudflare_zone_id
+  name     = each.value.hostname
   type    = "CNAME"
   value   = aws_globalaccelerator_accelerator.kalki[0].dns_name
   ttl     = 60
   proxied = false
 }
 resource "aws_route53_record" "accelerator" {
-  count   = var.routing_mode == "aws_global_accelerator" ? 1 : 0
-  zone_id = var.route53_zone_id
-  name    = var.hostname
+  for_each = var.routing_mode == "aws_global_accelerator" ? var.dns_records : {}
+  zone_id  = each.value.route53_zone_id
+  name     = each.value.hostname
   type    = "CNAME"
   ttl     = 60
   records = [aws_globalaccelerator_accelerator.kalki[0].dns_name]
 }
 resource "cloudflare_record" "customer_anycast" {
-  count   = var.routing_mode == "customer_anycast" ? 1 : 0
-  zone_id = var.cloudflare_zone_id
-  name    = var.hostname
+  for_each = var.routing_mode == "customer_anycast" ? var.dns_records : {}
+  zone_id  = each.value.cloudflare_zone_id
+  name     = each.value.hostname
   type    = "A"
   value   = var.customer_anycast_ipv4
   ttl     = 60
   proxied = false
 }
 resource "aws_route53_record" "customer_anycast" {
-  count   = var.routing_mode == "customer_anycast" ? 1 : 0
-  zone_id = var.route53_zone_id
-  name    = var.hostname
+  for_each = var.routing_mode == "customer_anycast" ? var.dns_records : {}
+  zone_id  = each.value.route53_zone_id
+  name     = each.value.hostname
   type    = "A"
   ttl     = 60
   records = [var.customer_anycast_ipv4]
