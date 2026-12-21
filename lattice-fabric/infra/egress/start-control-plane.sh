@@ -4,7 +4,11 @@ set -euo pipefail
 COMPOSE_FILE="${COMPOSE_FILE:-/opt/kalki/egress/compose.yaml}"
 WAIT_SECONDS="${WAIT_SECONDS:-120}"
 
-docker compose -f "$COMPOSE_FILE" up -d
+if ! docker compose -f "$COMPOSE_FILE" up -d; then
+    docker compose -f "$COMPOSE_FILE" ps >&2 || true
+    docker compose -f "$COMPOSE_FILE" logs --tail=100 >&2 || true
+    exit 1
+fi
 
 deadline=$((SECONDS + WAIT_SECONDS))
 while (( SECONDS < deadline )); do
