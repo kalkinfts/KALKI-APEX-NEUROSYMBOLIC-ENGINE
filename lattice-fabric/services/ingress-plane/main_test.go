@@ -343,3 +343,21 @@ func TestEventMarshalRejectsOuterPayloadWhitespace(t *testing.T) {
 		t.Fatal("outer payload whitespace must be trimmed before signing")
 	}
 }
+
+
+func TestValidateJSONRejectsDuplicateKeysAndInvalidUTF8(t *testing.T) {
+	for _, raw := range [][]byte{
+		[]byte("{\"tenant\":\"a\",\"tenant\":\"b\"}"),
+		[]byte("{\"nested\":{\"role\":\"reader\",\"role\":\"admin\"}}"),
+		[]byte("[1,2]"),
+		[]byte("{\"ok\":true} {}"),
+		{0xff, '{', '}'},
+	} {
+		if err := validateJSONNoDuplicateKeys(raw); err == nil {
+			t.Fatalf("expected strict JSON rejection for %q", raw)
+		}
+	}
+	if err := validateJSONNoDuplicateKeys([]byte("{\"nested\":{\"role\":\"reader\"},\"n\":9007199254740993}")); err != nil {
+		t.Fatalf("valid unique-key JSON rejected: %v", err)
+	}
+}
