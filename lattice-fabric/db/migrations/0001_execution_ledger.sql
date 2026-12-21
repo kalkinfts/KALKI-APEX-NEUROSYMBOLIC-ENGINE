@@ -22,7 +22,8 @@ CREATE TABLE IF NOT EXISTS webhook_settlement (
     resource_units BIGINT NOT NULL CHECK (resource_units > 0),
     shard_no SMALLINT NOT NULL CHECK (shard_no BETWEEN 0 AND 63),
     status TEXT NOT NULL DEFAULT 'ADMITTED'
-        CHECK (status IN ('ADMITTED', 'PUBLISHED', 'EXECUTED', 'ACKED')),
+        CHECK (status IN ('ADMITTED', 'PUBLISHED', 'EXECUTED', 'ACKED', 'FAILED')),
+    failure_reason TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (tenant_id, idempotency_key),
@@ -247,6 +248,30 @@ BEGIN
             WHERE c.tenant_id = s.tenant_id
               AND c.idempotency_key = s.idempotency_key
               AND c.released_at IS NOT NULL
+       );
+    RETURN FOUND;
+END;
+$$;
+
+
+-- Terminal delivery failure retains the reservation for manual reconciliation.
+-- It is deliberately not released automatically: an external side effect may
+-- have happened before the worker lost its result/ACK path.
+CREATE OR REPLACE FUNCTION mark_terminal_failure(
+    p_tenant UUID, p_key TEXT, p_reason TEXT
+) RETURNS BOOLEAN LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE webhook_settlement s
+       SET status = 'FAILED',
+           failure_reason = left(COALESCE(p_reason, 'terminal worker failure'), 2048),
+           updated_at = clock_timestamp()
+     WHERE s.tenant_id = p_tenant
+       AND s.idempotency_key = p_key
+       AND s.status = 'PUBLISHED'
+       AND NOT EXISTS (
+           SELECT 1 FROM settlement_results r
+            WHERE r.tenant_id = s.tenant_id
+              AND r.idempotency_key = s.idempotency_key
        );
     RETURN FOUND;
 END;
