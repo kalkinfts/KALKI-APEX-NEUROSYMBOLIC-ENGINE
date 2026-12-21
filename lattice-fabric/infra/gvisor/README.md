@@ -21,3 +21,10 @@ The OCI bundle uses a dedicated CNI bridge and Envoy listener at 10.203.0.1:1500
 - Do not inject provider credentials into arbitrary scrape jobs. Use a separate capability broker with short-lived scoped credentials.
 - Respect robots.txt, terms, provider quotas, and authorization. This is a controlled egress boundary, not an access-control bypass.
 - Resource values are conservative starting limits, not benchmark-derived settings.
+
+
+## systemd and resolver integration
+
+The companion units are in systemd/. The bridge unit creates 10.203.0.1/24 and installs the nftables policy; the Envoy unit runs under the kalki-envoy account with no capabilities and bounded resources. Copy the dedicated resolver file to /etc/kalki-envoy/resolv.conf. The firewall permits the Envoy UID to reach only the local authorization/rate-limit ports 8081/8082 on loopback and public DNS; it rejects private/reserved destinations. Keep those two local service ports bound to loopback only.
+
+Validate the units with systemd-analyze verify on the target Debian 13 release. Do not enable them on a general-purpose host without reviewing the bridge subnet and firewall hooks.
