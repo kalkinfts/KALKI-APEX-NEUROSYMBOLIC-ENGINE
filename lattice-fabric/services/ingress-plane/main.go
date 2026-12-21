@@ -1485,7 +1485,7 @@ func (p *Plane) runWorker(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("bind durable pull consumer: %w", err)
 	}
-	sandbox := RunscSandbox{cfg: p.cfg}
+	sandbox := RunscSandbox{cfg: p.cfg, network: CNIProvisioner{cfg: p.cfg}, log: p.log}
 	for {
 		if err = ctx.Err(); err != nil {
 			return err
