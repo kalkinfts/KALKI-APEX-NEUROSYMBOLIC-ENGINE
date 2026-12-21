@@ -238,10 +238,7 @@ func TestCNIProvisionerAttachAndCleanupOrder(t *testing.T) {
 	}
 	logPath := filepath.Join(base, "plugin.log")
 	for _, name := range []string{"bridge", "loopback", "host-local"} {
-		script := fmt.Sprintf("#!/bin/sh\nprintf '%s:%s:%s\\n' %q \"$CNI_COMMAND\" \"$CNI_IFNAME\" >> %q\ncat >/dev/null\nexit 0\n",
-			name, "%s", "", logPath)
-		// Use a compact shell script; the plugin receives its JSON on stdin.
-		script = fmt.Sprintf("#!/bin/sh\nprintf '%s:%s\\n' \"$CNI_COMMAND\" \"$CNI_IFNAME\" >> %q\ncat >/dev/null\nexit 0\n", name, "%s", logPath)
+		script := fmt.Sprintf("#!/bin/sh\nprintf '%%s:%%s:%%s\\n' %q \"$CNI_COMMAND\" \"$CNI_IFNAME\" >> %q\ncat >/dev/null\nexit 0\n", name, logPath)
 		if err := os.WriteFile(filepath.Join(pluginDir, name), []byte(script), 0755); err != nil {
 			t.Fatal(err)
 		}
@@ -252,11 +249,7 @@ func TestCNIProvisionerAttachAndCleanupOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	cniConfig := filepath.Join(base, "10-kalki-egress.conflist")
-	config := []byte(\`{
-		"cniVersion":"1.0.0",
-		"name":"kalki-egress",
-		"plugins":[{"type":"bridge"},{"type":"loopback"}]
-	}\`)
+	config := []byte("{\"cniVersion\":\"1.0.0\",\"name\":\"kalki-egress\",\"plugins\":[{\"type\":\"bridge\"},{\"type\":\"loopback\"}]}")
 	if err := os.WriteFile(cniConfig, config, 0644); err != nil {
 		t.Fatal(err)
 	}
