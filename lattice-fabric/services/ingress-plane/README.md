@@ -43,7 +43,7 @@ The administrator must provision \`KALKI_ROOTFS\` as an immutable, root-owned ro
 
 The connector reads JSON from the input path and writes a JSON result no larger than 1 MiB to the output path. The runtime does not execute webhook-provided commands. Rootfs provenance, connector signatures, and image build reproducibility must be verified by the deployment pipeline before installation.
 
-The current RunscSandbox still creates an isolated network namespace without attaching the CNI egress bridge. It therefore has no outbound internet access. The separately implemented Envoy/OPA/Valkey egress plane and \`fetch_client.py\` are not yet wired into this worker's CNI lifecycle or token minting. Do not claim that sandbox scraping/API egress is live until that integration and target-host tests pass.
+The current worker path now creates a per-job network namespace, attaches it through the reviewed bridge+loopback CNI conflist, places that namespace in the OCI spec, mints a short-lived Ed25519 token on the host for the exact HTTPS hostname/method, and injects only that scoped token plus the Envoy listener address into the worker environment. The included \`fetch_client.py\` sends one absolute-form HTTPS request per call; CONNECT is denied so each request is individually authorized and rate-limited. CI validates the Go build, token-signing code, Envoy/OPA policy, CNI configuration and firewall syntax. A real runsc+CNI+Envoy end-to-end execution on the target Debian 13 host is still outstanding; this is integrated code, not a live deployment claim.
 
 ## Governed sandbox egress deployment
 
