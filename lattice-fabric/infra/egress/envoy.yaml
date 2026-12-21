@@ -142,6 +142,9 @@ static_resources:
             dns_refresh_rate: 60s
             host_ttl: 300s
             max_hosts: 256
+            dns_failure_refresh_rate:
+              base_interval: 1s
+              max_interval: 30s
       transport_socket:
         name: envoy.transport_sockets.tls
         typed_config:
