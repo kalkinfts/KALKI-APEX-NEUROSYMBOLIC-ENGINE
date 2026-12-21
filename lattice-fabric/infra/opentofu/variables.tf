@@ -18,7 +18,7 @@ variable "customer_anycast_ipv4" {
   validation {
     condition = var.routing_mode != "customer_anycast" || (
       can(cidrhost("${var.customer_anycast_ipv4}/32", 0)) &&
-      anytrue([for p in var.advertised_prefixes : cidrcontains(p, var.customer_anycast_ipv4)])
+      anytrue([for p in var.advertised_prefixes : try(cidrcontains(p, var.customer_anycast_ipv4), false)])
     )
     error_message = "customer_anycast requires an IPv4 address contained in advertised_prefixes."
   }
@@ -101,7 +101,7 @@ variable "advertised_prefixes" {
       length(var.advertised_prefixes) <= 100 &&
       alltrue([
         for p in var.advertised_prefixes :
-        can(cidrhost(p, 0)) && tonumber(split("/", p)[1]) >= 8 && tonumber(split("/", p)[1]) <= 24
+        can(cidrhost(p, 0)) && try(tonumber(split("/", p)[1]) >= 8 && tonumber(split("/", p)[1]) <= 24, false)
       ])
     error_message = "Customer Anycast requires 1-100 allocated IPv4 prefixes between /8 and /24 with valid ROAs and upstream authorization."
   }
