@@ -58,6 +58,8 @@ static_resources:
                           - exact: ":method"
                           - exact: ":path"
                           - exact: ":authority"
+                          - exact: ":scheme"
+                          - exact: "x-request-id"
                           - exact: "x-kalki-egress-token"
                           - exact: "content-type"
                       clear_route_cache_headers:
