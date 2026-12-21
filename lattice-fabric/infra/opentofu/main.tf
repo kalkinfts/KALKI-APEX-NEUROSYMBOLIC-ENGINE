@@ -8,7 +8,7 @@ resource "aws_globalaccelerator_accelerator" "kalki" {
   }
 }
 resource "aws_globalaccelerator_listener" "https" {
-  count           = var.routing_mode == "aws_globalaccelerator" ? 1 : 0
+  count           = var.routing_mode == "aws_global_accelerator" ? 1 : 0
   accelerator_arn = aws_globalaccelerator_accelerator.kalki[0].id
   protocol        = "TCP"
   port_range {
