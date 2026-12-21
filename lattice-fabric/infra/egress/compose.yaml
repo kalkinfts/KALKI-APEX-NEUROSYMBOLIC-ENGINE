@@ -14,7 +14,9 @@ services:
       - noeviction
     volumes:
       - valkey-data:/data
-    networks: [kalki-control]
+    networks:
+      kalki-control:
+        ipv4_address: 172.30.250.12
     healthcheck:
       test: ["CMD", "valkey-cli", "ping"]
       interval: 5s
@@ -41,9 +43,9 @@ services:
       USE_STATSD: "false"
     volumes:
       - ./ratelimit/config.yaml:/data/ratelimit/config/config.yaml:ro
-    ports:
-      - "127.0.0.1:8082:8081"
-    networks: [kalki-control]
+    networks:
+      kalki-control:
+        ipv4_address: 172.30.250.11
     depends_on:
       valkey:
         condition: service_healthy
@@ -68,9 +70,9 @@ services:
       - ./opa/opa.yaml:/config/opa.yaml:ro
       - ./opa/data.json:/policy/data.json:ro
       - ./opa/policy.rego:/policy/policy.rego:ro
-    ports:
-      - "127.0.0.1:9191:9191"
-    networks: [kalki-control]
+    networks:
+      kalki-control:
+        ipv4_address: 172.30.250.10
     read_only: true
     tmpfs: ["/tmp"]
     mem_limit: 512m
@@ -83,6 +85,9 @@ services:
 networks:
   kalki-control:
     internal: true
+    ipam:
+      config:
+        - subnet: 172.30.250.0/24
 
 volumes:
   valkey-data:
