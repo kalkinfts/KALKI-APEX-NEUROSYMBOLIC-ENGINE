@@ -74,7 +74,7 @@ jobs:
           invalid["unexpected"] = True
           assert list(validator.iter_errors(invalid))
           print(f"CONFORMANT: {repository['name']} schema_sha256={digest}")
-          PYY
+          PY
       - name: Validate JSON contracts and runtime configs
         run: |
           python - <<'PY'
