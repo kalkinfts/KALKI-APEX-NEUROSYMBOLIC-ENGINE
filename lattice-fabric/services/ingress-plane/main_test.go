@@ -224,3 +224,71 @@ func TestMintEgressTokenRejectsInternalAndNonHTTPSTargets(t *testing.T) {
 		}
 	}
 }
+
+
+func TestCNIProvisionerAttachAndCleanupOrder(t *testing.T) {
+	base := t.TempDir()
+	pluginDir := filepath.Join(base, "plugins")
+	netnsDir := filepath.Join(base, "netns")
+	if err := os.MkdirAll(pluginDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(netnsDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(base, "plugin.log")
+	for _, name := range []string{"bridge", "loopback", "host-local"} {
+		script := fmt.Sprintf("#!/bin/sh\nprintf '%s:%s:%s\\n' %q \"$CNI_COMMAND\" \"$CNI_IFNAME\" >> %q\ncat >/dev/null\nexit 0\n",
+			name, "%s", "", logPath)
+		// Use a compact shell script; the plugin receives its JSON on stdin.
+		script = fmt.Sprintf("#!/bin/sh\nprintf '%s:%s\\n' \"$CNI_COMMAND\" \"$CNI_IFNAME\" >> %q\ncat >/dev/null\nexit 0\n", name, "%s", logPath)
+		if err := os.WriteFile(filepath.Join(pluginDir, name), []byte(script), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ipPath := filepath.Join(base, "ip")
+	ipScript := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = netns ] && [ \"$2\" = add ]; then touch %q/\"$3\"; fi\nif [ \"$1\" = netns ] && [ \"$2\" = del ]; then rm -f %q/\"$3\"; fi\nexit 0\n", netnsDir, netnsDir)
+	if err := os.WriteFile(ipPath, []byte(ipScript), 0755); err != nil {
+		t.Fatal(err)
+	}
+	cniConfig := filepath.Join(base, "10-kalki-egress.conflist")
+	config := []byte(\`{
+		"cniVersion":"1.0.0",
+		"name":"kalki-egress",
+		"plugins":[{"type":"bridge"},{"type":"loopback"}]
+	}\`)
+	if err := os.WriteFile(cniConfig, config, 0644); err != nil {
+		t.Fatal(err)
+	}
+	provisioner := CNIProvisioner{cfg: Config{
+		CNIConfigPath: cniConfig,
+		CNIPluginDir: pluginDir,
+		IPPath: ipPath,
+		NetNSDir: netnsDir,
+	}}
+	containerID := "kalki-11111111-1111-4111-8111-111111111111"
+	netnsPath, cleanup, err := provisioner.Attach(context.Background(), containerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if netnsPath != filepath.Join(netnsDir, containerID) {
+		t.Fatalf("unexpected netns path %s", netnsPath)
+	}
+	if _, err = os.Stat(netnsPath); err != nil {
+		t.Fatalf("netns was not created: %v", err)
+	}
+	if err = cleanup(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Stat(netnsPath); !os.IsNotExist(err) {
+		t.Fatal("netns was not deleted during cleanup")
+	}
+	logBytes, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "bridge:ADD:eth0\nloopback:ADD:lo\nloopback:DEL:lo\nbridge:DEL:eth0\n"
+	if string(logBytes) != want {
+		t.Fatalf("unexpected CNI plugin lifecycle:\n%s\nwant:\n%s", logBytes, want)
+	}
+}
