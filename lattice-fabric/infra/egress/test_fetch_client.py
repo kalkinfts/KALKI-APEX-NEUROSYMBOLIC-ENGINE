@@ -45,17 +45,15 @@ class FetchClientTests(unittest.TestCase):
         head = wire.split(b"\r\n\r\n", 1)[0].decode("latin-1")
         self.assertIn("Idempotency-Key: idem-key-0123456789", head)
 
-    def test_caller_idempotency_key_is_preserved(self):
-        wire = build_request(
-            "https://api.example.org/v1/items",
-            "POST",
-            {"Idempotency-Key": "caller-key-0123456789"},
-            b"{}",
-            TOKEN,
-        )
-        head = wire.split(b"\r\n\r\n", 1)[0].decode("latin-1")
-        self.assertIn("Idempotency-Key: caller-key-0123456789", head)
-        self.assertNotIn("Idempotency-Key: idem-key-0123456789", head)
+    def test_caller_idempotency_key_is_rejected(self):
+        with self.assertRaises(ValueError):
+            build_request(
+                "https://api.example.org/v1/items",
+                "POST",
+                {"Idempotency-Key": "caller-key-0123456789"},
+                b"{}",
+                TOKEN,
+            )
 
     def test_reject_spoofed_policy_headers(self):
         with self.assertRaises(ValueError):
