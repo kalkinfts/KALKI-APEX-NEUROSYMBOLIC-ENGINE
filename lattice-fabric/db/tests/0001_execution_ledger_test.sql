@@ -87,7 +87,7 @@ BEGIN
             tenant, 'idem-key-000000000001', worker_one, result_hash,
             '{"status":"stale-worker"}'::jsonb
         );
-        RAISE EXCEPTION 'stale worker must not settle after lease takeover';
+        RAISE EXCEPTION 'stale worker must not settle after lease takeover' USING ERRCODE = 'P0003';
     EXCEPTION WHEN SQLSTATE 'P0001' THEN
         NULL;
     END;
