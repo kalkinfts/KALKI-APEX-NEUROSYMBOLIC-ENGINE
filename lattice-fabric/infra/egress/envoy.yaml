@@ -64,7 +64,7 @@ static_resources:
                     typed_config:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.ratelimit.v3.RateLimit
                       domain: kalki-egress
-                      request_type: both
+                      request_type: external
                       stage: 0
                       failure_mode_deny: true
                       rate_limit_service:
