@@ -37,7 +37,7 @@ jobs:
         run: tofu validate
       - name: Validate Envoy configuration
         run: |
-          docker run --rm -v "$PWD:/work:ro" envoyproxy/envoy:v1.32.0 \
+          docker run --rm -v "$PWD:/work:ro" envoyproxy/envoy:v1.40.2 \
             --mode validate -c /work/lattice-fabric/infra/egress/envoy.yaml
       - name: Validate NATS server configuration
         run: |
