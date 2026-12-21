@@ -65,6 +65,7 @@ services:
     command:
       - run
       - --server
+      - --addr=0.0.0.0:8181
       - --config-file=/config/opa.yaml
       - --data=/policy/data.json
       - /policy/policy.rego
