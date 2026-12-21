@@ -32,17 +32,49 @@ jobs:
       - name: Validate pinned cross-repository contract
         run: |
           python - <<'PY'
-          import hashlib, json, yaml
+          import hashlib, json, os
           from pathlib import Path
+          import yaml
+          from jsonschema import Draft202012Validator, FormatChecker
+
           manifest = yaml.safe_load(Path("KALKI-FABRIC-MANIFEST.yaml").read_text())
-          schema_path = Path(manifest["conformance"]["schema_path"])
-          raw = schema_path.read_bytes()
-          assert hashlib.sha256(raw).hexdigest() == manifest["contract"]["schema_sha256"]
+          contract = manifest["contract"]
+          repository = manifest["repository"]
+          conformance = manifest["conformance"]
+          assert contract["id"] == "kalki.execution-fabric"
+          assert contract["version"] == "1.0.0"
+          assert contract["canonical_repository"] == "kalkinfts/KALKI-SOVEREIGN-EXECUTION-FABRIC"
+          assert contract["canonical_contract_commit"] == "072f7ac2b5391b2e4770a996810e28af4605b22d"
+          assert contract["canonical_schema_commit"] == "f7e179eab0d5e5dd4b9cda6f19be76ac9a609a88"
+          assert repository["name"] == "KALKI-APEX-NEUROSYMBOLIC-ENGINE"
+          assert repository["role"] == "reference-execution-control-plane"
+          assert "canonical-contract-pin" in conformance["local_checks"]
+          assert conformance["integration_policy"]["egress_mode"] == "per-request-https-only"
+          raw = Path(conformance["schema_path"]).read_bytes()
+          digest = hashlib.sha256(raw).hexdigest()
+          assert digest == contract["schema_sha256"] == "c1b76e59f18b5fe3d32aa2f1706dbdcdbf9932c1d228f8000741fb332215a779"
           schema = json.loads(raw)
-          from jsonschema import Draft202012Validator
           Draft202012Validator.check_schema(schema)
-          assert schema["properties"]["schema_version"]["const"] == manifest["contract"]["version"]
-          PY
+          assert schema["properties"]["schema_version"]["const"] == contract["version"]
+          validator = Draft202012Validator(schema, format_checker=FormatChecker())
+          valid = {
+              "schema_version": "1.0.0",
+              "event_id": "018f47c2-7a10-8b23-9c1d-2e3f4a5b6c7d",
+              "idempotency_key": "tenant-event-00000001",
+              "tenant_id": "11111111-1111-4111-8111-111111111111",
+              "producer": "kalki-ingress-plane",
+              "event_type": "webhook.inbound.received",
+              "occurred_at": "2026-12-21T00:00:00Z",
+              "payload_sha256": "a" * 64,
+              "payload": {"probe": True},
+              "auth": {"algorithm": "HMAC-SHA256", "key_id": "ci-key", "signature": "b" * 64}
+          }
+          validator.validate(valid)
+          invalid = dict(valid)
+          invalid["unexpected"] = True
+          assert list(validator.iter_errors(invalid))
+          print(f"CONFORMANT: {repository['name']} schema_sha256={digest}")
+          PYY
       - name: Validate JSON contracts and runtime configs
         run: |
           python - <<'PY'
