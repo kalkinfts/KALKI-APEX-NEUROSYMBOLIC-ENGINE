@@ -315,12 +315,8 @@ func (p *Plane) webhook(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "body must be valid JSON", http.StatusBadRequest)
 		return
 	}
-	canonicalPayload, err := canonicalizePayload(body)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	units, err := requestedResourceUnits(canonicalPayload)
+	payload := bytes.TrimSpace(body)
+	units, err := requestedResourceUnits(payload)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -334,7 +330,7 @@ func (p *Plane) webhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	eventID := eventUUID(tenant, key)
-	payloadHash := sha256.Sum256(canonicalPayload)
+	payloadHash := sha256.Sum256(payload)
 	event := Event{
 		SchemaVersion: "1.0.0",
 		ID: eventID,
@@ -344,14 +340,14 @@ func (p *Plane) webhook(w http.ResponseWriter, r *http.Request) {
 		EventType: "webhook.inbound.received",
 		OccurredAt: time.Unix(unix, 0).UTC(),
 		PayloadHash: hex.EncodeToString(payloadHash[:]),
-		Payload: json.RawMessage(canonicalPayload),
+		Payload: json.RawMessage(payload),
 		Auth: EventAuth{
 			Algorithm: "HMAC-SHA256",
 			KeyID: p.cfg.WebhookKeyID,
 		},
 	}
 	event.Auth.Signature = eventEnvelopeSignature(p.cfg.Secret, event)
-	if _, err = validateEventEnvelope(p.cfg.Secret, p.cfg.WebhookKeyID, event); err != nil {
+	if err = validateEventEnvelope(p.cfg.Secret, p.cfg.WebhookKeyID, event); err != nil {
 		http.Error(w, "canonical event envelope validation failed", http.StatusInternalServerError)
 		return
 	}
@@ -371,8 +367,8 @@ func (p *Plane) webhook(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(ctx)
 	var outcome string
-	err = tx.QueryRow(ctx, "SELECT admit_and_stage($1::uuid,$2,$3::uuid,$4,$5::jsonb,$6,$7,$8,$9::jsonb)",
-		tenant, key, eventID, payloadHash[:], string(canonicalPayload), units, shard, subject, string(envelope)).Scan(&outcome)
+	err = tx.QueryRow(ctx, "SELECT admit_and_stage($1::uuid,$2,$3::uuid,$4,$5::jsonb,$6,$7,$8,$9::bytea)",
+		tenant, key, eventID, payloadHash[:], string(payload), units, shard, subject, []byte(envelope)).Scan(&outcome)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) {
@@ -403,17 +399,64 @@ func (p *Plane) webhook(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]string{"event_id": eventID, "status": status})
 }
 
-func canonicalizePayload(raw []byte) ([]byte, error) {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	var payload map[string]any
-	if err := decoder.Decode(&payload); err != nil || payload == nil {
-		return nil, errors.New("payload must be a JSON object")
+func appendEventJSONField(buf *bytes.Buffer, name string, value any) error {
+	if buf.Len() > 1 {
+		buf.WriteByte(',')
 	}
-	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		return nil, errors.New("payload contains trailing JSON data")
+	key, err := json.Marshal(name)
+	if err != nil {
+		return err
 	}
-	return json.Marshal(payload)
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	buf.Write(key)
+	buf.WriteByte(':')
+	buf.Write(encoded)
+	return nil
+}
+
+func (e Event) MarshalJSON() ([]byte, error) {
+	if len(e.Payload) == 0 || !bytes.Equal(bytes.TrimSpace(e.Payload), e.Payload) {
+		return nil, errors.New("event payload must be a trimmed JSON object")
+	}
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal(e.Payload, &payload); err != nil || payload == nil {
+		return nil, errors.New("event payload must be a JSON object")
+	}
+	var buf bytes.Buffer
+	buf.WriteByte('{')
+	fields := []struct {
+		name  string
+		value any
+	}{
+		{"schema_version", e.SchemaVersion},
+		{"event_id", e.ID},
+		{"idempotency_key", e.IdempotencyKey},
+		{"tenant_id", e.Tenant},
+		{"producer", e.Producer},
+		{"event_type", e.EventType},
+		{"occurred_at", e.OccurredAt},
+		{"payload_sha256", e.PayloadHash},
+	}
+	for _, field := range fields {
+		if err := appendEventJSONField(&buf, field.name, field.value); err != nil {
+			return nil, err
+		}
+	}
+	if buf.Len() > 1 {
+		buf.WriteByte(',')
+	}
+	payloadKey, _ := json.Marshal("payload")
+	buf.Write(payloadKey)
+	buf.WriteByte(':')
+	buf.Write(e.Payload)
+	if err := appendEventJSONField(&buf, "auth", e.Auth); err != nil {
+		return nil, err
+	}
+	buf.WriteByte('}')
+	return buf.Bytes(), nil
 }
 
 func eventEnvelopeSignature(secret []byte, e Event) string {
@@ -435,36 +478,38 @@ func eventEnvelopeSignature(secret []byte, e Event) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-func validateEventEnvelope(secret []byte, keyID string, e Event) ([]byte, error) {
+func validateEventEnvelope(secret []byte, keyID string, e Event) error {
 	if e.SchemaVersion != "1.0.0" || e.Producer != "kalki-ingress-plane" ||
 		e.EventType != "webhook.inbound.received" {
-		return nil, errors.New("unsupported canonical event identity")
+		return errors.New("unsupported canonical event identity")
 	}
 	if !tenantUUIDPattern.MatchString(e.Tenant) || !idempotencyKeyPattern.MatchString(e.IdempotencyKey) ||
 		e.ID != eventUUID(e.Tenant, e.IdempotencyKey) || e.OccurredAt.IsZero() {
-		return nil, errors.New("canonical event identifiers or timestamp are invalid")
+		return errors.New("canonical event identifiers or timestamp are invalid")
 	}
 	if e.Auth.Algorithm != "HMAC-SHA256" || keyID == "" || e.Auth.KeyID != keyID {
-		return nil, errors.New("canonical event authentication metadata is invalid")
+		return errors.New("canonical event authentication metadata is invalid")
 	}
-	canonicalPayload, err := canonicalizePayload(e.Payload)
-	if err != nil {
-		return nil, errors.New("canonical event payload is not a valid JSON object")
+	if len(e.Payload) == 0 || !bytes.Equal(bytes.TrimSpace(e.Payload), e.Payload) {
+		return errors.New("canonical event payload has invalid outer whitespace")
+	}
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal(e.Payload, &payload); err != nil || payload == nil {
+		return errors.New("canonical event payload must be a JSON object")
 	}
 	if _, err := requestedResourceUnits(e.Payload); err != nil {
-		return nil, err
+		return err
 	}
-	payloadHash := sha256.Sum256(canonicalPayload)
+	payloadHash := sha256.Sum256(e.Payload)
 	if e.PayloadHash != hex.EncodeToString(payloadHash[:]) {
-		return nil, errors.New("canonical event payload digest mismatch")
+		return errors.New("canonical event payload digest mismatch")
 	}
-	expected := eventEnvelopeSignature(secret, e)
-	expectedBytes, _ := hex.DecodeString(expected)
+	expectedBytes, _ := hex.DecodeString(eventEnvelopeSignature(secret, e))
 	actualBytes, err := hex.DecodeString(e.Auth.Signature)
 	if err != nil || !hmac.Equal(expectedBytes, actualBytes) {
-		return nil, errors.New("canonical event signature verification failed")
+		return errors.New("canonical event signature verification failed")
 	}
-	return payloadHash[:], nil
+	return nil
 }
 
 func writeJSON(w http.ResponseWriter,status int,v any) {
@@ -730,8 +775,7 @@ func (p *Plane) processEvent(ctx context.Context,sandbox Sandbox,msg *nats.Msg) 
 	if err := decoder.Decode(&struct{}{}); err != io.EOF {
 		return errors.New("event envelope contains trailing JSON data")
 	}
-	payloadHash, err := validateEventEnvelope(p.cfg.Secret, p.cfg.WebhookKeyID, e)
-	if err != nil {
+	if err := validateEventEnvelope(p.cfg.Secret, p.cfg.WebhookKeyID, e); err != nil {
 		return fmt.Errorf("verify canonical event envelope: %w", err)
 	}
 	if msg.Subject != subjectPrefix+e.Tenant {
@@ -739,14 +783,16 @@ func (p *Plane) processEvent(ctx context.Context,sandbox Sandbox,msg *nats.Msg) 
 	}
 	var status, storedEventID string
 	var storedPayloadHash []byte
+	var payloadMatches bool
 	err = p.db.QueryRow(ctx,
-		"SELECT status,event_id::text,payload_hash FROM webhook_settlement WHERE tenant_id=$1::uuid AND idempotency_key=$2",
-		e.Tenant, e.IdempotencyKey,
-	).Scan(&status, &storedEventID, &storedPayloadHash)
+		"SELECT status,event_id::text,payload_hash,payload=$3::jsonb FROM webhook_settlement WHERE tenant_id=$1::uuid AND idempotency_key=$2",
+		e.Tenant, e.IdempotencyKey, string(e.Payload),
+	).Scan(&status, &storedEventID, &storedPayloadHash, &payloadMatches)
 	if err != nil {
 		return fmt.Errorf("load settlement state: %w", err)
 	}
-	if storedEventID != e.ID || !hmac.Equal(storedPayloadHash, payloadHash) {
+	payloadHash := sha256.Sum256(e.Payload)
+	if storedEventID != e.ID || !payloadMatches || !hmac.Equal(storedPayloadHash, payloadHash[:]) {
 		return errors.New("JetStream envelope does not match durable admission ledger")
 	}
 	switch status {
