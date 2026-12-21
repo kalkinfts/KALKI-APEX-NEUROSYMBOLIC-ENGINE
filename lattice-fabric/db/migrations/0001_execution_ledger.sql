@@ -84,16 +84,21 @@ CREATE OR REPLACE FUNCTION admit_and_stage(
 ) RETURNS TEXT LANGUAGE plpgsql AS $$
 DECLARE existing_hash BYTEA;
 BEGIN
-    IF p_units <= 0 OR octet_length(p_hash) <> 32 THEN
+    IF p_units <= 0 OR octet_length(p_hash) <> 32 OR length(p_key) < 16 OR length(p_key) > 200 THEN
         RAISE EXCEPTION 'INVALID_ADMISSION_INPUT' USING ERRCODE = '22023';
     END IF;
 
-    SELECT payload_hash INTO existing_hash
-      FROM webhook_settlement
-     WHERE tenant_id = p_tenant AND idempotency_key = p_key
-     FOR UPDATE;
+    INSERT INTO webhook_settlement
+        (tenant_id, idempotency_key, event_id, payload_hash, payload,
+         resource_units, shard_no)
+    VALUES (p_tenant, p_key, p_event, p_hash, p_payload, p_units, p_shard)
+    ON CONFLICT (tenant_id, idempotency_key) DO NOTHING
+    RETURNING payload_hash INTO existing_hash;
 
-    IF FOUND THEN
+    IF NOT FOUND THEN
+        SELECT payload_hash INTO existing_hash
+          FROM webhook_settlement
+         WHERE tenant_id = p_tenant AND idempotency_key = p_key;
         IF existing_hash <> p_hash THEN
             RAISE EXCEPTION 'IDEMPOTENCY_KEY_PAYLOAD_MISMATCH' USING ERRCODE = '22000';
         END IF;
@@ -109,11 +114,6 @@ BEGIN
         RAISE EXCEPTION 'CAPACITY_EXCEEDED' USING ERRCODE = 'P0001';
     END IF;
 
-    INSERT INTO webhook_settlement
-        (tenant_id, idempotency_key, event_id, payload_hash, payload,
-         resource_units, shard_no)
-    VALUES (p_tenant, p_key, p_event, p_hash, p_payload, p_units, p_shard);
-
     INSERT INTO capacity_reservations
         (tenant_id, idempotency_key, shard_no, resource_units)
     VALUES (p_tenant, p_key, p_shard, p_units);
@@ -126,7 +126,6 @@ BEGIN
 END;
 $$;
 
--- Worker commits this transaction before sending the JetStream ACK.
 CREATE OR REPLACE FUNCTION settle_execution(
     p_tenant UUID, p_key TEXT, p_result_hash BYTEA, p_result JSONB
 ) RETURNS TEXT LANGUAGE plpgsql AS $$
@@ -138,16 +137,6 @@ BEGIN
         RAISE EXCEPTION 'INVALID_RESULT_HASH' USING ERRCODE = '22023';
     END IF;
 
-    SELECT result_hash INTO existing_result_hash
-      FROM settlement_results
-     WHERE tenant_id = p_tenant AND idempotency_key = p_key;
-    IF FOUND THEN
-        IF existing_result_hash <> p_result_hash THEN
-            RAISE EXCEPTION 'IDEMPOTENCY_KEY_RESULT_MISMATCH' USING ERRCODE = '22000';
-        END IF;
-        RETURN 'DUPLICATE_NOOP';
-    END IF;
-
     SELECT * INTO reservation
       FROM capacity_reservations
      WHERE tenant_id = p_tenant AND idempotency_key = p_key
@@ -155,14 +144,27 @@ BEGIN
     IF NOT FOUND THEN
         RAISE EXCEPTION 'RESERVATION_NOT_FOUND' USING ERRCODE = 'P0002';
     END IF;
-    IF reservation.released_at IS NOT NULL THEN
+
+    SELECT result_hash INTO existing_result_hash
+      FROM settlement_results
+     WHERE tenant_id = p_tenant AND idempotency_key = p_key;
+    IF FOUND THEN
+        IF existing_result_hash <> p_result_hash THEN
+            RAISE EXCEPTION 'IDEMPOTENCY_KEY_RESULT_MISMATCH' USING ERRCODE = '22000';
+        END IF;
+        IF reservation.released_at IS NULL THEN
+            RAISE EXCEPTION 'RESULT_WITH_ACTIVE_RESERVATION' USING ERRCODE = 'P0001';
+        END IF;
         RETURN 'DUPLICATE_NOOP';
+    END IF;
+
+    IF reservation.released_at IS NOT NULL THEN
+        RAISE EXCEPTION 'RELEASED_RESERVATION_WITHOUT_RESULT' USING ERRCODE = 'P0001';
     END IF;
 
     INSERT INTO settlement_results
         (tenant_id, idempotency_key, result_hash, result)
-    VALUES (p_tenant, p_key, p_result_hash, p_result)
-    ON CONFLICT (tenant_id, idempotency_key) DO NOTHING;
+    VALUES (p_tenant, p_key, p_result_hash, p_result);
 
     UPDATE tenant_capacity_shards
        SET reserved_units = reserved_units - reservation.resource_units,
