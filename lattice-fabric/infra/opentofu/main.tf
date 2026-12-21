@@ -23,7 +23,7 @@ resource "aws_globalaccelerator_endpoint_group" "primary" {
   traffic_dial_percentage       = 100
   health_check_protocol         = "HTTPS"
   health_check_port             = var.listener_port
-  health_check_path             = "/health"
+  health_check_path             = "/healthz"
   health_check_interval_seconds = 30
   threshold_count               = 3
   endpoint_configuration {
