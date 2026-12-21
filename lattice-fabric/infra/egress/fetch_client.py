@@ -52,10 +52,8 @@ def _parse_target(url: str) -> tuple[str, str]:
     else:
         raise ValueError("IP literals are not permitted")
 
-    path = quote(parsed.path or "/", safe="/%:@!    path = parsed.path or "/"
-    target = urlunsplit(("https", host, path, parsed.query, ""))'()*+,;=-._~")
-    query = quote(parsed.query, safe="!    path = parsed.path or "/"
-    target = urlunsplit(("https", host, path, parsed.query, ""))'()*+,-./:;=?@_~%")
+    path = quote(parsed.path or "/", safe="/%:@!$&'()*+,;=-._~")
+    query = quote(parsed.query, safe="!$&'()*+,-./:;=?@_~%")
     target = urlunsplit(("https", host, path, query, ""))
     return host, target
 
