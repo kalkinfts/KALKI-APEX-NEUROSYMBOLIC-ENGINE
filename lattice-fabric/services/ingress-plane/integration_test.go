@@ -43,8 +43,10 @@ func TestWebhookOutboxJetStreamAndWeightedSettlement(t *testing.T) {
 	defer cancel()
 
 	secret := []byte("integration-test-secret-0123456789abcdef")
-	tenant := "11111111-1111-4111-8111-111111111111"
-	key := "integration-idempotency-0001"
+	tenantSeed := "11111111-1111-4111-8111-111111111111"
+	runNonce := fmt.Sprintf("integration-%d", time.Now().UnixNano())
+	tenant := eventUUID(tenantSeed, runNonce)
+	key := fmt.Sprintf("integration-idempotency-%d", time.Now().UnixNano())
 	shard := shardForKey(secret, tenant, key)
 	cfg := Config{
 		DatabaseURL: dbURL, NATSURL: natsURL, Secret: secret, WebhookKeyID: "integration-test-key",
@@ -173,7 +175,7 @@ func TestWebhookOutboxJetStreamAndWeightedSettlement(t *testing.T) {
 	}
 
 	durable := fmt.Sprintf("integration-%d", time.Now().UnixNano())
-	sub, err := p.js.PullSubscribe(subjectPrefix+">", durable,
+	sub, err := p.js.PullSubscribe(subjectPrefix+tenant, durable,
 		nats.BindStream(streamName), nats.ManualAck(),
 		nats.AckWait(10*time.Second), nats.MaxDeliver(3), nats.MaxAckPending(2))
 	if err != nil {
