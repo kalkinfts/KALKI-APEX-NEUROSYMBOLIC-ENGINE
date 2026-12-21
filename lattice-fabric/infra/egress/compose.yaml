@@ -5,6 +5,8 @@ services:
       - valkey-server
       - --appendonly
       - "yes"
+      - --appendfsync
+      - always
       - --save
       - "60"
       - "1"
