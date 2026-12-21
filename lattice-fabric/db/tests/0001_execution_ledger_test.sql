@@ -13,7 +13,7 @@ BEGIN
 
     outcome := admit_and_stage(
         tenant, 'idem-key-000000000001', event_one, payload_hash,
-        '{"task":"test"}'::jsonb, 1, 0, 'egress.api.test',
+        '{"task":"test"}'::jsonb, 1::bigint, 0::smallint, 'egress.api.test',
         '{"schema_version":"1.0.0","event_type":"egress.api.requested"}'::jsonb
     );
     IF outcome <> 'ADMITTED' THEN
@@ -22,7 +22,7 @@ BEGIN
 
     outcome := admit_and_stage(
         tenant, 'idem-key-000000000001', event_one, payload_hash,
-        '{"task":"test"}'::jsonb, 1, 0, 'egress.api.test',
+        '{"task":"test"}'::jsonb, 1::bigint, 0::smallint, 'egress.api.test',
         '{"schema_version":"1.0.0","event_type":"egress.api.requested"}'::jsonb
     );
     IF outcome <> 'DUPLICATE_NOOP' THEN
