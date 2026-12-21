@@ -1,17 +1,28 @@
 {
   "cniVersion": "1.0.0",
   "name": "kalki-egress",
-  "plugins": [{
-    "type": "bridge",
-    "bridge": "br-kalki-egress",
-    "isGateway": false,
-    "isDefaultGateway": false,
-    "ipMasq": false,
-    "hairpinMode": false,
-    "ipam": {
-      "type": "host-local",
-      "ranges": [[{ "subnet": "10.203.0.0/24", "rangeStart": "10.203.0.10", "rangeEnd": "10.203.0.250", "gateway": "10.203.0.1" }]],
-      "routes": [{ "dst": "0.0.0.0/0", "gw": "10.203.0.1" }]
+  "plugins": [
+    {
+      "type": "bridge",
+      "bridge": "br-kalki-egress",
+      "isGateway": false,
+      "isDefaultGateway": false,
+      "ipMasq": false,
+      "hairpinMode": false,
+      "mtu": 1500,
+      "ipam": {
+        "type": "host-local",
+        "subnet": "10.203.0.0/24",
+        "rangeStart": "10.203.0.10",
+        "rangeEnd": "10.203.0.250",
+        "gateway": "10.203.0.1",
+        "routes": [
+          { "dst": "0.0.0.0/0" }
+        ]
+      }
+    },
+    {
+      "type": "loopback"
     }
-  }]
+  ]
 }
