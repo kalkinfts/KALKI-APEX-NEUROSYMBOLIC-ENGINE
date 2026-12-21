@@ -2,6 +2,8 @@
 -- Each active request reserves ceil(1.2 * resource_units). Settlement consumes
 -- actual resource_units and releases the unused reservation margin.
 
+BEGIN;
+
 CREATE TABLE IF NOT EXISTS tenant_capacity_shards (
     tenant_id UUID NOT NULL,
     shard_no SMALLINT NOT NULL CHECK (shard_no BETWEEN 0 AND 63),
@@ -347,3 +349,5 @@ BEGIN
     RETURN FOUND;
 END;
 $$;
+
+COMMIT;
