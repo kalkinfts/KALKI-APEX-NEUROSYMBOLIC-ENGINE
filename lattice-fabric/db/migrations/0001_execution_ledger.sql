@@ -38,7 +38,7 @@ ALTER TABLE webhook_settlement DROP CONSTRAINT IF EXISTS webhook_settlement_stat
 ALTER TABLE webhook_settlement ADD CONSTRAINT webhook_settlement_status_check
     CHECK (status IN ('ADMITTED', 'PUBLISHED', 'EXECUTING', 'EXECUTED', 'ACKED', 'FAILED'));
 
-DO $
+DO $$
 DECLARE part INTEGER;
 BEGIN
     FOR part IN 0..15 LOOP
