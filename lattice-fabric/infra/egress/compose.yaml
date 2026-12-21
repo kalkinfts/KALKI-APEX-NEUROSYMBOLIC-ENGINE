@@ -28,7 +28,6 @@ services:
     mem_limit: 1g
     cpus: 1.0
     pids_limit: 128
-    cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
 
