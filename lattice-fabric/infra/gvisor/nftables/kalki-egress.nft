@@ -22,7 +22,8 @@ table inet kalki_sandbox {
   }
   chain output {
     type filter hook output priority -5; policy accept;
-    meta skuid "kalki-envoy" ip daddr 127.0.0.1 tcp dport { 8082, 9191 } accept
+    meta skuid "kalki-envoy" ip daddr 172.30.250.10 tcp dport 9191 accept
+    meta skuid "kalki-envoy" ip daddr 172.30.250.11 tcp dport 8081 accept
     meta skuid "kalki-envoy" ip daddr @blocked_v4 reject
     meta skuid "kalki-envoy" ip6 daddr @blocked_v6 reject
   }
