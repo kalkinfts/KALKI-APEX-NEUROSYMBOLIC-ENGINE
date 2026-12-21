@@ -147,7 +147,7 @@ func TestMintEgressTokenIsHostMethodAndTenantScoped(t *testing.T) {
 		ID: "11111111-1111-4111-8111-111111111111",
 		Tenant: "22222222-2222-4222-8222-222222222222",
 		IdempotencyKey: "egress-job-idempotency-0001",
-		Payload: json.RawMessage(\`{"target_url":"https://api.example.org/v1/items","method":"POST"}\`),
+		Payload: json.RawMessage(`{"target_url":"https://api.example.org/v1/items","method":"POST"}`),
 	}
 	token, err := mintEgressToken(Config{
 		EgressSigningKeyPath: keyPath,
