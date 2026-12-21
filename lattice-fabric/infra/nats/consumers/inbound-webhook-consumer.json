@@ -1,10 +1,14 @@
 {
-  "durable_name": "AI_WEBHOOK_INBOUND_V1",
-  "ack_policy": "explicit",
-  "deliver_policy": "all",
-  "filter_subject": "webhooks.inbound.>",
-  "ack_wait": 30000000000,
-  "max_deliver": 8,
-  "max_ack_pending": 256,
-  "replay_policy": "instant"
+  "stream_name": "AI_EGRESS_SUBSTRATE",
+  "config": {
+    "durable_name": "AI_WEBHOOK_INBOUND_V1",
+    "filter_subject": "webhooks.inbound.>",
+    "deliver_policy": "all",
+    "ack_policy": "explicit",
+    "ack_wait": 60000000000,
+    "max_deliver": 8,
+    "max_ack_pending": 64,
+    "max_waiting": 16,
+    "replay_policy": "instant"
+  }
 }
