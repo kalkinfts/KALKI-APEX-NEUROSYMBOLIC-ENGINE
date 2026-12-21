@@ -94,7 +94,7 @@ The firewall is independent defense in depth against DNS rebinding and metadata 
 
 ## Operational limits
 
-- Envoy request body cap: 1 MiB.
+- Envoy request body cap: 1 MiB. The worker egress client independently caps request and response bodies at 1 MiB and timeouts at 30 seconds; the sandbox result file is also capped at 1 MiB.
 - Fetch client response cap: 4 MiB by default.
 - Dynamic DNS cache: 256 hosts, 128 pending resolutions.
 - Upstream connection/pending/request circuit breakers are bounded.
