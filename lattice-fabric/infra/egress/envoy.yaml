@@ -123,7 +123,7 @@ static_resources:
           - lb_endpoints:
               - endpoint:
                   address:
-                    socket_address: { address: 127.0.0.1, port_value: 9191 }
+                    socket_address: { address: 172.30.250.10, port_value: 9191 }
     - name: kalki_ratelimit
       type: STATIC
       connect_timeout: 1s
@@ -134,7 +134,7 @@ static_resources:
           - lb_endpoints:
               - endpoint:
                   address:
-                    socket_address: { address: 127.0.0.1, port_value: 8082 }
+                    socket_address: { address: 172.30.250.11, port_value: 8081 }
     - name: egress_connect_forward_proxy
       connect_timeout: 5s
       lb_policy: CLUSTER_PROVIDED
