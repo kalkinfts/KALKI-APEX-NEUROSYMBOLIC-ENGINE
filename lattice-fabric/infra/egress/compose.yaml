@@ -32,7 +32,7 @@ services:
     restart: unless-stopped
 
   ratelimit:
-    image: envoyproxy/ratelimit:1a27121a9a93837d71cb564dc55911c322afdccf
+    image: envoyproxy/ratelimit:62db6639
     environment:
       REDIS_SOCKET_TYPE: tcp
       REDIS_URL: valkey:6379
