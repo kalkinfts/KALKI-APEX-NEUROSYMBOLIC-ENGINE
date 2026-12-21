@@ -48,20 +48,26 @@ variable "endpoint_arn" {
   }
 }
 
-variable "cloudflare_zone_id" {
-  type = string
-}
-
-variable "route53_zone_id" {
-  type = string
-}
-
-variable "hostname" {
-  type = string
+variable "dns_records" {
+  description = "DNS records keyed by repository or service identifier."
+  type = map(object({
+    hostname          = string
+    cloudflare_zone_id = string
+    route53_zone_id    = string
+  }))
 
   validation {
-    condition     = length(split(".", var.hostname)) >= 3
-    error_message = "Use a non-apex hostname such as api.example.com."
+    condition = (
+      length(var.dns_records) > 0
+      && length(distinct([for record in values(var.dns_records) : record.hostname])) == length(var.dns_records)
+      && alltrue([
+        for record in values(var.dns_records) :
+        length(split(".", record.hostname)) >= 3
+        && length(trimspace(record.cloudflare_zone_id)) > 0
+        && length(trimspace(record.route53_zone_id)) > 0
+      ])
+    )
+    error_message = "Provide unique non-apex hostnames and both DNS zone IDs for every repository/service key."
   }
 }
 
