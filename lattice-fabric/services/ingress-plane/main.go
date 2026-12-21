@@ -416,7 +416,7 @@ type Sandbox interface { Execute(context.Context, Event) ([]byte, error) }
 type RunscSandbox struct { cfg Config }
 
 func (s RunscSandbox) Execute(ctx context.Context, e Event) ([]byte, error) {
-	if strings.ContainsAny(e.ID, "/\\\\") || len(e.ID) != 64 {
+	if strings.ContainsAny(e.ID, "/\\\\") || !tenantUUIDPattern.MatchString(e.ID) {
 		return nil, errors.New("invalid event id")
 	}
 	if err := os.MkdirAll(s.cfg.JobRoot, 0700); err != nil { return nil, err }
@@ -516,23 +516,69 @@ func (l *limitedBuffer) String() string { return string(l.b) }
 
 func (p *Plane) processEvent(ctx context.Context, sandbox Sandbox, msg *nats.Msg) error {
 	var e Event
-	if err := json.Unmarshal(msg.Data,&e); err != nil { return fmt.Errorf("decode event: %w",err) }
-	var status string
-	err := p.db.QueryRow(ctx,"SELECT status FROM webhook_events WHERE event_id=$1",e.ID).Scan(&status)
-	if err != nil { return err }
-	if status == "completed" { return msg.Ack() }
-	execCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	result, err := sandbox.Execute(execCtx,e)
-	if err != nil { return err }
-	hash := sha256.Sum256(result)
-	tag, err := p.db.Exec(ctx,"UPDATE webhook_events SET status='completed',result_hash=$2,completed_at=now() WHERE event_id=$1 AND status <> 'completed'",e.ID,hex.EncodeToString(hash[:]))
-	if err != nil { return err }
-	if tag.RowsAffected()!=1 {
-		var current string
-		if err = p.db.QueryRow(ctx,"SELECT status FROM webhook_events WHERE event_id=$1",e.ID).Scan(&current); err != nil || current!="completed" { return errors.New("event completion state conflict") }
+	if err := json.Unmarshal(msg.Data, &e); err != nil {
+		return fmt.Errorf("decode event: %w", err)
 	}
-	return msg.Ack()
+	if !tenantUUIDPattern.MatchString(e.ID) || !tenantUUIDPattern.MatchString(e.Tenant) || e.IdempotencyKey == "" {
+		return errors.New("event envelope contains invalid identifiers")
+	}
+
+	var status string
+	err := p.db.QueryRow(ctx, \`
+		SELECT status FROM webhook_settlement
+		WHERE tenant_id = $1::uuid AND idempotency_key = $2
+	\`, e.Tenant, e.IdempotencyKey).Scan(&status)
+	if err != nil {
+		return fmt.Errorf("load settlement state: %w", err)
+	}
+	switch status {
+	case "ACKED":
+		return msg.Ack()
+	case "FAILED":
+		return msg.Term()
+	case "EXECUTED":
+		if err = msg.Ack(); err != nil {
+			return err
+		}
+		var marked bool
+		if err = p.db.QueryRow(ctx, "SELECT mark_consumer_acked($1::uuid, $2)", e.Tenant, e.IdempotencyKey).Scan(&marked); err != nil {
+			p.log.Error("consumer ACK ledger update failed after broker ACK", "event_id", e.ID, "error", err)
+		}
+		return nil
+	case "PUBLISHED":
+		// Continue to the isolated connector.
+	default:
+		return fmt.Errorf("event is not executable in settlement state %q", status)
+	}
+
+	execCtx, cancel := context.WithTimeout(ctx, 40*time.Second)
+	defer cancel()
+	result, err := sandbox.Execute(execCtx, e)
+	if err != nil {
+		return err
+	}
+	if len(result) > maxResultBytes || !json.Valid(result) {
+		return errors.New("sandbox result is oversized or invalid JSON")
+	}
+	resultHash := sha256.Sum256(result)
+	var outcome string
+	err = p.db.QueryRow(ctx, \`
+		SELECT settle_execution($1::uuid, $2, $3, $4::jsonb)
+	\`, e.Tenant, e.IdempotencyKey, resultHash[:], string(result)).Scan(&outcome)
+	if err != nil {
+		return fmt.Errorf("persist settlement result: %w", err)
+	}
+	if outcome != "SETTLED" && outcome != "DUPLICATE_NOOP" {
+		return fmt.Errorf("unexpected settlement outcome %q", outcome)
+	}
+	if err = msg.Ack(); err != nil {
+		return fmt.Errorf("JetStream ACK failed after durable settlement: %w", err)
+	}
+	var marked bool
+	if err = p.db.QueryRow(ctx, "SELECT mark_consumer_acked($1::uuid, $2)", e.Tenant, e.IdempotencyKey).Scan(&marked); err != nil {
+		p.log.Error("consumer ACK ledger update failed after broker ACK", "event_id", e.ID, "error", err)
+	}
+	return nil
 }
 
 func (p *Plane) runOutbox(ctx context.Context) {
@@ -548,43 +594,66 @@ func (p *Plane) runOutbox(ctx context.Context) {
 	}
 }
 
-func eventIDFromMessage(msg *nats.Msg) string {
-	var e Event
-	if err := json.Unmarshal(msg.Data,&e); err != nil { return "" }
-	return e.ID
-}
-
 func (p *Plane) runWorker(ctx context.Context) error {
-	sub, err := p.js.PullSubscribe(subjectName,consumerName,
+	sub, err := p.js.PullSubscribe(subjectPrefix+">", consumerName,
 		nats.BindStream(streamName),
 		nats.ManualAck(),
-		nats.AckWait(45*time.Second),
-		nats.MaxDeliver(5),
+		nats.AckWait(60*time.Second),
+		nats.MaxDeliver(8),
 		nats.MaxAckPending(64),
 	)
-	if err != nil { return fmt.Errorf("create durable pull consumer: %w",err) }
-	sandbox := RunscSandbox{cfg:p.cfg}
-	for {
-		if ctx.Err()!=nil { return ctx.Err() }
-		msgs, fetchErr := sub.Fetch(16,nats.MaxWait(1*time.Second))
-		if fetchErr != nil && !errors.Is(fetchErr,nats.ErrTimeout) { return fetchErr }
-		for _, msg := range msgs {
-			workCtx,cancel := context.WithTimeout(ctx,35*time.Second)
-			if processErr := p.processEvent(workCtx,sandbox,msg); processErr != nil {
-				meta, metaErr := msg.Metadata()
-				if metaErr == nil && meta.NumDelivered >= 5 {
-					_, stateErr := p.db.Exec(ctx,"UPDATE webhook_events SET status='failed' WHERE event_id=(SELECT event_id FROM webhook_events WHERE event_id=$1)", eventIDFromMessage(msg))
-					if stateErr != nil { p.log.Error("failed to mark terminal event","error",stateErr) }
-					p.log.Error("event reached delivery ceiling","event_id",eventIDFromMessage(msg),"error",processErr)
-					_ = msg.Term()
-				} else {
-					p.log.Error("sandbox job failed; scheduling retry","error",processErr)
-					_ = msg.NakWithDelay(5*time.Second)
-				}
-			}
-			cancel()
-		}
+	if err != nil {
+		return fmt.Errorf("bind durable pull consumer: %w", err)
 	}
+	sandbox := RunscSandbox{cfg: p.cfg}
+	for {
+		if err = ctx.Err(); err != nil {
+			return err
+		}
+		msgs, fetchErr := sub.Fetch(16, nats.MaxWait(time.Second))
+		if fetchErr != nil && !errors.Is(fetchErr, nats.ErrTimeout) {
+			return fetchErr
+		}
+		var wg sync.WaitGroup
+		for _, msg := range msgs {
+			wg.Add(1)
+			go func(message *nats.Msg) {
+				defer wg.Done()
+				workCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+				defer cancel()
+				if processErr := p.processEvent(workCtx, sandbox, message); processErr != nil {
+					meta, metaErr := message.Metadata()
+					if metaErr == nil && meta.NumDelivered >= 8 {
+						var event Event
+						if jsonErr := json.Unmarshal(message.Data, &event); jsonErr == nil {
+							_, stateErr := p.db.Exec(ctx,
+								"SELECT mark_terminal_failure($1::uuid, $2, $3)",
+								event.Tenant, event.IdempotencyKey, processErr.Error(),
+							)
+							if stateErr != nil {
+								p.log.Error("failed to mark terminal event", "event_id", event.ID, "error", stateErr)
+							}
+						}
+						p.log.Error("event reached delivery ceiling; reservation retained for review",
+							"event_id", eventIDFromBytes(message.Data), "error", processErr)
+						_ = message.Term()
+					} else {
+						p.log.Error("sandbox job failed; scheduling retry", "error", processErr)
+						_ = message.NakWithDelay(5 * time.Second)
+					}
+				}
+			}(msg)
+		}
+		wg.Wait()
+	}
+}
+
+func eventIDFromBytes(data []byte) string {
+	var event Event
+	if err := json.Unmarshal(data, &event); err != nil {
+		return ""
+	}
+	return event.ID
 }
 
 func main() {
