@@ -66,6 +66,12 @@ jobs:
           python -m json.tool lattice-fabric/infra/nats/consumers/api-consumer.json >/dev/null
           python -m json.tool lattice-fabric/infra/nats/consumers/webhook-consumer.json >/dev/null
           python -m json.tool lattice-fabric/infra/nats/consumers/inbound-webhook-consumer.json >/dev/null
+      - name: Validate host egress firewall syntax
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nftables
+          sudo useradd --system kalki-envoy || true
+          sudo nft -c -f lattice-fabric/infra/gvisor/nftables/kalki-egress.nft
       - name: Apply and exercise PostgreSQL admission ledger
         run: |
           sudo apt-get update
