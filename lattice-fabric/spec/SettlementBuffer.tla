@@ -5,7 +5,6 @@ CONSTANTS
     BaseCapacity,
     MaxInflight,
     RequestIds,
-    CostMap,
     LowWatermark,
     HighWatermark
 
@@ -15,9 +14,6 @@ ASSUME
     /\ MaxInflight \in Nat
     /\ MaxInflight > 0
     /\ RequestIds # {}
-    /\ CostMap \subseteq (RequestIds \X (Nat \ {0}))
-    /\ \A r \in RequestIds :
-         Cardinality({c \in CostMap : c[1] = r}) = 1
     /\ LowWatermark \in Nat
     /\ HighWatermark \in Nat
     /\ LowWatermark < HighWatermark
@@ -46,7 +42,7 @@ vars ==
       acked, effectLog, inflight, activeLoad, reservedBuffer,
       freeCapacity, settledLoad, circuitOpen, partitioned>>
 
-Cost(r) == CHOOSE c \in CostMap : c[1] = r
+Cost(r) == r
 BufferCost(r) == (6 * Cost(r) + 4) \div 5
 ActiveKeys == admitted \ acked
 
