@@ -3,10 +3,12 @@ resource "aws_globalaccelerator_accelerator" "kalki" {
   name            = "kalki-sovereign-egress"
   enabled         = true
   ip_address_type = "IPV4"
-  attributes { flow_logs_enabled = false }
+  attributes {
+    flow_logs_enabled = false
+  }
 }
 resource "aws_globalaccelerator_listener" "https" {
-  count           = var.routing_mode == "aws_global_accelerator" ? 1 : 0
+  count           = var.routing_mode == "aws_globalaccelerator" ? 1 : 0
   accelerator_arn = aws_globalaccelerator_accelerator.kalki[0].id
   protocol        = "TCP"
   port_range {
@@ -62,10 +64,6 @@ resource "aws_route53_record" "customer_anycast" {
   type    = "A"
   ttl     = 60
   records = [var.customer_anycast_ipv4]
-}
-  device_id      = each.value
-  address_family = "ipv4"
-  default_route  = false
 }
 locals {
   frr_config = templatefile("${path.module}/templates/frr-anycast.conf.tftpl", {
