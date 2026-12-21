@@ -682,11 +682,33 @@ func (l *limitedBuffer) String() string { return string(l.b) }
 
 func (p *Plane) processEvent(ctx context.Context,sandbox Sandbox,msg *nats.Msg) error {
 	var e Event
-	if err:=json.Unmarshal(msg.Data,&e); err!=nil { return fmt.Errorf("decode event: %w",err) }
-	if !tenantUUIDPattern.MatchString(e.ID) || !tenantUUIDPattern.MatchString(e.Tenant) || e.IdempotencyKey=="" { return errors.New("event envelope contains invalid identifiers") }
-	var status string
-	err:=p.db.QueryRow(ctx,"SELECT status FROM webhook_settlement WHERE tenant_id=$1::uuid AND idempotency_key=$2",e.Tenant,e.IdempotencyKey).Scan(&status)
-	if err!=nil { return fmt.Errorf("load settlement state: %w",err) }
+	decoder := json.NewDecoder(bytes.NewReader(msg.Data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&e); err != nil {
+		return fmt.Errorf("decode canonical event envelope: %w", err)
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		return errors.New("event envelope contains trailing JSON data")
+	}
+	payloadHash, err := validateEventEnvelope(p.cfg.Secret, p.cfg.WebhookKeyID, e)
+	if err != nil {
+		return fmt.Errorf("verify canonical event envelope: %w", err)
+	}
+	if msg.Subject != subjectPrefix+e.Tenant {
+		return errors.New("JetStream subject does not match authenticated tenant")
+	}
+	var status, storedEventID string
+	var storedPayloadHash []byte
+	err = p.db.QueryRow(ctx,
+		"SELECT status,event_id::text,payload_hash FROM webhook_settlement WHERE tenant_id=$1::uuid AND idempotency_key=$2",
+		e.Tenant, e.IdempotencyKey,
+	).Scan(&status, &storedEventID, &storedPayloadHash)
+	if err != nil {
+		return fmt.Errorf("load settlement state: %w", err)
+	}
+	if storedEventID != e.ID || !hmac.Equal(storedPayloadHash, payloadHash) {
+		return errors.New("JetStream envelope does not match durable admission ledger")
+	}
 	switch status {
 	case "ACKED":
 		return msg.Ack()
