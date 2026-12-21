@@ -153,12 +153,18 @@ def request(
         or proxy_parts.fragment
     ):
         raise ValueError("KALKI_EGRESS_PROXY must be http://10.203.0.1:15001")
+    if not 1 <= max_response_bytes <= 1_048_576:
+        raise ValueError("response limit must be between 1 byte and 1 MiB")
+    if not 0 < timeout <= 30:
+        raise ValueError("timeout must be greater than zero and at most 30 seconds")
     if body is None:
         body_bytes = b""
     elif isinstance(body, str):
         body_bytes = body.encode("utf-8")
     else:
         body_bytes = body
+    if len(body_bytes) > 1_048_576:
+        raise ValueError("request body exceeds 1 MiB")
     wire = build_request(url, method, headers or {}, body_bytes, token)
 
     with socket.create_connection((proxy_parts.hostname, proxy_parts.port), timeout=timeout) as sock:
@@ -180,9 +186,11 @@ def main() -> int:
     parser.add_argument("--method", default="GET")
     parser.add_argument("--header", action="append", default=[], help="Header in NAME: VALUE form; avoid putting secrets on the command line.")
     parser.add_argument("--body-file", type=Path)
-    parser.add_argument("--max-response-bytes", type=int, default=4_194_304)
+    parser.add_argument("--max-response-bytes", type=int, default=1_048_576)
     args = parser.parse_args()
 
+    if not 1 <= args.max_response_bytes <= 1_048_576:
+        parser.error("--max-response-bytes must be between 1 byte and 1 MiB")
     headers: dict[str, str] = {}
     for item in args.header:
         name, separator, value = item.partition(":")
