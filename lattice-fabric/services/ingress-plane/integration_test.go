@@ -144,7 +144,7 @@ func TestWebhookOutboxJetStreamAndWeightedSettlement(t *testing.T) {
 		canonicalEvent.ID != eventID {
 		t.Fatalf("outbox did not persist canonical event envelope: %#v", canonicalEvent)
 	}
-	if _, err = validateEventEnvelope(secret, cfg.WebhookKeyID, canonicalEvent); err != nil {
+	if err = validateEventEnvelope(secret, cfg.WebhookKeyID, canonicalEvent); err != nil {
 		t.Fatalf("canonical outbox envelope did not verify: %v", err)
 	}
 	if err = p.publishOutbox(ctx); err != nil {
