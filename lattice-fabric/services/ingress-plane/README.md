@@ -13,7 +13,7 @@ This service is the HTTP admission and JetStream worker entry point for the cano
 - Durable consumer: \`AI_WEBHOOK_INBOUND_V1\`, filter \`webhooks.inbound.>\`, explicit ACK, 60-second ACK wait, max eight deliveries, 64 pending acknowledgements. The worker processes at most 16 messages concurrently.
 - The result is committed through \`settle_execution()\` before JetStream ACK. A redelivery after result commit skips sandbox execution and only retries ACK bookkeeping. \`mark_consumer_acked()\` records the broker ACK after it succeeds.
 - After the delivery ceiling, the ledger becomes \`FAILED\` and the resource reservation is deliberately retained for manual reconciliation. It is not automatically released because an external side effect may have happened before the worker lost its result/ACK path.
-- NATS deduplication is bounded by its duplicate window. Arbitrary external side effects are still at-least-once unless the connector uses its own idempotency key or transactional protocol.
+- NATS deduplication is bounded by its duplicate window. For mutating HTTPS calls, `fetch_client.py` forwards the signed execution idempotency key as the upstream `Idempotency-Key` header unless the connector supplied one. This only prevents duplicate external effects when the destination API honors that header. A crash after a remote side effect but before local result commit remains at-least-once for arbitrary websites and APIs; the fabric cannot promise exactly-once remote side effects without destination cooperation.
 
 ## Apply the canonical database migration
 
@@ -83,7 +83,7 @@ Required headers: \`X-Kalki-Tenant\`, \`Idempotency-Key\`, \`X-Kalki-Timestamp\`
 ## Known limits
 
 - The ingress service and its current integration test are single-host validated; no cross-region PostgreSQL HA or NATS quorum failure drill is claimed.
-- The TLA+ model proves finite-state safety properties for weighted reservations and modeled partitions; it does not prove code refinement, liveness, or production throughput.
+- The TLA+ model proves finite-state safety properties for weighted reservations, replay, idempotent effect recording, and modeled partitions; it does not prove code refinement, remote API exactly-once semantics, liveness, or production throughput.
 - The current service uses one shared HMAC secret; no per-tenant key registry or rotation API exists.
 - No TLS termination in this binary. Put it behind a TLS reverse proxy before exposing it beyond loopback.
 - CNI, Envoy and scoped token wiring is implemented but still requires a Debian 13 target-host integration test; the repository CI uses mocked CNI plugins and cannot prove real kernel namespace, bridge, gVisor or firewall behavior.
