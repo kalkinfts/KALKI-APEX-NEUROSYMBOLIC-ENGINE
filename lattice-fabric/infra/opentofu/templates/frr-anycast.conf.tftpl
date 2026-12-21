@@ -1,0 +1,29 @@
+! Candidate only: verify ASN, prefix ownership, ROA and upstream authorization.
+frr defaults traditional
+hostname kalki-anycast-edge
+service integrated-vtysh-config
+!
+%{ for i, prefix in advertised_prefixes ~}
+ip prefix-list KALKI-ANYCAST-OUT seq ${100 + i * 10} permit ${prefix}
+%{ endfor ~}
+!
+route-map KALKI-ANYCAST-EXPORT permit 10
+ match ip address prefix-list KALKI-ANYCAST-OUT
+route-map KALKI-ANYCAST-EXPORT deny 100
+route-map KALKI-ANYCAST-IMPORT deny 10
+!
+router bgp ${local_as}
+ bgp router-id ${router_id}
+ no bgp default ipv4-unicast
+ neighbor ${peer_ip} remote-as ${peer_as}
+ neighbor ${peer_ip} ttl-security hops 1
+ neighbor ${peer_ip} maximum-prefix 100 80 restart 5
+ address-family ipv4 unicast
+%{ for prefix in advertised_prefixes ~}
+  network ${prefix}
+%{ endfor ~}
+  neighbor ${peer_ip} activate
+  neighbor ${peer_ip} route-map KALKI-ANYCAST-EXPORT out
+  neighbor ${peer_ip} route-map KALKI-ANYCAST-IMPORT in
+ exit-address-family
+!

@@ -1,0 +1,18 @@
+[Unit]
+Description=KALKI isolated sandbox egress bridge and firewall
+Documentation=https://github.com/kalkinfts/KALKI-APEX-NEUROSYMBOLIC-ENGINE
+Wants=network-online.target
+After=network-online.target
+Before=kalki-envoy.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -ec '/usr/sbin/ip link show br-kalki-egress >/dev/null 2>&1 || /usr/sbin/ip link add br-kalki-egress type bridge'
+ExecStart=/usr/sbin/ip address replace 10.203.0.1/24 dev br-kalki-egress
+ExecStart=/usr/sbin/ip link set br-kalki-egress up
+ExecStart=/bin/sh -ec '/usr/sbin/nft delete table inet kalki_sandbox 2>/dev/null || true; /usr/sbin/nft -f /etc/kalki/kalki-egress.nft'
+ExecStop=/bin/sh -ec '/usr/sbin/nft delete table inet kalki_sandbox 2>/dev/null || true'
+
+[Install]
+WantedBy=multi-user.target

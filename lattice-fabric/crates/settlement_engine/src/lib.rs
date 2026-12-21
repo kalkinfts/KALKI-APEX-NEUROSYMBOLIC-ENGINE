@@ -196,7 +196,7 @@ mod tests {
         let mut channel = MicroPaymentChannel {
             channel_id,
             merkle_root: root,
-            max_ticks: 2,
+            max_ticks: 3,
             rate_per_tick: 1,
             last_settled_tick: 2,
             escrow_remaining: 10,
@@ -206,7 +206,7 @@ mod tests {
             Err(SettlementError::TickOutOfOrder)
         );
         assert_eq!(
-            channel.verify_and_settle_tick(1, preimage, receipt, &proof),
+            channel.verify_and_settle_tick(3, preimage, receipt, &proof),
             Err(SettlementError::InvalidMerkleProof)
         );
         assert_eq!(channel.last_settled_tick, 2);

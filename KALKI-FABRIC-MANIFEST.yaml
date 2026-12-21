@@ -1,0 +1,43 @@
+contract:
+  id: kalki.execution-fabric
+  version: 1.0.0
+  canonical_repository: kalkinfts/KALKI-SOVEREIGN-EXECUTION-FABRIC
+  canonical_contract_commit: d692dab6ef06d7a5a04c6eb41713ca05a87f1f19
+  canonical_schema_commit: f7e179eab0d5e5dd4b9cda6f19be76ac9a609a88
+  schema_sha256: c1b76e59f18b5fe3d32aa2f1706dbdcdbf9932c1d228f8000741fb332215a779
+repository:
+  name: KALKI-APEX-NEUROSYMBOLIC-ENGINE
+  role: reference-execution-control-plane
+  adapters:
+    - postgres-admission-outbox
+    - nats-jetstream
+    - envoy-egress-policy
+    - gvisor-sandbox
+    - xdp-ingress-observer
+    - tla-settlement-model
+    - opentofu-edge-routing
+conformance:
+  schema_path: lattice-fabric/contracts/kalki-event-envelope-v1.schema.json
+  formal_model: lattice-fabric/spec/SettlementBuffer.tla
+  local_checks:
+    - canonical-contract-pin
+    - json-schema-validation
+    - signed-envelope-conformance
+    - postgres-admission-outbox-tests
+    - nats-jetstream-config-validation
+    - envoy-config-validation
+    - opa-jwt-policy-tests
+    - distributed-rate-limit-config-validation
+    - gvisor-oci-and-network-policy-validation
+    - xdp-program-validation
+    - tlc-model-check
+    - opentofu-validate
+    - ingress-outbox-settlement-fault-injection
+  integration_policy:
+    egress_mode: per-request-https-only
+    sandbox_network: default-deny
+    credential_model: short-lived-ed25519-scoped-token
+    capacity_reservation: ceil_6_over_5_integer_arithmetic
+    acknowledgement: durable-result-before-jetstream-ack
+    external_side_effects: destination-idempotency-required
+  federation_registry: lattice-fabric/docs/REPOSITORY_FEDERATION.md

@@ -1,0 +1,189 @@
+name: Egress Fabric Validation
+
+on:
+  push:
+    branches: [infinity-core/sunfirewall-af-xdp-v1]
+    paths:
+      - "lattice-fabric/infra/egress/**"
+      - "lattice-fabric/infra/nats/**"
+      - "lattice-fabric/infra/opentofu/**"
+      - "lattice-fabric/db/**"
+      - "lattice-fabric/spec/SettlementBuffer.*"
+      - ".github/workflows/egress-fabric.yml"
+  pull_request:
+    paths:
+      - "lattice-fabric/infra/egress/**"
+      - "lattice-fabric/infra/nats/**"
+      - "lattice-fabric/infra/opentofu/**"
+      - "lattice-fabric/db/**"
+      - "lattice-fabric/spec/SettlementBuffer.*"
+      - ".github/workflows/egress-fabric.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: kalki_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d kalki_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: opentofu/setup-opentofu@v1
+      - name: Format OpenTofu
+        working-directory: lattice-fabric/infra/opentofu
+        run: |
+          tofu fmt -diff -recursive
+          tofu fmt -check -recursive
+      - name: Initialize providers without backend
+        working-directory: lattice-fabric/infra/opentofu
+        run: tofu init -backend=false -input=false
+      - name: Validate OpenTofu
+        working-directory: lattice-fabric/infra/opentofu
+        run: tofu validate
+      - name: Validate Envoy configuration
+        run: |
+          docker run --rm -v "$PWD:/work:ro" envoyproxy/envoy:v1.40.2 \
+            --mode validate -c /work/lattice-fabric/infra/egress/envoy.yaml
+      - name: Test per-request HTTPS fetch client
+        run: python3 -m unittest discover -s lattice-fabric/infra/egress -p 'test_*.py'
+      - name: Validate OPA policy and JWT authorization tests
+        run: |
+          docker run --rm -v "$PWD/lattice-fabric/infra/egress/opa:/policy:ro" openpolicyagent/opa:1.23.3-envoy test -v /policy
+      - name: Validate rate-limit Compose and policy
+        run: |
+          python -m pip install PyYAML==6.0.2
+          docker compose -f lattice-fabric/infra/egress/compose.yaml config --quiet
+      - name: Runtime-smoke OPA, Valkey and Envoy rate-limit service
+        run: |
+          export COMPOSE_FILE="$PWD/lattice-fabric/infra/egress/compose.yaml"
+          trap 'docker compose -f "$COMPOSE_FILE" down -v --remove-orphans >/dev/null 2>&1 || true' EXIT
+          COMPOSE_FILE="$COMPOSE_FILE" WAIT_SECONDS=90 bash lattice-fabric/infra/egress/start-control-plane.sh
+      - name: Validate distributed rate-limit descriptors
+        run: |
+          python - <<'PY'
+          import yaml
+          from pathlib import Path
+          cfg = yaml.safe_load(Path("lattice-fabric/infra/egress/ratelimit/config.yaml").read_text())
+          assert cfg["domain"] == "kalki-egress"
+          assert cfg["descriptors"][0]["rate_limit"]["requests_per_unit"] == 100
+          assert cfg["descriptors"][0]["descriptors"][0]["rate_limit"]["requests_per_unit"] == 20
+          assert cfg["descriptors"][1]["rate_limit"]["requests_per_unit"] == 200
+          PY
+      - name: Exercise Ed25519 key and scoped token tooling
+        run: |
+          tmpdir="$(mktemp -d)"
+          bash lattice-fabric/infra/egress/generate-ed25519-keypair.sh "$tmpdir/keys" "$tmpdir/data.json"
+          token="$(python3 lattice-fabric/infra/egress/mint-egress-token.py --private-key "$tmpdir/keys/egress-signing-private.pem" --tenant 11111111-1111-4111-8111-111111111111 --subject ci-worker-idempotency-0001 --host example.org --method GET --port 443)"
+          python3 - "$token" "$tmpdir/keys/egress-signing-public.pem" "$tmpdir/data.json" <<'PY'
+          import base64, json, subprocess, sys, tempfile, time
+          from pathlib import Path
+          token, public_key, data_path = sys.argv[1:]
+          header, payload, signature = token.split(".")
+          decode = lambda value: base64.urlsafe_b64decode(value + "=" * ((4 - len(value) % 4) % 4))
+          claims = json.loads(decode(payload))
+          assert json.loads(decode(header))["kid"] == "kalki-egress-01"
+          assert claims["iss"] == "kalki-execution" and claims["aud"] == "kalki-egress"
+          assert claims["sub"] == "ci-worker-idempotency-0001"
+          assert claims["tenant_id"] == "11111111-1111-4111-8111-111111111111"
+          assert claims["hosts"] == ["example.org"]
+          assert claims["methods"] == ["GET"]
+          assert claims["nbf"] <= int(time.time()) < claims["exp"]
+          assert 30 <= claims["exp"] - claims["nbf"] <= 905
+          assert claims["jti"]
+          assert claims["ports"] == [443]
+          data = json.loads(Path(data_path).read_text())
+          assert len(data["jwt"]["jwks"]["keys"]) == 1
+          with tempfile.TemporaryDirectory() as directory:
+              message = Path(directory) / "message"
+              sig = Path(directory) / "signature"
+              message.write_text(header + "." + payload)
+              sig.write_bytes(decode(signature))
+              subprocess.run([
+                  "openssl", "pkeyutl", "-verify", "-pubin", "-inkey", public_key,
+                  "-rawin", "-in", str(message), "-sigfile", str(sig)
+              ], check=True)
+          PY
+      - name: Validate NATS server configuration
+        run: |
+          docker run --rm -v "$PWD:/work:ro" nats:2.10.26-alpine \
+            -c /work/lattice-fabric/infra/nats/jetstream.conf -t
+      - name: Install contract schema validators
+        run: python -m pip install jsonschema==4.23.0 PyYAML==6.0.2
+      - name: Verify pinned KALKI contract schema
+        run: |
+          python - <<'PY'
+          import hashlib, json, yaml
+          from pathlib import Path
+          manifest = yaml.safe_load(Path("KALKI-FABRIC-MANIFEST.yaml").read_text())
+          raw = Path(manifest["conformance"]["schema_path"]).read_bytes()
+          assert hashlib.sha256(raw).hexdigest() == manifest["contract"]["schema_sha256"]
+          schema = json.loads(raw)
+          from jsonschema import Draft202012Validator
+          Draft202012Validator.check_schema(schema)
+          assert schema["properties"]["schema_version"]["const"] == manifest["contract"]["version"]
+          PY
+      - name: Validate JetStream JSON profiles
+        run: |
+          python -m json.tool lattice-fabric/infra/nats/egress-stream.json >/dev/null
+          python -m json.tool lattice-fabric/infra/nats/consumers/scrape-consumer.json >/dev/null
+          python -m json.tool lattice-fabric/infra/nats/consumers/api-consumer.json >/dev/null
+          python -m json.tool lattice-fabric/infra/nats/consumers/webhook-consumer.json >/dev/null
+          python -m json.tool lattice-fabric/infra/nats/consumers/inbound-webhook-consumer.json >/dev/null
+          python - <<'PY'
+          import json, re
+          from pathlib import Path
+          stream = json.loads(Path("lattice-fabric/infra/nats/egress-stream.json").read_text())
+          assert stream["num_replicas"] == 3
+          assert stream["max_consumers"] >= 64
+          assert stream["max_msgs"] >= 1_200_000
+          assert stream["max_bytes"] >= 10 * 1024**3
+          assert stream["max_msg_size"] >= 2 * 1024**2
+          assert stream["duplicate_window"] >= 300 * 10**9
+          assert stream["discard"] == "new" and stream["deny_delete"] and stream["deny_purge"]
+          server = Path("lattice-fabric/infra/nats/jetstream.conf").read_text()
+          assert re.search(r"max_payload:\s*2097152", server)
+          PY
+      - name: Validate egress host script syntax
+        run: |
+          bash -n lattice-fabric/infra/egress/generate-ed25519-keypair.sh
+          bash -n lattice-fabric/infra/egress/start-control-plane.sh
+      - name: Validate host egress firewall syntax
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nftables
+          sudo useradd --system kalki-envoy || true
+          sudo nft -c -f lattice-fabric/infra/gvisor/nftables/kalki-egress.nft
+      - name: Apply and exercise PostgreSQL admission ledger
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+          export PGHOST=127.0.0.1 PGPORT=5432 PGUSER=postgres PGPASSWORD=postgres PGDATABASE=kalki_test
+          psql -v ON_ERROR_STOP=1 -f lattice-fabric/db/migrations/0001_execution_ledger.sql
+          psql -v ON_ERROR_STOP=1 -f lattice-fabric/db/tests/0001_execution_ledger_test.sql
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Download pinned TLA+ 1.8.0 model checker
+        run: |
+          curl --fail --location --silent --show-error \
+            https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar \
+            --output /tmp/tla2tools.jar
+          echo "1c51072ec63f25eeb1fc23c2b069f960c8f5b225  /tmp/tla2tools.jar" | sha1sum -c -
+      - name: Model-check settlement buffer
+        env:
+          TLA2TOOLS_JAR: /tmp/tla2tools.jar
+        run: bash ./lattice-fabric/scripts/verify-settlement.sh

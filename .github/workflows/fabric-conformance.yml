@@ -1,0 +1,108 @@
+name: Fabric Conformance
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: fabric-conformance-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  formal-and-config:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: opentofu/setup-opentofu@v1
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Download pinned TLA+ 1.8.0 tools
+        run: |
+          curl -fsSL https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar -o /tmp/tla2tools.jar
+          echo "1c51072ec63f25eeb1fc23c2b069f960c8f5b225  /tmp/tla2tools.jar" | sha1sum -c -
+      - name: Model-check settlement invariants
+        env:
+          TLA2TOOLS_JAR: /tmp/tla2tools.jar
+        run: bash ./lattice-fabric/scripts/verify-settlement.sh
+      - name: Install schema validators
+        run: python -m pip install jsonschema==4.23.0 PyYAML==6.0.2
+      - name: Validate pinned cross-repository contract
+        run: |
+          python - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          import yaml
+          from jsonschema import Draft202012Validator, FormatChecker
+
+          manifest = yaml.safe_load(Path("KALKI-FABRIC-MANIFEST.yaml").read_text())
+          contract = manifest["contract"]
+          repository = manifest["repository"]
+          conformance = manifest["conformance"]
+          assert contract["id"] == "kalki.execution-fabric"
+          assert contract["version"] == "1.0.0"
+          assert contract["canonical_repository"] == "kalkinfts/KALKI-SOVEREIGN-EXECUTION-FABRIC"
+          assert contract["canonical_contract_commit"] == "d692dab6ef06d7a5a04c6eb41713ca05a87f1f19"
+          assert contract["canonical_schema_commit"] == "f7e179eab0d5e5dd4b9cda6f19be76ac9a609a88"
+          assert repository["name"] == "KALKI-APEX-NEUROSYMBOLIC-ENGINE"
+          assert repository["role"] == "reference-execution-control-plane"
+          assert "canonical-contract-pin" in conformance["local_checks"]
+          assert conformance["integration_policy"]["egress_mode"] == "per-request-https-only"
+          raw = Path(conformance["schema_path"]).read_bytes()
+          digest = hashlib.sha256(raw).hexdigest()
+          assert digest == contract["schema_sha256"] == "c1b76e59f18b5fe3d32aa2f1706dbdcdbf9932c1d228f8000741fb332215a779"
+          schema = json.loads(raw)
+          Draft202012Validator.check_schema(schema)
+          assert schema["properties"]["schema_version"]["const"] == contract["version"]
+          validator = Draft202012Validator(schema, format_checker=FormatChecker())
+          valid = {
+              "schema_version": "1.0.0",
+              "event_id": "018f47c2-7a10-8b23-9c1d-2e3f4a5b6c7d",
+              "idempotency_key": "tenant-event-00000001",
+              "tenant_id": "11111111-1111-4111-8111-111111111111",
+              "producer": "kalki-ingress-plane",
+              "event_type": "webhook.inbound.received",
+              "occurred_at": "2026-12-21T00:00:00Z",
+              "payload_sha256": "a" * 64,
+              "payload": {"probe": True},
+              "auth": {"algorithm": "HMAC-SHA256", "key_id": "ci-key", "signature": "b" * 64}
+          }
+          validator.validate(valid)
+          invalid = dict(valid)
+          invalid["unexpected"] = True
+          assert list(validator.iter_errors(invalid))
+          print(f"CONFORMANT: {repository['name']} schema_sha256={digest}")
+          PY
+      - name: Validate JSON contracts and runtime configs
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          paths = [
+              Path("lattice-fabric/infra/gvisor/oci/config.json"),
+              Path("lattice-fabric/infra/gvisor/cni/10-kalki-egress.conflist"),
+              Path("lattice-fabric/infra/nats/egress-stream.json"),
+              Path("lattice-fabric/infra/nats/consumers/scrape-consumer.json"),
+              Path("lattice-fabric/infra/nats/consumers/api-consumer.json"),
+              Path("lattice-fabric/infra/nats/consumers/webhook-consumer.json"),
+              Path("lattice-fabric/infra/nats/consumers/inbound-webhook-consumer.json"),
+          ]
+          for path in paths:
+              json.loads(path.read_text())
+              print(f"valid JSON: {path}")
+          PY
+      - name: Validate Envoy config with pinned Envoy
+        run: |
+          docker run --rm \
+            -v "$PWD/lattice-fabric/infra/egress/envoy.yaml:/etc/envoy/envoy.yaml:ro" \
+            envoyproxy/envoy:v1.40.2 \
+            --mode validate -c /etc/envoy/envoy.yaml
+      - name: Show OpenTofu formatting differences
+        run: tofu -chdir=lattice-fabric/infra/opentofu fmt -diff -write=false -recursive
+      - name: Check OpenTofu formatting and validation
+        run: |
+          tofu -chdir=lattice-fabric/infra/opentofu fmt -check -recursive
+          tofu -chdir=lattice-fabric/infra/opentofu init -backend=false
+          tofu -chdir=lattice-fabric/infra/opentofu validate

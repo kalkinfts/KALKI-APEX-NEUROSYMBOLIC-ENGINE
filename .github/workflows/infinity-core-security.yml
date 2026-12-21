@@ -1,0 +1,76 @@
+name: Infinity Core Security Gate
+
+on:
+  push:
+    branches:
+      - "infinity-core/**"
+    paths:
+      - "lattice-fabric/**"
+      - "infra/galaxy_mesh/**"
+      - ".github/workflows/infinity-core-security.yml"
+  pull_request:
+    paths:
+      - "lattice-fabric/**"
+      - "infra/galaxy_mesh/**"
+      - ".github/workflows/infinity-core-security.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: infinity-core-security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: lattice-fabric
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo test --workspace
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  xdp:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install eBPF build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm libbpf-dev linux-headers-generic
+      - name: Compile XDP program
+        run: |
+          mkdir -p build/bpf
+          clang -O2 -g -target bpf -D__TARGET_ARCH_x86 \
+            -I/usr/include/x86_64-linux-gnu \
+            -c lattice-fabric/bpf/xdp_webhook_guard.c \
+            -o build/bpf/xdp_webhook_guard.o
+          file build/bpf/xdp_webhook_guard.o
+
+  tofu:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: infra/galaxy_mesh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: opentofu/setup-opentofu@v1
+        with:
+          tofu_version: 1.8.8
+      - run: tofu fmt -check
+      - run: tofu init -backend=false
+      - run: tofu validate
+      - name: Plan manifest only
+        run: |
+          tofu plan -input=false -refresh=false \
+            -var="repo_id=ci-validation" \
+            -var="branch=${GITHUB_REF_NAME}" \
+            -var="state_hash=$(printf '%064d' 0)"

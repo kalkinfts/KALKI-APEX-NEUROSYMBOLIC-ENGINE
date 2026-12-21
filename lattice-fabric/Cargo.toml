@@ -6,4 +6,6 @@ members = [
     "crates/wasm-add-circuit",
     "crates/wasm_runner",
     "crates/settlement_engine",
+    "crates/infinity-core-overflow",
+    "crates/repo-crdt",
 ]

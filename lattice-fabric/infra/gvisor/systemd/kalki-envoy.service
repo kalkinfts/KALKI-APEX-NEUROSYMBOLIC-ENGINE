@@ -1,0 +1,50 @@
+[Unit]
+Description=KALKI policy-enforcing sandbox egress proxy
+Requires=kalki-egress-bridge.service kalki-egress-control-plane.service
+After=kalki-egress-bridge.service kalki-egress-control-plane.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=kalki-envoy
+Group=kalki-envoy
+ExecStart=/usr/bin/envoy -c /etc/kalki/envoy.yaml --log-level info
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=15s
+KillSignal=SIGTERM
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+MemoryMax=1G
+CPUQuota=200%
+TasksMax=256
+LimitNOFILE=8192
+LimitNPROC=256
+RuntimeDirectory=envoy
+RuntimeDirectoryMode=0750
+BindReadOnlyPaths=/etc/kalki-envoy/resolv.conf:/etc/resolv.conf
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

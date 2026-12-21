@@ -1,0 +1,39 @@
+[Unit]
+Description=KALKI authenticated webhook ingress and gVisor worker
+Wants=network-online.target
+After=network-online.target docker.service kalki-egress-bridge.service kalki-envoy.service
+Requires=docker.service kalki-egress-bridge.service kalki-envoy.service
+
+[Service]
+Type=simple
+User=root
+Group=root
+EnvironmentFile=/etc/kalki/ingress-plane.env
+ExecStart=/opt/kalki/bin/ingress-plane
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=10s
+UMask=0077
+LimitNOFILE=4096
+LimitNPROC=256
+TasksMax=256
+MemoryMax=1G
+CPUQuota=200%
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectProc=invisible
+ProcSubset=pid
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SETUID CAP_SETGID CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_NET_ADMIN CAP_NET_RAW
+ReadWritePaths=/var/lib/kalki /var/lib/cni /var/run/netns /run/netns
+
+[Install]
+WantedBy=multi-user.target

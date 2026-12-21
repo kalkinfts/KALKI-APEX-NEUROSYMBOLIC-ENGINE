@@ -1,0 +1,10 @@
+domain: kalki-egress
+descriptors:
+  - key: tenant
+    value: "*"
+    descriptors:
+      - key: destination
+        value: "*"
+        rate_limit:
+          unit: minute
+          requests_per_unit: 60

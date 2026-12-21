@@ -1,0 +1,2 @@
+-- Deprecated: the canonical schema is lattice-fabric/db/migrations/0001_execution_ledger.sql.
+-- This file intentionally contains no tables or functions to prevent a divergent second ledger.

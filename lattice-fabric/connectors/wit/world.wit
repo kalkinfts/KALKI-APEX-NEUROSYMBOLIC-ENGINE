@@ -1,0 +1,29 @@
+package kalki:galaxy-connector@0.1.0;
+
+interface connector {
+    record request {
+        request-id: string,
+        schema-version: u32,
+        payload: list<u8>,
+        deadline-unix-ms: u64,
+    }
+
+    record response {
+        request-id: string,
+        payload: list<u8>,
+        output-commitment: list<u8>,
+    }
+
+    variant connector-error {
+        invalid-request,
+        deadline-exceeded,
+        capability-denied,
+        execution-failed(string),
+    }
+
+    run: func(input: request) -> result<response, connector-error>;
+}
+
+world galaxy-connector {
+    export connector;
+}
