@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	_ "embed"
 	"errors"
 	"fmt"
 	"io"
@@ -15,25 +14,25 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"sync"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/nats-io/nats.go"
 )
-
-//go:embed migrations/001_init.sql
-var schemaSQL string
 
 const (
 	maxPayloadBytes = 1 << 20
 	maxResultBytes  = 1 << 20
 	signatureWindow = 5 * time.Minute
-	streamName      = "KALKI_WEBHOOKS"
-	subjectName     = "kalki.webhook.accepted"
-	consumerName    = "kalki-sandbox-workers"
+	streamName      = "AI_EGRESS_SUBSTRATE"
+	subjectPrefix   = "webhooks.inbound."
+	consumerName    = "AI_WEBHOOK_INBOUND_V1"
 )
 
 type Config struct {
@@ -52,6 +51,7 @@ type Event struct {
 	Tenant         string          `json:"tenant"`
 	IdempotencyKey string          `json:"idempotency_key"`
 	ReceivedAt     time.Time       `json:"received_at"`
+	ResourceUnits  int64           `json:"resource_units"`
 	Payload        json.RawMessage `json:"payload"`
 }
 
@@ -102,7 +102,6 @@ func NewPlane(ctx context.Context, cfg Config) (*Plane, error) {
 	db, err := pgxpool.New(ctx, cfg.DatabaseURL)
 	if err != nil { return nil, fmt.Errorf("connect postgres: %w", err) }
 	if err = db.Ping(ctx); err != nil { db.Close(); return nil, fmt.Errorf("ping postgres: %w", err) }
-	if _, err = db.Exec(ctx, schemaSQL); err != nil { db.Close(); return nil, fmt.Errorf("apply ingress schema: %w", err) }
 	nc, err := nats.Connect(cfg.NATSURL, nats.Name("KALKI ingress plane"), nats.Timeout(5*time.Second))
 	if err != nil { db.Close(); return nil, fmt.Errorf("connect NATS: %w", err) }
 	js, err := nc.JetStream()
