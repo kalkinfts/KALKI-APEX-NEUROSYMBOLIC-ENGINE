@@ -10,8 +10,6 @@ output "cloudflare_record" {
 output "route53_record_fqdn" {
   value = var.routing_mode == "aws_global_accelerator" ? try(aws_route53_record.accelerator[0].fqdn, null) : try(aws_route53_record.customer_anycast[0].fqdn, null)
 }
-output "equinix_bgp_session_status" {
-  value = { for name, session in equinix_metal_bgp_session.edge : name => session.status }
 }
 output "frr_candidate_config" {
   description = "Candidate FRR config only; review and install through router change control."
