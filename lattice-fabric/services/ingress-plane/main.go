@@ -310,7 +310,12 @@ func (p *Plane) webhook(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "body must be valid JSON", http.StatusBadRequest)
 		return
 	}
-	units, err := requestedResourceUnits(body)
+	canonicalPayload, err := canonicalizePayload(body)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	units, err := requestedResourceUnits(canonicalPayload)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -324,7 +329,7 @@ func (p *Plane) webhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	eventID := eventUUID(tenant, key)
-	payloadHash := sha256.Sum256(body)
+	payloadHash := sha256.Sum256(canonicalPayload)
 	event := Event{
 		SchemaVersion: "1.0.0",
 		ID: eventID,
@@ -334,13 +339,13 @@ func (p *Plane) webhook(w http.ResponseWriter, r *http.Request) {
 		EventType: "webhook.inbound.received",
 		OccurredAt: time.Unix(unix, 0).UTC(),
 		PayloadHash: hex.EncodeToString(payloadHash[:]),
-		Payload: json.RawMessage(body),
+		Payload: json.RawMessage(canonicalPayload),
 		Auth: EventAuth{
 			Algorithm: "HMAC-SHA256",
 			KeyID: p.cfg.WebhookKeyID,
-			Signature: expectedSignature,
 		},
 	}
+	event.Auth.Signature = eventEnvelopeSignature(p.cfg.Secret, event)
 	if _, err = validateEventEnvelope(p.cfg.Secret, p.cfg.WebhookKeyID, event); err != nil {
 		http.Error(w, "canonical event envelope validation failed", http.StatusInternalServerError)
 		return
@@ -393,6 +398,38 @@ func (p *Plane) webhook(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]string{"event_id": eventID, "status": status})
 }
 
+func canonicalizePayload(raw []byte) ([]byte, error) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var payload map[string]any
+	if err := decoder.Decode(&payload); err != nil || payload == nil {
+		return nil, errors.New("payload must be a JSON object")
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		return nil, errors.New("payload contains trailing JSON data")
+	}
+	return json.Marshal(payload)
+}
+
+func eventEnvelopeSignature(secret []byte, e Event) string {
+	mac := hmac.New(sha256.New, secret)
+	message := strings.Join([]string{
+		"kalki-event-envelope-v1",
+		e.SchemaVersion,
+		e.ID,
+		e.IdempotencyKey,
+		e.Tenant,
+		e.Producer,
+		e.EventType,
+		strconv.FormatInt(e.OccurredAt.Unix(), 10),
+		e.PayloadHash,
+		e.Auth.Algorithm,
+		e.Auth.KeyID,
+	}, "\x00")
+	_, _ = mac.Write([]byte(message))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
 func validateEventEnvelope(secret []byte, keyID string, e Event) ([]byte, error) {
 	if e.SchemaVersion != "1.0.0" || e.Producer != "kalki-ingress-plane" ||
 		e.EventType != "webhook.inbound.received" {
@@ -405,9 +442,9 @@ func validateEventEnvelope(secret []byte, keyID string, e Event) ([]byte, error)
 	if e.Auth.Algorithm != "HMAC-SHA256" || keyID == "" || e.Auth.KeyID != keyID {
 		return nil, errors.New("canonical event authentication metadata is invalid")
 	}
-	var payload map[string]json.RawMessage
-	if err := json.Unmarshal(e.Payload, &payload); err != nil || payload == nil {
-		return nil, errors.New("canonical event payload must be a JSON object")
+	canonicalPayload, err := canonicalizePayload(e.Payload)
+	if err != nil || !bytes.Equal(canonicalPayload, e.Payload) {
+		return nil, errors.New("canonical event payload is not in deterministic JSON form")
 	}
 	if _, err := requestedResourceUnits(e.Payload); err != nil {
 		return nil, err
@@ -416,12 +453,10 @@ func validateEventEnvelope(secret []byte, keyID string, e Event) ([]byte, error)
 	if e.PayloadHash != hex.EncodeToString(payloadHash[:]) {
 		return nil, errors.New("canonical event payload digest mismatch")
 	}
-	expected, err := hex.DecodeString(signature(secret, strconv.FormatInt(e.OccurredAt.Unix(), 10), e.Tenant, e.IdempotencyKey, e.Payload))
-	if err != nil {
-		return nil, errors.New("canonical event signature generation failed")
-	}
-	actual, err := hex.DecodeString(e.Auth.Signature)
-	if err != nil || !hmac.Equal(expected, actual) {
+	expected := eventEnvelopeSignature(secret, e)
+	expectedBytes, _ := hex.DecodeString(expected)
+	actualBytes, err := hex.DecodeString(e.Auth.Signature)
+	if err != nil || !hmac.Equal(expectedBytes, actualBytes) {
 		return nil, errors.New("canonical event signature verification failed")
 	}
 	return payloadHash[:], nil
