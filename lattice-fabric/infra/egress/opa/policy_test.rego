@@ -14,7 +14,7 @@ test_allow_scoped_https_request if {
         "x-request-id": "ci-request-0001"
       }
     }}}
-  } with data.jwt.jwks as {"keys":[{"kty":"OKP","crv":"Ed25519","x":"gqNF79GVHASw3P0r9ipz4DEpofocHQ5kzgN0w2Q5wzM","use":"sig","alg":"EdDSA","kid":"kalki-ci-test"}]}]}
+  } with data.jwt.jwks as {"keys":[{"kty":"OKP","crv":"Ed25519","x":"gqNF79GVHASw3P0r9ipz4DEpofocHQ5kzgN0w2Q5wzM","use":"sig","alg":"EdDSA","kid":"kalki-ci-test"}]}
   result.allowed == true
   result.headers["x-kalki-tenant"] == "tenant-test"
   result.headers["x-kalki-destination"] == "example.org"
@@ -33,7 +33,7 @@ test_allow_scoped_connect_tunnel if {
         "x-request-id": "ci-request-0002"
       }
     }}}
-  } with data.jwt.jwks as {"keys":[{"kty":"OKP","crv":"Ed25519","x":"gqNF79GVHASw3P0r9ipz4DEpofocHQ5kzgN0w2Q5wzM","use":"sig","alg":"EdDSA","kid":"kalki-ci-test"}]}]}
+  } with data.jwt.jwks as {"keys":[{"kty":"OKP","crv":"Ed25519","x":"gqNF79GVHASw3P0r9ipz4DEpofocHQ5kzgN0w2Q5wzM","use":"sig","alg":"EdDSA","kid":"kalki-ci-test"}]}
   result.allowed == true
 }
 
@@ -49,7 +49,7 @@ test_deny_unlisted_host if {
         "x-request-id": "ci-request-0003"
       }
     }}}
-  } with data.jwt.jwks as {"keys":[{"kty":"OKP","crv":"Ed25519","x":"gqNF79GVHASw3P0r9ipz4DEpofocHQ5kzgN0w2Q5wzM","use":"sig","alg":"EdDSA","kid":"kalki-ci-test"}]}]}
+  } with data.jwt.jwks as {"keys":[{"kty":"OKP","crv":"Ed25519","x":"gqNF79GVHASw3P0r9ipz4DEpofocHQ5kzgN0w2Q5wzM","use":"sig","alg":"EdDSA","kid":"kalki-ci-test"}]}
   result.allowed == false
 }
 
@@ -65,7 +65,7 @@ test_deny_private_ip_literal if {
         "x-request-id": "ci-request-0004"
       }
     }}}
-  } with data.jwt.jwks as {"keys":[{"kty":"OKP","crv":"Ed25519","x":"gqNF79GVHASw3P0r9ipz4DEpofocHQ5kzgN0w2Q5wzM","use":"sig","alg":"EdDSA","kid":"kalki-ci-test"}]}]}
+  } with data.jwt.jwks as {"keys":[{"kty":"OKP","crv":"Ed25519","x":"gqNF79GVHASw3P0r9ipz4DEpofocHQ5kzgN0w2Q5wzM","use":"sig","alg":"EdDSA","kid":"kalki-ci-test"}]}
   result.allowed == false
 }
 
@@ -80,6 +80,6 @@ test_deny_missing_token if {
         "x-request-id": "ci-request-0005"
       }
     }}}
-  } with data.jwt.jwks as {"keys":[{"kty":"OKP","crv":"Ed25519","x":"gqNF79GVHASw3P0r9ipz4DEpofocHQ5kzgN0w2Q5wzM","use":"sig","alg":"EdDSA","kid":"kalki-ci-test"}]}]}
+  } with data.jwt.jwks as {"keys":[{"kty":"OKP","crv":"Ed25519","x":"gqNF79GVHASw3P0r9ipz4DEpofocHQ5kzgN0w2Q5wzM","use":"sig","alg":"EdDSA","kid":"kalki-ci-test"}]}
   result.allowed == false
 }
