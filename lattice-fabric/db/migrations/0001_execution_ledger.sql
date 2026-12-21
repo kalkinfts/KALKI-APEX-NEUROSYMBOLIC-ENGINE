@@ -115,6 +115,7 @@ CREATE OR REPLACE FUNCTION admit_and_stage(
 ) RETURNS TEXT LANGUAGE plpgsql AS $$
 DECLARE
     existing_hash BYTEA;
+    existing_event UUID;
     v_reserved_units BIGINT;
     v_envelope JSONB;
 BEGIN
@@ -158,13 +159,13 @@ BEGIN
          resource_units, shard_no)
     VALUES (p_tenant, p_key, p_event, p_hash, p_payload, p_units, p_shard)
     ON CONFLICT (tenant_id, idempotency_key) DO NOTHING
-    RETURNING payload_hash INTO existing_hash;
+    RETURNING payload_hash, event_id INTO existing_hash, existing_event;
 
     IF NOT FOUND THEN
-        SELECT payload_hash INTO existing_hash
+        SELECT payload_hash, event_id INTO existing_hash, existing_event
           FROM webhook_settlement
          WHERE tenant_id = p_tenant AND idempotency_key = p_key;
-        IF existing_hash <> p_hash THEN
+        IF existing_hash <> p_hash OR existing_event <> p_event THEN
             RAISE EXCEPTION 'IDEMPOTENCY_KEY_PAYLOAD_MISMATCH' USING ERRCODE = '22000';
         END IF;
         RETURN 'DUPLICATE_NOOP';
