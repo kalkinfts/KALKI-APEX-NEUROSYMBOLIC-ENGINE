@@ -44,6 +44,7 @@ const (
 )
 
 var tenantUUIDPattern = regexp.MustCompile("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+var idempotencyKeyPattern = regexp.MustCompile("^[A-Za-z0-9._:-]{16,200}$")
 var dnsLabelPattern = regexp.MustCompile("^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
 
 type Config struct {
@@ -262,7 +263,7 @@ func (p *Plane) webhook(w http.ResponseWriter, r *http.Request) {
 	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
 	ts := strings.TrimSpace(r.Header.Get("X-Kalki-Timestamp"))
 	sig := strings.TrimSpace(r.Header.Get("X-Kalki-Signature"))
-	if !tenantUUIDPattern.MatchString(tenant) || len(key) < 16 || len(key) > 200 {
+	if !tenantUUIDPattern.MatchString(tenant) || !idempotencyKeyPattern.MatchString(key) {
 		http.Error(w, "tenant must be a UUID and idempotency key must be 16-200 characters", http.StatusBadRequest); return
 	}
 	unix, err := strconv.ParseInt(ts, 10, 64)
