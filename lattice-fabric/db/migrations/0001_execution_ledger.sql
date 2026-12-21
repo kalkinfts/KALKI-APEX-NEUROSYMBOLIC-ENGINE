@@ -65,13 +65,28 @@ CREATE TABLE IF NOT EXISTS webhook_outbox (
     event_id UUID NOT NULL,
     idempotency_key TEXT NOT NULL,
     subject TEXT NOT NULL CHECK (subject LIKE 'egress.%' OR subject LIKE 'webhooks.%'),
-    envelope JSONB NOT NULL,
+    envelope BYTEA NOT NULL,
     attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
     next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     published_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (tenant_id, event_id)
 );
+
+DO $
+DECLARE envelope_type TEXT;
+BEGIN
+    SELECT data_type INTO envelope_type
+      FROM information_schema.columns
+     WHERE table_schema = current_schema()
+       AND table_name = 'webhook_outbox'
+       AND column_name = 'envelope';
+    IF envelope_type = 'jsonb' THEN
+        ALTER TABLE webhook_outbox
+            ALTER COLUMN envelope TYPE BYTEA
+            USING convert_to(envelope::text, 'UTF8');
+    END IF;
+END $;
 
 CREATE INDEX IF NOT EXISTS webhook_outbox_pending_idx
     ON webhook_outbox (next_attempt_at, created_at)
@@ -86,11 +101,13 @@ CREATE TABLE IF NOT EXISTS settlement_results (
     PRIMARY KEY (tenant_id, idempotency_key)
 );
 
+DROP FUNCTION IF EXISTS admit_and_stage(UUID, TEXT, UUID, BYTEA, JSONB, BIGINT, SMALLINT, TEXT, JSONB);
+
 CREATE OR REPLACE FUNCTION admit_and_stage(
     p_tenant UUID, p_key TEXT, p_event UUID, p_hash BYTEA,
     p_payload JSONB, p_units BIGINT, p_shard SMALLINT,
-    p_subject TEXT, p_envelope JSONB
-) RETURNS TEXT LANGUAGE plpgsql AS $$
+    p_subject TEXT, p_envelope BYTEA
+) RETURNS TEXT LANGUAGE plpgsql AS $
 DECLARE
     existing_hash BYTEA;
     v_reserved_units BIGINT;
