@@ -20,10 +20,11 @@ services:
       kalki-control:
         ipv4_address: 172.30.250.12
     healthcheck:
-      test: ["CMD", "valkey-cli", "ping"]
+      test: ["CMD-SHELL", "valkey-cli -h 127.0.0.1 ping | grep -q PONG"]
       interval: 5s
       timeout: 3s
       retries: 12
+      start_period: 10s
     mem_limit: 1g
     cpus: 1.0
     pids_limit: 128
