@@ -2,6 +2,8 @@
 
 Install the bridge service as /etc/systemd/system/kalki-egress-bridge.service, the control-plane service as /etc/systemd/system/kalki-egress-control-plane.service, and the Envoy service as /etc/systemd/system/kalki-envoy.service. Copy the firewall to /etc/kalki/kalki-egress.nft, the Envoy config to /etc/kalki/envoy.yaml, and the resolver file to /etc/kalki-envoy/resolv.conf. Create the unprivileged kalki-envoy user/group before starting the service.
 
+The CI-validated Envoy configuration target is v1.40.2. Pin that exact Envoy version on Debian nodes; do not silently float to a different build.
+
 The bridge unit creates or reuses br-kalki-egress, assigns 10.203.0.1/24, brings it up, and installs the dedicated nftables table. The Envoy service runs without capabilities under the kalki-envoy UID. Its resolver is pinned to public DNS servers because the UID-specific firewall denies loopback, link-local, private, and metadata destinations.
 
 Enable in this order:
