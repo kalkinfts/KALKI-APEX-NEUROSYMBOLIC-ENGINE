@@ -100,7 +100,7 @@ jobs:
             envoyproxy/envoy:v1.40.2 \
             --mode validate -c /etc/envoy/envoy.yaml
       - name: Show OpenTofu formatting differences
-        run: tofu -chdir=lattice-fabric/infra/opentofu fmt -diff -recursive
+        run: tofu -chdir=lattice-fabric/infra/opentofu fmt -diff -write=false -recursive
       - name: Check OpenTofu formatting and validation
         run: |
           tofu -chdir=lattice-fabric/infra/opentofu fmt -check -recursive
