@@ -5,7 +5,7 @@ CONSTANTS
     BaseCapacity,
     MaxInflight,
     RequestIds,
-    Cost,
+    CostMap,
     LowWatermark,
     HighWatermark
 
@@ -15,8 +15,8 @@ ASSUME
     /\ MaxInflight \in Nat
     /\ MaxInflight > 0
     /\ RequestIds # {}
-    /\ Cost \in [RequestIds -> Nat]
-    /\ \A r \in RequestIds : Cost[r] > 0
+    /\ CostMap \subseteq (RequestIds \X (Nat \ {0}))
+    /\ \A r \in RequestIds : \E c \in CostMap : c[1] = r
     /\ LowWatermark \in Nat
     /\ HighWatermark \in Nat
     /\ LowWatermark < HighWatermark
@@ -31,7 +31,7 @@ SumCost(S) ==
     IF S = {}
     THEN 0
     ELSE LET r == CHOOSE x \in S : TRUE
-         IN Cost[r] + SumCost(S \ {r})
+         IN Cost(r) + SumCost(S \ {r})
 
 SumBufferCost(S) ==
     IF S = {}
@@ -65,7 +65,7 @@ Admit(r) ==
     /\ admitted' = admitted \cup {r}
     /\ outbox' = outbox \cup {r}
     /\ inflight' = inflight + 1
-    /\ activeLoad' = activeLoad + Cost[r]
+    /\ activeLoad' = activeLoad + Cost(r)
     /\ reservedBuffer' = reservedBuffer + BufferCost(r)
     /\ freeCapacity' = freeCapacity - BufferCost(r)
     /\ circuitOpen' = (freeCapacity' <= LowWatermark)
@@ -127,10 +127,10 @@ Ack(r) ==
     /\ r \notin executing
     /\ acked' = acked \cup {r}
     /\ inflight' = inflight - 1
-    /\ activeLoad' = activeLoad - Cost[r]
+    /\ activeLoad' = activeLoad - Cost(r)
     /\ reservedBuffer' = reservedBuffer - BufferCost(r)
-    /\ freeCapacity' = freeCapacity + BufferCost(r) - Cost[r]
-    /\ settledLoad' = settledLoad + Cost[r]
+    /\ freeCapacity' = freeCapacity + BufferCost(r) - Cost(r)
+    /\ settledLoad' = settledLoad + Cost(r)
     /\ circuitOpen' = IF freeCapacity' >= HighWatermark THEN FALSE ELSE circuitOpen
     /\ UNCHANGED <<admitted, outbox, queued, executing, effects,
                    executed, effectLog, partitioned>>
