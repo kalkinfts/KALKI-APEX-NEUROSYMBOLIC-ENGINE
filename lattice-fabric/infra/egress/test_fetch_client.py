@@ -18,7 +18,7 @@ class FetchClientTests(unittest.TestCase):
         )
         head = wire.split(b"\r\n\r\n", 1)[0].decode("latin-1")
         self.assertTrue(head.startswith("GET https://example.org/v1/items?q=1 HTTP/1.1"))
-        self.assertIn("X-Kalki-Egress-Token: signed-kalki-token", head)
+        self.assertIn(f"X-Kalki-Egress-Token: {TOKEN}", head)
         self.assertRegex(head, r"X-Request-Id: [0-9a-f-]{36}")
         self.assertIn("Authorization: Bearer upstream-secret", head)
         self.assertNotIn("CONNECT ", head)
