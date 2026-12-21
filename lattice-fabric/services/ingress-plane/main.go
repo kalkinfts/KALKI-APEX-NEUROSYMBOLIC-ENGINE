@@ -358,7 +358,7 @@ func (p *Plane) webhook(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "canonical event envelope validation failed", http.StatusInternalServerError)
 		return
 	}
-	envelope, err := event.MarshalJSON()
+	envelope, err := event.EncodeEnvelope()
 	if err != nil {
 		http.Error(w, "event envelope encoding failed", http.StatusInternalServerError)
 		return
@@ -499,7 +499,7 @@ func appendEventJSONField(buf *bytes.Buffer, name string, value any) error {
 	return nil
 }
 
-func (e Event) MarshalJSON() ([]byte, error) {
+func (e Event) EncodeEnvelope() ([]byte, error) {
 	if len(e.Payload) == 0 || !bytes.Equal(bytes.TrimSpace(e.Payload), e.Payload) {
 		return nil, errors.New("event payload must be a trimmed JSON object")
 	}
