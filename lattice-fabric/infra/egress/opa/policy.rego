@@ -78,6 +78,15 @@ unsafe_header_present if {
   "forwarded" in object.keys(http.headers)
 }
 
+idempotency_valid if {
+  http.method in {"GET", "HEAD", "OPTIONS"}
+}
+
+idempotency_valid if {
+  http.method in {"POST", "PUT", "PATCH", "DELETE"}
+  http.headers["idempotency-key"] == verified_claims.sub
+}
+
 allow if {
   now := time.now_ns() / 1000000000
   not unsafe_header_present
@@ -92,6 +101,7 @@ allow if {
   valid_host
   host in verified_claims.hosts
   http.method in verified_claims.methods
+  idempotency_valid
   port == 443
   port in verified_claims.ports
 }
