@@ -137,7 +137,7 @@ def request(
     token: str | None = None,
     proxy: str | None = None,
     timeout: float = 20.0,
-    max_response_bytes: int = 4_194_304,
+    max_response_bytes: int = 1_048_576,
 ) -> tuple[int, str, list[tuple[str, str]], bytes]:
     token = token or os.environ.get("KALKI_EGRESS_TOKEN", "")
     proxy = proxy or os.environ.get("KALKI_EGRESS_PROXY", "http://10.203.0.1:15001")
