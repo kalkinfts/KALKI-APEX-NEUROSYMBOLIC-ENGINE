@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import json
 import http.client
 import ipaddress
 import os
@@ -58,6 +60,25 @@ def _parse_target(url: str) -> tuple[str, str]:
     return host, target
 
 
+def _token_subject(token: str) -> str:
+    parts = token.split(".")
+    if len(parts) != 3:
+        raise ValueError("malformed KALKI egress token")
+    try:
+        payload = base64.urlsafe_b64decode(parts[1] + "=" * ((4 - len(parts[1]) % 4) % 4))
+        claims = json.loads(payload)
+    except (ValueError, json.JSONDecodeError) as exc:
+        raise ValueError("malformed KALKI egress token claims") from exc
+    subject = claims.get("sub") if isinstance(claims, dict) else None
+    if (
+        not isinstance(subject, str)
+        or not 16 <= len(subject) <= 200
+        or not re.fullmatch(r"[A-Za-z0-9._:-]{16,200}", subject)
+    ):
+        raise ValueError("KALKI token subject is not a safe idempotency key")
+    return subject
+
+
 def build_request(
     url: str,
     method: str,
@@ -87,6 +108,11 @@ def build_request(
         if "\r" in value or "\n" in value:
             raise ValueError(f"invalid newline in header: {name}")
         safe_headers[name] = value
+
+    if method in {"POST", "PUT", "PATCH", "DELETE"} and not any(
+        name.lower() == "idempotency-key" for name in safe_headers
+    ):
+        safe_headers["Idempotency-Key"] = _token_subject(token)
 
     lines = [
         f"{method} {target} HTTP/1.1",
