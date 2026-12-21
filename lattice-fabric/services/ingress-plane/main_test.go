@@ -339,7 +339,7 @@ func TestSignedEnvelopePreservesExactPayloadBytes(t *testing.T) {
 
 func TestEventMarshalRejectsOuterPayloadWhitespace(t *testing.T) {
 	event := Event{Payload: []byte(" {\"ok\":true} ")}
-	if _, err := json.Marshal(event); err == nil {
+	if _, err := event.EncodeEnvelope(); err == nil {
 		t.Fatal("outer payload whitespace must be trimmed before signing")
 	}
 }
