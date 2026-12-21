@@ -27,7 +27,7 @@ import (
 )
 
 const (
-	maxPayloadBytes = 1 << 20
+	maxPayloadBytes = (1 << 20) - 4096
 	maxResultBytes  = 1 << 20
 	signatureWindow = 5 * time.Minute
 	streamName      = "AI_EGRESS_SUBSTRATE"
@@ -117,16 +117,70 @@ func (p *Plane) Close() {
 }
 
 func (p *Plane) ensureStream() error {
-	_, err := p.js.StreamInfo(streamName)
-	if err == nil { return nil }
-	if !errors.Is(err, nats.ErrStreamNotFound) { return fmt.Errorf("inspect JetStream stream: %w", err) }
-	_, err = p.js.AddStream(&nats.StreamConfig{
-		Name: streamName, Subjects: []string{subjectName}, Retention: nats.WorkQueuePolicy,
-		Storage: nats.FileStorage, Replicas: 1, MaxAge: 7*24*time.Hour,
-		MaxBytes: 10 << 30, MaxMsgSize: maxPayloadBytes + 4096, Duplicates: 10*time.Minute,
-	})
-	if err != nil { return fmt.Errorf("create JetStream stream: %w", err) }
+	requiredSubjects := []string{
+		"egress.scrape.>",
+		"egress.webhook.>",
+		"egress.api.>",
+		"webhooks.inbound.>",
+	}
+	info, err := p.js.StreamInfo(streamName)
+	if errors.Is(err, nats.ErrStreamNotFound) {
+		if envOr("KALKI_ALLOW_DEV_STREAM_BOOTSTRAP", "false") != "true" {
+			return fmt.Errorf("required production stream %s is missing; provision it from infra/nats/egress-stream.json", streamName)
+		}
+		replicas, parseErr := strconv.Atoi(envOr("NATS_DEV_REPLICAS", "1"))
+		if parseErr != nil || replicas != 1 {
+			return errors.New("development stream bootstrap only supports one replica")
+		}
+		_, err = p.js.AddStream(&nats.StreamConfig{
+			Name: streamName,
+			Subjects: requiredSubjects,
+			Retention: nats.WorkQueuePolicy,
+			Storage: nats.FileStorage,
+			Replicas: replicas,
+			MaxAge: 7 * 24 * time.Hour,
+			MaxBytes: 10 << 30,
+			MaxMsgs: 1_200_000,
+			MaxMsgSize: 1 << 20,
+			Duplicates: 2 * time.Minute,
+			Discard: nats.DiscardNew,
+			DenyDelete: true,
+			DenyPurge: true,
+		})
+		if err != nil {
+			return fmt.Errorf("create development JetStream stream: %w", err)
+		}
+		info, err = p.js.StreamInfo(streamName)
+	}
+	if err != nil {
+		return fmt.Errorf("inspect JetStream stream: %w", err)
+	}
+
+	expectedReplicas, parseErr := strconv.Atoi(envOr("NATS_EXPECTED_REPLICAS", "3"))
+	if parseErr != nil || info.Config.Replicas != expectedReplicas {
+		return fmt.Errorf("JetStream stream replica mismatch: got %d, expected %s", info.Config.Replicas, envOr("NATS_EXPECTED_REPLICAS", "3"))
+	}
+	if info.Config.Retention != nats.WorkQueuePolicy || info.Config.Storage != nats.FileStorage {
+		return errors.New("JetStream stream must use file-backed work-queue retention")
+	}
+	if info.Config.MaxMsgSize < 1<<20 || info.Config.MaxBytes < 10<<30 {
+		return errors.New("JetStream stream limits are below the KALKI ingress contract")
+	}
+	for _, required := range requiredSubjects {
+		if !containsSubject(info.Config.Subjects, required) {
+			return fmt.Errorf("JetStream stream %s is missing subject %s", streamName, required)
+		}
+	}
 	return nil
+}
+
+func containsSubject(subjects []string, expected string) bool {
+	for _, subject := range subjects {
+		if subject == expected {
+			return true
+		}
+	}
+	return false
 }
 
 func signature(secret []byte, timestamp, tenant, key string, body []byte) string {
