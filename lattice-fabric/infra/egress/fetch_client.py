@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Per-request HTTPS fetch client for the KALKI Envoy forward-proxy gate."""
+from __future__ import annotations
+
+import argparse
+import http.client
+import ipaddress
+import os
+import re
+import socket
+import sys
+from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
+
+ALLOWED_METHODS = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
+HEADER_NAME = re.compile(r"^[A-Za-z0-9!#$%&'*+.^_|~-]+$")
+BLOCKED_HEADERS = {
+    "host", "content-length", "transfer-encoding", "connection",
+    "proxy-connection", "proxy-authorization", "upgrade", "te", "trailer",
+    "keep-alive", "x-kalki-egress-token", "x-kalki-tenant",
+    "x-kalki-destination", "x-kalki-policy-id"
+}
+
+
+def _parse_target(url: str) -> tuple[str, str]:
+    parsed = urlsplit(url)
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        raise ValueError("only absolute HTTPS URLs are permitted")
+    if parsed.username or parsed.password or parsed.fragment:
+        raise ValueError("URL userinfo and fragments are not permitted")
+    try:
+        port = parsed.port or 443
+    except ValueError as exc:
+        raise ValueError("invalid destination port") from exc
+    if port != 443:
+        raise ValueError("only destination port 443 is permitted")
+
+    host = parsed.hostname.encode("idna").decode("ascii").lower().rstrip(".")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9.-]*[a-z0-9]", host) or ".." in host:
+        raise ValueError("destination must be an exact DNS hostname")
+    if host == "localhost" or host.endswith((".local", ".internal", ".localhost")):
+        raise ValueError("internal hostnames are not permitted")
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        raise ValueError("IP literals are not permitted")
+
+    path = parsed.path or "/"
+    target = urlunsplit(("https", host, path, parsed.query, ""))
+    return host, target
+
+
+def build_request(
+    url: str,
+    method: str,
+    headers: dict[str, str],
+    body: bytes,
+    token: str,
+    max_request_bytes: int = 1_048_576,
+) -> bytes:
+    host, target = _parse_target(url)
+    method = method.upper()
+    if method not in ALLOWED_METHODS:
+        raise ValueError("unsupported HTTP method")
+    if not token or "\r" in token or "\n" in token:
+        raise ValueError("a valid KALKI egress token is required")
+    if len(body) > max_request_bytes:
+        raise ValueError("request body exceeds the 1 MiB limit")
+
+    safe_headers: dict[str, str] = {}
+    for name, value in headers.items():
+        lower = name.lower()
+        if not HEADER_NAME.fullmatch(name) or lower in BLOCKED_HEADERS:
+            raise ValueError(f"caller may not set header: {name}")
+        if "\r" in value or "\n" in value:
+            raise ValueError(f"invalid newline in header: {name}")
+        safe_headers[name] = value
+
+    lines = [
+        f"{method} {target} HTTP/1.1",
+        f"Host: {host}",
+        "Connection: close",
+        "Accept-Encoding: identity",
+        "User-Agent: KALKI-EgressClient/1.0",
+        f"X-Kalki-Egress-Token: {token}",
+    ]
+    if body or method in {"POST", "PUT", "PATCH"}:
+        lines.append(f"Content-Length: {len(body)}")
+    for name, value in safe_headers.items():
+        lines.append(f"{name}: {value}")
+    return ("\r\n".join(lines) + "\r\n\r\n").encode("latin-1") + body
+
+
+def request(
+    url: str,
+    method: str = "GET",
+    headers: dict[str, str] | None = None,
+    body: bytes | str = b"",
+    token: str | None = None,
+    proxy: str | None = None,
+    timeout: float = 20.0,
+    max_response_bytes: int = 4_194_304,
+) -> tuple[int, str, list[tuple[str, str]], bytes]:
+    token = token or os.environ.get("KALKI_EGRESS_TOKEN", "")
+    proxy = proxy or os.environ.get("KALKI_EGRESS_PROXY", "http://10.203.0.1:15001")
+    proxy_parts = urlsplit(proxy)
+    if proxy_parts.scheme != "http" or not proxy_parts.hostname or proxy_parts.port != 15001:
+        raise ValueError("KALKI_EGRESS_PROXY must be an HTTP endpoint on port 15001")
+    if body is None:
+        body_bytes = b""
+    elif isinstance(body, str):
+        body_bytes = body.encode("utf-8")
+    else:
+        body_bytes = body
+    wire = build_request(url, method, headers or {}, body_bytes, token)
+
+    with socket.create_connection((proxy_parts.hostname, proxy_parts.port), timeout=timeout) as sock:
+        sock.settimeout(timeout)
+        sock.sendall(wire)
+        stream = sock.makefile("rb")
+        response = http.client.HTTPResponse(stream)
+        response.begin()
+        response_body = response.read(max_response_bytes + 1)
+        if len(response_body) > max_response_bytes:
+            raise ValueError("response body exceeds configured maximum")
+        result = (response.status, response.reason, response.getheaders(), response_body)
+        stream.close()
+        return result
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("url")
+    parser.add_argument("--method", default="GET")
+    parser.add_argument("--header", action="append", default=[], help="Header in NAME: VALUE form; avoid putting secrets on the command line.")
+    parser.add_argument("--body-file", type=Path)
+    parser.add_argument("--max-response-bytes", type=int, default=4_194_304)
+    args = parser.parse_args()
+
+    headers: dict[str, str] = {}
+    for item in args.header:
+        name, separator, value = item.partition(":")
+        if not separator:
+            parser.error("--header must use NAME: VALUE")
+        headers[name.strip()] = value.lstrip()
+
+    body = args.body_file.read_bytes() if args.body_file else b""
+    status, reason, response_headers, response_body = request(
+        args.url, args.method, headers, body,
+        max_response_bytes=args.max_response_bytes
+    )
+    print(f"HTTP {status} {reason}", file=sys.stderr)
+    for name, value in response_headers:
+        print(f"{name}: {value}", file=sys.stderr)
+    sys.stdout.buffer.write(response_body)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
