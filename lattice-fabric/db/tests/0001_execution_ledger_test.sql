@@ -8,16 +8,37 @@ DECLARE
     outcome TEXT;
     worker_one TEXT := 'ci-worker-one';
     worker_two TEXT := 'ci-worker-two';
+    subject TEXT;
+    envelope_one BYTEA;
+    envelope_tampered BYTEA;
+    envelope_two BYTEA;
+    payload_tampered JSONB;
+    payload_two JSONB;
+    hash_tampered BYTEA;
+    hash_two BYTEA;
 BEGIN
     INSERT INTO tenant_capacity_shards
         (tenant_id, shard_no, capacity_units, reserved_units, settled_units)
     SELECT tenant, shard_no, CASE WHEN shard_no = 0 THEN 2 ELSE 0 END, 0, 0
       FROM generate_series(0, 63) AS gs(shard_no);
 
+    subject := 'webhooks.inbound.' || tenant::text;
+    envelope_one := convert_to(jsonb_build_object(
+        'schema_version', '1.0.0',
+        'event_id', event_one::text,
+        'idempotency_key', 'idem-key-000000000001',
+        'tenant_id', tenant::text,
+        'producer', 'kalki-ingress-plane',
+        'event_type', 'webhook.inbound.received',
+        'occurred_at', '2026-12-21T00:00:00Z',
+        'payload_sha256', encode(payload_hash, 'hex'),
+        'payload', '{"task":"test"}'::jsonb,
+        'auth', jsonb_build_object('algorithm', 'HMAC-SHA256', 'key_id', 'ci-key', 'signature', repeat('c', 64))
+    )::text, 'UTF8');
+
     outcome := admit_and_stage(
         tenant, 'idem-key-000000000001', event_one, payload_hash,
-        '{"task":"test"}'::jsonb, 1::bigint, 0::smallint, 'egress.api.test',
-        convert_to('{"schema_version":"1.0.0","event_type":"egress.api.requested"}', 'UTF8')
+        '{"task":"test"}'::jsonb, 1::bigint, 0::smallint, subject, envelope_one
     );
     IF outcome <> 'ADMITTED' THEN
         RAISE EXCEPTION 'expected ADMITTED, got %', outcome;
@@ -30,18 +51,31 @@ BEGIN
 
     outcome := admit_and_stage(
         tenant, 'idem-key-000000000001', event_one, payload_hash,
-        '{"task":"test"}'::jsonb, 1::bigint, 0::smallint, 'egress.api.test',
-        convert_to('{"schema_version":"1.0.0","event_type":"egress.api.requested"}', 'UTF8')
+        '{"task":"test"}'::jsonb, 1::bigint, 0::smallint, subject, envelope_one
     );
     IF outcome <> 'DUPLICATE_NOOP' THEN
         RAISE EXCEPTION 'expected duplicate no-op, got %', outcome;
     END IF;
 
     BEGIN
+        hash_tampered := decode(repeat('ee', 32), 'hex');
+        payload_tampered := '{"task":"tampered"}'::jsonb;
+        envelope_tampered := convert_to(jsonb_build_object(
+            'schema_version', '1.0.0',
+            'event_id', event_one::text,
+            'idempotency_key', 'idem-key-000000000001',
+            'tenant_id', tenant::text,
+            'producer', 'kalki-ingress-plane',
+            'event_type', 'webhook.inbound.received',
+            'occurred_at', '2026-12-21T00:00:00Z',
+            'payload_sha256', encode(hash_tampered, 'hex'),
+            'payload', payload_tampered,
+            'auth', jsonb_build_object('algorithm', 'HMAC-SHA256', 'key_id', 'ci-key', 'signature', repeat('d', 64))
+        )::text, 'UTF8');
         PERFORM admit_and_stage(
             tenant, 'idem-key-000000000001', event_one,
-            decode(repeat('ee', 32), 'hex'), '{"task":"tampered"}'::jsonb,
-            1::bigint, 0::smallint, 'egress.api.test', convert_to('{"schema_version":"1.0.0"}', 'UTF8')
+            hash_tampered, payload_tampered,
+            1::bigint, 0::smallint, subject, envelope_tampered
         );
         RAISE EXCEPTION 'expected idempotency payload mismatch' USING ERRCODE = 'P0003';
     EXCEPTION WHEN SQLSTATE '22000' THEN
@@ -49,10 +83,24 @@ BEGIN
     END;
 
     BEGIN
+        hash_two := decode(repeat('ff', 32), 'hex');
+        payload_two := '{"task":"over-capacity"}'::jsonb;
+        envelope_two := convert_to(jsonb_build_object(
+            'schema_version', '1.0.0',
+            'event_id', event_two::text,
+            'idempotency_key', 'idem-key-000000000002',
+            'tenant_id', tenant::text,
+            'producer', 'kalki-ingress-plane',
+            'event_type', 'webhook.inbound.received',
+            'occurred_at', '2026-12-21T00:00:00Z',
+            'payload_sha256', encode(hash_two, 'hex'),
+            'payload', payload_two,
+            'auth', jsonb_build_object('algorithm', 'HMAC-SHA256', 'key_id', 'ci-key', 'signature', repeat('e', 64))
+        )::text, 'UTF8');
         PERFORM admit_and_stage(
             tenant, 'idem-key-000000000002', event_two,
-            decode(repeat('ff', 32), 'hex'), '{"task":"over-capacity"}'::jsonb,
-            1::bigint, 0::smallint, 'egress.api.test', convert_to('{"schema_version":"1.0.0"}', 'UTF8')
+            hash_two, payload_two,
+            1::bigint, 0::smallint, subject, envelope_two
         );
         RAISE EXCEPTION 'expected capacity rejection' USING ERRCODE = 'P0003';
     EXCEPTION WHEN SQLSTATE 'P0001' THEN
