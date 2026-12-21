@@ -1,5 +1,6 @@
 resource "aws_globalaccelerator_accelerator" "kalki" {
   count           = var.routing_mode == "aws_global_accelerator" ? 1 : 0
+  count           = var.routing_mode == "aws_global_accelerator" ? 1 : 0
   name            = "kalki-sovereign-egress"
   enabled         = true
   ip_address_type = "IPV4"
