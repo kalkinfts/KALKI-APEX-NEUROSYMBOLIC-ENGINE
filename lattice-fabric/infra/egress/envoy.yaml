@@ -64,6 +64,7 @@ static_resources:
                           - exact: ":authority"
                           - exact: ":scheme"
                           - exact: "x-request-id"
+                          - exact: "idempotency-key"
                           - exact: "x-kalki-egress-token"
                           - exact: "content-type"
                           - exact: "x-real-ip"
