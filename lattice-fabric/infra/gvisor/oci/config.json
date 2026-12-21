@@ -1,0 +1,36 @@
+{
+  "ociVersion": "1.1.0",
+  "process": {
+    "terminal": false,
+    "user": { "uid": 65534, "gid": 65534 },
+    "args": ["/usr/local/bin/ai-worker"],
+    "env": ["PATH=/usr/local/bin:/usr/bin:/bin", "HTTP_PROXY=http://10.203.0.1:15001", "HTTPS_PROXY=http://10.203.0.1:15001", "NO_PROXY="],
+    "cwd": "/",
+    "noNewPrivileges": true,
+    "capabilities": { "bounding": [], "effective": [], "inheritable": [], "permitted": [], "ambient": [] },
+    "rlimits": [
+      { "type": "RLIMIT_NOFILE", "hard": 1024, "soft": 1024 },
+      { "type": "RLIMIT_NPROC", "hard": 128, "soft": 128 },
+      { "type": "RLIMIT_CORE", "hard": 0, "soft": 0 }
+    ]
+  },
+  "root": { "path": "rootfs", "readonly": true },
+  "hostname": "kalki-job",
+  "mounts": [
+    { "destination": "/proc", "type": "proc", "source": "proc", "options": ["nosuid", "noexec", "nodev"] },
+    { "destination": "/tmp", "type": "tmpfs", "source": "tmpfs", "options": ["nosuid", "nodev", "noexec", "size=67108864", "mode=1777"] },
+    { "destination": "/dev", "type": "tmpfs", "source": "tmpfs", "options": ["nosuid", "strictatime", "mode=755", "size=65536k"] },
+    { "destination": "/dev/null", "type": "bind", "source": "/dev/null", "options": ["rbind", "ro", "nosuid", "noexec", "nodev"] },
+    { "destination": "/dev/urandom", "type": "bind", "source": "/dev/urandom", "options": ["rbind", "ro", "nosuid", "noexec", "nodev"] }
+  ],
+  "linux": {
+    "namespaces": [{ "type": "pid" }, { "type": "network" }, { "type": "ipc" }, { "type": "uts" }, { "type": "mount" }],
+    "resources": {
+      "memory": { "limit": 536870912, "swap": 536870912 },
+      "cpu": { "quota": 50000, "period": 100000 },
+      "pids": { "limit": 128 }
+    },
+    "maskedPaths": ["/proc/acpi", "/proc/kcore", "/proc/keys", "/proc/latency_stats", "/proc/sched_debug", "/proc/scsi", "/sys/firmware", "/sys/fs/selinux"],
+    "readonlyPaths": ["/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"]
+  }
+}
