@@ -51,7 +51,7 @@ variable "endpoint_arn" {
 variable "dns_records" {
   description = "DNS records keyed by repository or service identifier."
   type = map(object({
-    hostname          = string
+    hostname           = string
     cloudflare_zone_id = string
     route53_zone_id    = string
   }))
