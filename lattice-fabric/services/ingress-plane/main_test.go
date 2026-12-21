@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
@@ -283,5 +284,58 @@ func TestCNIProvisionerAttachAndCleanupOrder(t *testing.T) {
 	want := "bridge:ADD:eth0\nloopback:ADD:lo\nloopback:DEL:lo\nbridge:DEL:eth0\n"
 	if string(logBytes) != want {
 		t.Fatalf("unexpected CNI plugin lifecycle:\n%s\nwant:\n%s", logBytes, want)
+	}
+}
+
+
+func TestCanonicalizePayloadAndSignedEnvelope(t *testing.T) {
+	secret := []byte("0123456789abcdef0123456789abcdef")
+	payload, err := canonicalizePayload([]byte("{\"z\":1,\"a\":9007199254740993}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(payload) != "{\"a\":9007199254740993,\"z\":1}" {
+		t.Fatalf("payload was not deterministically canonicalized: %s", payload)
+	}
+	tenant := "11111111-1111-4111-8111-111111111111"
+	key := "canonical-envelope-idem-0001"
+	hash := sha256.Sum256(payload)
+	event := Event{
+		SchemaVersion: "1.0.0",
+		ID: eventUUID(tenant, key),
+		IdempotencyKey: key,
+		Tenant: tenant,
+		Producer: "kalki-ingress-plane",
+		EventType: "webhook.inbound.received",
+		OccurredAt: time.Unix(1797859200, 0).UTC(),
+		PayloadHash: hex.EncodeToString(hash[:]),
+		Payload: payload,
+		Auth: EventAuth{Algorithm: "HMAC-SHA256", KeyID: "unit-test-key"},
+	}
+	event.Auth.Signature = eventEnvelopeSignature(secret, event)
+	if _, err = validateEventEnvelope(secret, "unit-test-key", event); err != nil {
+		t.Fatalf("valid canonical envelope rejected: %v", err)
+	}
+	tampered := event
+	tampered.Payload = json.RawMessage("{\"a\":9007199254740993,\"z\":2}")
+	if _, err = validateEventEnvelope(secret, "unit-test-key", tampered); err == nil {
+		t.Fatal("payload tampering was not detected")
+	}
+	wrongTenant := event
+	wrongTenant.Tenant = "22222222-2222-4222-8222-222222222222"
+	if _, err = validateEventEnvelope(secret, "unit-test-key", wrongTenant); err == nil {
+		t.Fatal("tenant substitution was not detected")
+	}
+}
+
+func TestCanonicalizePayloadRejectsNonObjectAndTrailingData(t *testing.T) {
+	for _, raw := range [][]byte{
+		[]byte("[]"),
+		[]byte("null"),
+		[]byte("{} {}"),
+	} {
+		if _, err := canonicalizePayload(raw); err == nil {
+			t.Fatalf("expected payload rejection for %s", raw)
+		}
 	}
 }
