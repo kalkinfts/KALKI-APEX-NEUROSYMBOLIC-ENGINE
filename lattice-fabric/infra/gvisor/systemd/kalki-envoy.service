@@ -1,7 +1,7 @@
 [Unit]
 Description=KALKI policy-enforcing sandbox egress proxy
-Requires=kalki-egress-bridge.service
-After=kalki-egress-bridge.service network-online.target
+Requires=kalki-egress-bridge.service kalki-egress-control-plane.service
+After=kalki-egress-bridge.service kalki-egress-control-plane.service network-online.target
 Wants=network-online.target
 
 [Service]
