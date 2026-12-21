@@ -3,6 +3,7 @@ DECLARE
     tenant UUID := '11111111-1111-4111-8111-111111111111';
     event_one UUID := '00000000-0000-4000-8000-000000000001';
     event_two UUID := '00000000-0000-4000-8000-000000000002';
+    event_mismatch UUID := '00000000-0000-4000-8000-000000000003';
     payload_hash BYTEA := decode(repeat('ab', 32), 'hex');
     result_hash BYTEA := decode(repeat('cd', 32), 'hex');
     outcome TEXT;
@@ -11,6 +12,7 @@ DECLARE
     subject TEXT;
     envelope_one BYTEA;
     envelope_tampered BYTEA;
+    envelope_event_mismatch BYTEA;
     envelope_two BYTEA;
     payload_tampered JSONB;
     payload_two JSONB;
@@ -78,6 +80,28 @@ BEGIN
             1::bigint, 0::smallint, subject, envelope_tampered
         );
         RAISE EXCEPTION 'expected idempotency payload mismatch' USING ERRCODE = 'P0003';
+    EXCEPTION WHEN SQLSTATE '22000' THEN
+        NULL;
+    END;
+
+    envelope_event_mismatch := convert_to(jsonb_build_object(
+        'schema_version', '1.0.0',
+        'event_id', event_mismatch::text,
+        'idempotency_key', 'idem-key-000000000001',
+        'tenant_id', tenant::text,
+        'producer', 'kalki-ingress-plane',
+        'event_type', 'webhook.inbound.received',
+        'occurred_at', '2026-12-21T00:00:00Z',
+        'payload_sha256', encode(payload_hash, 'hex'),
+        'payload', '{"task":"test"}'::jsonb,
+        'auth', jsonb_build_object('algorithm', 'HMAC-SHA256', 'key_id', 'ci-key', 'signature', repeat('f', 64))
+    )::text, 'UTF8');
+    BEGIN
+        PERFORM admit_and_stage(
+            tenant, 'idem-key-000000000001', event_mismatch, payload_hash,
+            '{"task":"test"}'::jsonb, 1::bigint, 0::smallint, subject, envelope_event_mismatch
+        );
+        RAISE EXCEPTION 'expected deterministic event ID mismatch rejection';
     EXCEPTION WHEN SQLSTATE '22000' THEN
         NULL;
     END;
