@@ -147,7 +147,7 @@ BEGIN
        OR v_envelope->'auth' IS NULL
        OR v_envelope->'auth'->>'algorithm' IS DISTINCT FROM 'HMAC-SHA256'
        OR COALESCE(length(v_envelope->'auth'->>'key_id'), 0) NOT BETWEEN 1 AND 128
-       OR COALESCE(v_envelope->'auth'->>'signature', '') !~ '^[0-9a-f]{64}
+       OR COALESCE(v_envelope->'auth'->>'signature', '') !~ '^[0-9a-f]{64}$' THEN
     v_reserved_units := CEIL(p_units::numeric * 6 / 5)::bigint;
 
     INSERT INTO webhook_settlement
