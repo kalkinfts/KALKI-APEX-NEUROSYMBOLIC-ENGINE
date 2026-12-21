@@ -37,8 +37,12 @@ def _parse_target(url: str) -> tuple[str, str]:
         raise ValueError("only destination port 443 is permitted")
 
     host = parsed.hostname.encode("idna").decode("ascii").lower().rstrip(".")
-    if not re.fullmatch(r"[a-z0-9][a-z0-9.-]*[a-z0-9]", host) or ".." in host:
-        raise ValueError("destination must be an exact DNS hostname")
+    labels = host.split(".")
+    if len(labels) < 2 or any(
+        len(label) > 63 or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", label)
+        for label in labels
+    ):
+        raise ValueError("destination must be a valid exact DNS hostname")
     if host == "localhost" or host.endswith((".local", ".internal", ".localhost")):
         raise ValueError("internal hostnames are not permitted")
     try:
