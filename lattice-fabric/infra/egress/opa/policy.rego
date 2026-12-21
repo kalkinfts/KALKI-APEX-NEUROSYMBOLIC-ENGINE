@@ -68,6 +68,10 @@ unsafe_header_present if {
 }
 
 unsafe_header_present if {
+  "x-real-ip" in object.keys(http.headers)
+}
+
+unsafe_header_present if {
   "forwarded" in object.keys(http.headers)
 }
 
