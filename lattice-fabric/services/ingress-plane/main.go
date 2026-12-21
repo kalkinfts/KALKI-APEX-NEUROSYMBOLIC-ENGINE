@@ -46,6 +46,7 @@ const (
 var tenantUUIDPattern = regexp.MustCompile("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 var idempotencyKeyPattern = regexp.MustCompile("^[A-Za-z0-9._:-]{16,200}$")
 var dnsLabelPattern = regexp.MustCompile("^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
+var keyIDPattern = regexp.MustCompile("^[A-Za-z0-9._:-]{1,128}$")
 
 type Config struct {
 	DatabaseURL          string
@@ -150,9 +151,13 @@ func loadConfig() (Config, error) {
 			return Config{}, fmt.Errorf("connector rootfs missing required path %s: %w", p, statErr)
 		}
 	}
+	webhookKeyID := envOr("WEBHOOK_HMAC_KEY_ID", "webhook-hmac-v1")
+	if !keyIDPattern.MatchString(webhookKeyID) {
+		return Config{}, errors.New("WEBHOOK_HMAC_KEY_ID must be 1-128 safe identifier characters")
+	}
 	return Config{
 		DatabaseURL: db, NATSURL: natsURL, Secret: []byte(secret),
-		WebhookKeyID: envOr("WEBHOOK_HMAC_KEY_ID", "webhook-hmac-v1"),
+		WebhookKeyID: webhookKeyID,
 		HTTPAddr: envOr("HTTP_ADDR", "127.0.0.1:8080"),
 		RunscPath: envOr("RUNSC_PATH", "/usr/bin/runsc"),
 		RootFS: rootfs, RunscRoot: envOr("RUNSC_STATE_ROOT", "/var/lib/kalki/runsc"),
@@ -367,7 +372,7 @@ func (p *Plane) webhook(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback(ctx)
 	var outcome string
 	err = tx.QueryRow(ctx, "SELECT admit_and_stage($1::uuid,$2,$3::uuid,$4,$5::jsonb,$6,$7,$8,$9::jsonb)",
-		tenant, key, eventID, payloadHash[:], string(body), units, shard, subject, string(envelope)).Scan(&outcome)
+		tenant, key, eventID, payloadHash[:], string(canonicalPayload), units, shard, subject, string(envelope)).Scan(&outcome)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) {
