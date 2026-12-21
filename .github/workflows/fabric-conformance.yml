@@ -44,7 +44,7 @@ jobs:
           assert contract["id"] == "kalki.execution-fabric"
           assert contract["version"] == "1.0.0"
           assert contract["canonical_repository"] == "kalkinfts/KALKI-SOVEREIGN-EXECUTION-FABRIC"
-          assert contract["canonical_contract_commit"] == "072f7ac2b5391b2e4770a996810e28af4605b22d"
+          assert contract["canonical_contract_commit"] == "fb410edc240975bc067c1a934b5cb1b65d880884"
           assert contract["canonical_schema_commit"] == "f7e179eab0d5e5dd4b9cda6f19be76ac9a609a88"
           assert repository["name"] == "KALKI-APEX-NEUROSYMBOLIC-ENGINE"
           assert repository["role"] == "reference-execution-control-plane"
