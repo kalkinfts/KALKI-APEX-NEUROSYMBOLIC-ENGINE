@@ -4,7 +4,8 @@ This service is the HTTP admission and JetStream worker entry point for the cano
 
 ## Canonical state and safety model
 
-- The HTTP handler verifies HMAC-SHA256 over timestamp, tenant UUID, idempotency key, and exact raw body. Timestamps outside five minutes are rejected.
+- The HTTP handler verifies HMAC-SHA256 over timestamp, tenant UUID, idempotency key, and exact raw request body. Timestamps outside five minutes and non-canonical Unix timestamp strings are rejected.
+- The ingress handler emits the pinned KALKI Event Envelope v1.0.0: deterministic compact/sorted JSON payload, SHA-256 payload digest, stable event UUID, producer/event type, tenant-scoped idempotency key, and a second host-generated HMAC signature over the envelope identity and payload digest. The worker verifies this signature, schema identity, JetStream tenant subject, event UUID, and the PostgreSQL payload digest before it can claim execution.
 - Tenant identifiers must be UUIDs; idempotency keys must be 16-200 characters. Payloads are JSON objects. Raw bodies are capped below 1 MiB to leave room for the NATS event envelope.
 - \`admit_and_stage()\` atomically inserts the tenant-scoped idempotency row, reserves \`ceil(1.2 × resource_units)\`, and writes the transactional outbox. Duplicate keys with the same payload are no-ops; a different payload returns HTTP 409.
 - \`resource_units\` defaults to 1 and is bounded to 1,000,000. It is a trusted producer cost declaration in this v1; production deployments must derive or validate it from a server-side operation policy rather than trusting arbitrary callers.
