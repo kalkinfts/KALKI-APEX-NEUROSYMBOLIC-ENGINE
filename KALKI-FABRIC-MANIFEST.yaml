@@ -2,7 +2,7 @@ contract:
   id: kalki.execution-fabric
   version: 1.0.0
   canonical_repository: kalkinfts/KALKI-SOVEREIGN-EXECUTION-FABRIC
-  canonical_contract_commit: fb410edc240975bc067c1a934b5cb1b65d880884
+  canonical_contract_commit: d692dab6ef06d7a5a04c6eb41713ca05a87f1f19
   canonical_schema_commit: f7e179eab0d5e5dd4b9cda6f19be76ac9a609a88
   schema_sha256: c1b76e59f18b5fe3d32aa2f1706dbdcdbf9932c1d228f8000741fb332215a779
 repository:
