@@ -25,7 +25,23 @@ jobs:
       - name: Model-check settlement invariants
         env:
           TLA2TOOLS_JAR: /tmp/tla2tools.jar
-        run: ./lattice-fabric/scripts/verify-settlement.sh
+        run: bash ./lattice-fabric/scripts/verify-settlement.sh
+      - name: Install schema validators
+        run: python -m pip install jsonschema==4.23.0 PyYAML==6.0.2
+      - name: Validate pinned cross-repository contract
+        run: |
+          python - <<'PY'
+          import hashlib, json, yaml
+          from pathlib import Path
+          manifest = yaml.safe_load(Path("KALKI-FABRIC-MANIFEST.yaml").read_text())
+          schema_path = Path(manifest["conformance"]["schema_path"])
+          raw = schema_path.read_bytes()
+          assert hashlib.sha256(raw).hexdigest() == manifest["contract"]["schema_sha256"]
+          schema = json.loads(raw)
+          from jsonschema import Draft202012Validator
+          Draft202012Validator.check_schema(schema)
+          assert schema["properties"]["schema_version"]["const"] == manifest["contract"]["version"]
+          PY
       - name: Validate JSON contracts and runtime configs
         run: |
           python - <<'PY'
