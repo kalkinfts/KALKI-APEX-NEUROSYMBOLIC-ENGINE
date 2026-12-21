@@ -2,6 +2,11 @@ package main
 
 import (
 	"crypto/hmac"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/pem"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -47,17 +52,27 @@ func TestEventIDIsDeterministicAndTenantScoped(t *testing.T) {
 }
 
 
+type fakeSandboxNetwork struct { path string }
+
+func (f fakeSandboxNetwork) Attach(_ context.Context, _ string) (string, func() error, error) {
+	return f.path, func() error { return nil }, nil
+}
+
 func TestRunscSandboxBuildsRestrictedOCIConfig(t *testing.T) {
 	base:=t.TempDir()
 	rootfs:=filepath.Join(base,"rootfs")
 	for _,dir:=range []string{
 		filepath.Join(rootfs,"usr/local/bin"),
+		filepath.Join(rootfs,"usr/bin"),
+		filepath.Join(rootfs,"usr/local/lib/kalki"),
 		filepath.Join(rootfs,"run/kalki/out"),
 	} {
 		if err:=os.MkdirAll(dir,0755); err!=nil { t.Fatal(err) }
 	}
 	for _,file:=range []string{
 		filepath.Join(rootfs,"usr/local/bin/kalki-connector"),
+		filepath.Join(rootfs,"usr/bin/python3"),
+		filepath.Join(rootfs,"usr/local/lib/kalki/fetch_client.py"),
 		filepath.Join(rootfs,"run/kalki/input.json"),
 	} {
 		if err:=os.WriteFile(file,[]byte{},0644); err!=nil { t.Fatal(err) }
@@ -86,7 +101,7 @@ exit 0
 		RunscPath:fakeRunsc,RootFS:rootfs,
 		RunscRoot:filepath.Join(base,"runsc-state"),
 		JobRoot:filepath.Join(base,"jobs"),
-	}}
+	}, network: fakeSandboxNetwork{path: "/run/netns/kalki-test"}}
 	result,err:=sandbox.Execute(context.Background(),event)
 	if err!=nil { t.Fatal(err) }
 	if string(result)!=`{"sandbox":"ok"}` { t.Fatalf("unexpected sandbox result: %s",result) }
@@ -107,5 +122,9 @@ exit 0
 	namespaces:=linux["namespaces"].([]any)
 	networkIsolated:=false
 	for _,entry:=range namespaces { if entry.(map[string]any)["type"]=="network" { networkIsolated=true } }
-	if !networkIsolated { t.Fatal("sandbox must have a private network namespace") }
+	if !networkIsolated { t.Fatal("sandbox must join its dedicated CNI network namespace") }
+	for _, entry := range namespaces {
+		ns := entry.(map[string]any)
+		if ns["type"] == "network" && ns["path"] != "/run/netns/kalki-test" { t.Fatalf("unexpected network namespace path: %#v", ns) }
+	}
 }
