@@ -28,11 +28,11 @@ static_resources:
                                 header_name: x-kalki-tenant
                                 descriptor_key: tenant
                             - request_headers:
-                                header_name: ":authority"
+                                header_name: x-kalki-destination
                                 descriptor_key: destination
                         - actions:
                             - request_headers:
-                                header_name: ":authority"
+                                header_name: x-kalki-destination
                                 descriptor_key: destination
                       routes:
                         - match:
