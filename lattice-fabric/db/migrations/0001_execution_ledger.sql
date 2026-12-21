@@ -131,9 +131,20 @@ CREATE OR REPLACE FUNCTION settle_execution(
     p_tenant UUID, p_key TEXT, p_result_hash BYTEA, p_result JSONB
 ) RETURNS TEXT LANGUAGE plpgsql AS $$
 DECLARE reservation capacity_reservations%ROWTYPE;
+DECLARE existing_result_hash BYTEA;
 BEGIN
     IF octet_length(p_result_hash) <> 32 THEN
         RAISE EXCEPTION 'INVALID_RESULT_HASH' USING ERRCODE = '22023';
+    END IF;
+
+    SELECT result_hash INTO existing_result_hash
+      FROM settlement_results
+     WHERE tenant_id = p_tenant AND idempotency_key = p_key;
+    IF FOUND THEN
+        IF existing_result_hash <> p_result_hash THEN
+            RAISE EXCEPTION 'IDEMPOTENCY_KEY_RESULT_MISMATCH' USING ERRCODE = '22000';
+        END IF;
+        RETURN 'DUPLICATE_NOOP';
     END IF;
 
     SELECT * INTO reservation
