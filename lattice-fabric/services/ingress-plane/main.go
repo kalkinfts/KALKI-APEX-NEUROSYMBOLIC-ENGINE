@@ -1,16 +1,23 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/x509"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/pem"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,7 +50,14 @@ type Config struct {
 	RunscPath   string
 	RootFS      string
 	RunscRoot   string
-	JobRoot     string
+	JobRoot              string
+	CNIConfigPath        string
+	CNIPluginDir         string
+	IPPath               string
+	NetNSDir             string
+	EgressSigningKeyPath string
+	EgressKeyID          string
+	EgressTokenTTL       time.Duration
 }
 
 type Event struct {
@@ -72,24 +86,82 @@ func loadConfig() (Config, error) {
 		return v, nil
 	}
 	db, err := required("DATABASE_URL")
-	if err != nil { return Config{}, err }
+	if err != nil {
+		return Config{}, err
+	}
 	natsURL, err := required("NATS_URL")
-	if err != nil { return Config{}, err }
+	if err != nil {
+		return Config{}, err
+	}
 	secret, err := required("WEBHOOK_HMAC_SECRET")
-	if err != nil { return Config{}, err }
-	if len(secret) < 32 { return Config{}, errors.New("WEBHOOK_HMAC_SECRET must contain at least 32 bytes") }
-	rootfs := strings.TrimSpace(os.Getenv("KALKI_ROOTFS"))
-	if rootfs == "" { return Config{}, errors.New("KALKI_ROOTFS must point to an immutable, pre-provisioned connector rootfs") }
-	for _, p := range []string{rootfs} {
-		info, e := os.Stat(p)
-		if e != nil || !info.IsDir() { return Config{}, fmt.Errorf("configured rootfs is not a directory: %s", p) }
+	if err != nil {
+		return Config{}, err
+	}
+	if len(secret) < 32 {
+		return Config{}, errors.New("WEBHOOK_HMAC_SECRET must contain at least 32 bytes")
+	}
+
+	rootfs, err := required("KALKI_ROOTFS")
+	if err != nil {
+		return Config{}, err
+	}
+	for _, p := range []string{
+		rootfs,
+	} {
+		info, statErr := os.Stat(p)
+		if statErr != nil || !info.IsDir() {
+			return Config{}, fmt.Errorf("configured rootfs is not a directory: %s", p)
+		}
+	}
+
+	cniConfig := envOr("KALKI_CNI_CONFIG", "/etc/cni/net.d/10-kalki-egress.conflist")
+	cniPlugins := envOr("CNI_PLUGIN_DIR", "/opt/cni/bin")
+	ipPath := envOr("IP_PATH", "/usr/sbin/ip")
+	netnsDir := envOr("NETNS_DIR", "/var/run/netns")
+	keyPath, err := required("KALKI_EGRESS_SIGNING_KEY")
+	if err != nil {
+		return Config{}, err
+	}
+	keyInfo, err := os.Stat(keyPath)
+	if err != nil || !keyInfo.Mode().IsRegular() || keyInfo.Mode().Perm()&0077 != 0 {
+		return Config{}, errors.New("KALKI_EGRESS_SIGNING_KEY must be a regular host file with mode 0600")
+	}
+	if info, statErr := os.Stat(cniConfig); statErr != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0022 != 0 {
+		return Config{}, fmt.Errorf("CNI config is missing or group/world writable: %s", cniConfig)
+	}
+	if info, statErr := os.Stat(cniPlugins); statErr != nil || !info.IsDir() {
+		return Config{}, fmt.Errorf("CNI plugin directory is unavailable: %s", cniPlugins)
+	}
+	if info, statErr := os.Stat(ipPath); statErr != nil || info.IsDir() {
+		return Config{}, fmt.Errorf("iproute2 binary is unavailable: %s", ipPath)
+	}
+	for _, p := range []string{
+		filepath.Join(rootfs, "usr/local/bin/kalki-connector"),
+		filepath.Join(rootfs, "usr/bin/python3"),
+		filepath.Join(rootfs, "usr/local/lib/kalki/fetch_client.py"),
+		filepath.Join(rootfs, "run/kalki/input.json"),
+		filepath.Join(rootfs, "run/kalki/out"),
+	} {
+		if _, statErr := os.Stat(p); statErr != nil {
+			return Config{}, fmt.Errorf("connector rootfs missing required path %s: %w", p, statErr)
+		}
 	}
 	return Config{
-		DatabaseURL: db, NATSURL: natsURL, Secret: []byte(secret),
+		DatabaseURL: db,
+		NATSURL: natsURL,
+		Secret: []byte(secret),
 		HTTPAddr: envOr("HTTP_ADDR", "127.0.0.1:8080"),
 		RunscPath: envOr("RUNSC_PATH", "/usr/bin/runsc"),
-		RootFS: rootfs, RunscRoot: envOr("RUNSC_STATE_ROOT", "/var/lib/kalki/runsc"),
+		RootFS: rootfs,
+		RunscRoot: envOr("RUNSC_STATE_ROOT", "/var/lib/kalki/runsc"),
 		JobRoot: envOr("JOB_ROOT", "/var/lib/kalki/jobs"),
+		CNIConfigPath: cniConfig,
+		CNIPluginDir: cniPlugins,
+		IPPath: ipPath,
+		NetNSDir: netnsDir,
+		EgressSigningKeyPath: keyPath,
+		EgressKeyID: envOr("KALKI_EGRESS_KID", "kalki-egress-01"),
+		EgressTokenTTL: 5 * time.Minute,
 	}, nil
 }
 
