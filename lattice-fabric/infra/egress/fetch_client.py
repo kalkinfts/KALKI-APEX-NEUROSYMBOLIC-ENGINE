@@ -18,7 +18,7 @@ ALLOWED_METHODS = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
 HEADER_NAME = re.compile(r"^[A-Za-z0-9!#$%&'*+.^_|~-]+$")
 BLOCKED_HEADERS = {
     "host", "content-length", "transfer-encoding", "connection",
-    "proxy-connection", "proxy-authorization", "upgrade", "te", "trailer",
+    "proxy-connection", "proxy-authorization", "upgrade", "te", "trailer", "idempotency-key",
     "keep-alive", "accept-encoding", "expect", "forwarded", "x-forwarded-host",
     "x-forwarded-proto", "x-forwarded-for", "x-real-ip", "x-kalki-egress-token", "x-kalki-tenant",
     "x-kalki-destination", "x-kalki-policy-id"
@@ -109,9 +109,7 @@ def build_request(
             raise ValueError(f"invalid newline in header: {name}")
         safe_headers[name] = value
 
-    if method in {"POST", "PUT", "PATCH", "DELETE"} and not any(
-        name.lower() == "idempotency-key" for name in safe_headers
-    ):
+    if method in {"POST", "PUT", "PATCH", "DELETE"}:
         safe_headers["Idempotency-Key"] = _token_subject(token)
 
     lines = [
