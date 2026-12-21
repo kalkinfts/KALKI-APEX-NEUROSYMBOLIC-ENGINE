@@ -60,6 +60,7 @@ jobs:
           docker run --rm -v "$PWD/lattice-fabric/infra/egress/opa:/policy:ro" openpolicyagent/opa:1.23.3-envoy test -v /policy
       - name: Validate rate-limit Compose and policy
         run: |
+          python -m pip install PyYAML==6.0.2
           docker compose -f lattice-fabric/infra/egress/compose.yaml config --quiet
           python - <<'PY'
           import yaml
