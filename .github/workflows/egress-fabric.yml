@@ -7,6 +7,7 @@ on:
       - "lattice-fabric/infra/egress/**"
       - "lattice-fabric/infra/nats/**"
       - "lattice-fabric/infra/opentofu/**"
+      - "lattice-fabric/db/**"
       - "lattice-fabric/spec/SettlementBuffer.*"
       - ".github/workflows/egress-fabric.yml"
   pull_request:
@@ -14,6 +15,7 @@ on:
       - "lattice-fabric/infra/egress/**"
       - "lattice-fabric/infra/nats/**"
       - "lattice-fabric/infra/opentofu/**"
+      - "lattice-fabric/db/**"
       - "lattice-fabric/spec/SettlementBuffer.*"
       - ".github/workflows/egress-fabric.yml"
 
@@ -23,6 +25,20 @@ permissions:
 jobs:
   validate:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: kalki_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d kalki_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@v4
       - uses: opentofu/setup-opentofu@v1
@@ -45,19 +61,29 @@ jobs:
             -c /work/lattice-fabric/infra/nats/jetstream.conf -t
       - name: Validate JetStream JSON profiles
         run: |
-          python -m json.tool lattice-fabric/infra/nats/egress-events.stream.json >/dev/null
-          python -m json.tool lattice-fabric/infra/nats/egress-worker.consumer.json >/dev/null
+          python -m json.tool lattice-fabric/infra/nats/egress-stream.json >/dev/null
+          python -m json.tool lattice-fabric/infra/nats/consumers/scrape-consumer.json >/dev/null
+          python -m json.tool lattice-fabric/infra/nats/consumers/api-consumer.json >/dev/null
+          python -m json.tool lattice-fabric/infra/nats/consumers/webhook-consumer.json >/dev/null
+          python -m json.tool lattice-fabric/infra/nats/consumers/inbound-webhook-consumer.json >/dev/null
+      - name: Apply and exercise PostgreSQL admission ledger
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+          export PGHOST=127.0.0.1 PGPORT=5432 PGUSER=postgres PGPASSWORD=postgres PGDATABASE=kalki_test
+          psql -v ON_ERROR_STOP=1 -f lattice-fabric/db/migrations/0001_execution_ledger.sql
+          psql -v ON_ERROR_STOP=1 -f lattice-fabric/db/tests/0001_execution_ledger_test.sql
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "21"
-      - name: Download TLA+ model checker
+      - name: Download pinned TLA+ 1.8.0 model checker
         run: |
           curl --fail --location --silent --show-error \
             https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar \
-            --output "$RUNNER_TEMP/tla2tools.jar"
+            --output /tmp/tla2tools.jar
+          echo "1c51072ec63f25eeb1fc23c2b069f960c8f5b225  /tmp/tla2tools.jar" | sha1sum -c -
       - name: Model-check settlement buffer
-        run: |
-          java -cp "$RUNNER_TEMP/tla2tools.jar" tlc2.TLC \
-            -config lattice-fabric/spec/SettlementBuffer.cfg \
-            lattice-fabric/spec/SettlementBuffer.tla
+        env:
+          TLA2TOOLS_JAR: /tmp/tla2tools.jar
+        run: bash ./lattice-fabric/scripts/verify-settlement.sh
