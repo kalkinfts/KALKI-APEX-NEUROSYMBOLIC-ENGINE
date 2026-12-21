@@ -9,6 +9,7 @@ import json
 import re
 import stat
 import subprocess
+import tempfile
 import sys
 import time
 import uuid
@@ -95,10 +96,18 @@ def main() -> int:
         "." +
         b64url(json.dumps(claims, separators=(",", ":"), sort_keys=True).encode())
     ).encode("ascii")
-    signature = subprocess.run(
-        ["openssl", "pkeyutl", "-sign", "-inkey", str(args.private_key), "-rawin"],
-        input=signing_input, check=True, capture_output=True
-    ).stdout
+    with tempfile.TemporaryDirectory(prefix="kalki-egress-sign-") as temp_dir:
+        message_file = Path(temp_dir) / "signing-input"
+        signature_file = Path(temp_dir) / "signature"
+        message_file.write_bytes(signing_input)
+        subprocess.run(
+            [
+                "openssl", "pkeyutl", "-sign", "-inkey", str(args.private_key),
+                "-rawin", "-in", str(message_file), "-out", str(signature_file)
+            ],
+            check=True, capture_output=True
+        )
+        signature = signature_file.read_bytes()
     sys.stdout.write(signing_input.decode("ascii") + "." + b64url(signature) + "\n")
     return 0
 
