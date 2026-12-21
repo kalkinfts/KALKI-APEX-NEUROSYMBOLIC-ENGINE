@@ -308,7 +308,7 @@ func TestSignedEnvelopePreservesExactPayloadBytes(t *testing.T) {
 		Auth: EventAuth{Algorithm: "HMAC-SHA256", KeyID: "unit-test-key"},
 	}
 	event.Auth.Signature = eventEnvelopeSignature(secret, event)
-	encoded, err := json.Marshal(event)
+	encoded, err := event.MarshalJSON()
 	if err != nil {
 		t.Fatal(err)
 	}
