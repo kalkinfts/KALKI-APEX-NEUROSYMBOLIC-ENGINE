@@ -59,6 +59,21 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/work:ro" nats:2.10.26-alpine \
             -c /work/lattice-fabric/infra/nats/jetstream.conf -t
+      - name: Install contract schema validators
+        run: python -m pip install jsonschema==4.23.0 PyYAML==6.0.2
+      - name: Verify pinned KALKI contract schema
+        run: |
+          python - <<'PY'
+          import hashlib, json, yaml
+          from pathlib import Path
+          manifest = yaml.safe_load(Path("KALKI-FABRIC-MANIFEST.yaml").read_text())
+          raw = Path(manifest["conformance"]["schema_path"]).read_bytes()
+          assert hashlib.sha256(raw).hexdigest() == manifest["contract"]["schema_sha256"]
+          schema = json.loads(raw)
+          from jsonschema import Draft202012Validator
+          Draft202012Validator.check_schema(schema)
+          assert schema["properties"]["schema_version"]["const"] == manifest["contract"]["version"]
+          PY
       - name: Validate JetStream JSON profiles
         run: |
           python -m json.tool lattice-fabric/infra/nats/egress-stream.json >/dev/null
