@@ -4,8 +4,8 @@
   "plugins": [{
     "type": "bridge",
     "bridge": "br-kalki-egress",
-    "isGateway": true,
-    "isDefaultGateway": true,
+    "isGateway": false,
+    "isDefaultGateway": false,
     "ipMasq": false,
     "hairpinMode": false,
     "ipam": {
