@@ -55,6 +55,48 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/work:ro" envoyproxy/envoy:v1.40.2 \
             --mode validate -c /work/lattice-fabric/infra/egress/envoy.yaml
+      - name: Validate OPA policy and JWT authorization tests
+        run: |
+          docker run --rm -v "$PWD/lattice-fabric/infra/egress/opa:/policy:ro" openpolicyagent/opa:1.23.3-envoy test -v /policy
+      - name: Validate rate-limit Compose and policy
+        run: |
+          docker compose -f lattice-fabric/infra/egress/compose.yaml config --quiet
+          python - <<'PY'
+          import yaml
+          from pathlib import Path
+          cfg = yaml.safe_load(Path("lattice-fabric/infra/egress/ratelimit/config.yaml").read_text())
+          assert cfg["domain"] == "kalki-egress"
+          assert cfg["descriptors"][0]["rate_limit"]["requests_per_unit"] == 100
+          assert cfg["descriptors"][0]["descriptors"][0]["rate_limit"]["requests_per_unit"] == 20
+          assert cfg["descriptors"][1]["rate_limit"]["requests_per_unit"] == 200
+          PY
+      - name: Exercise Ed25519 key and scoped token tooling
+        run: |
+          tmpdir="$(mktemp -d)"
+          bash lattice-fabric/infra/egress/generate-ed25519-keypair.sh "$tmpdir/keys" "$tmpdir/data.json"
+          token="$(python3 lattice-fabric/infra/egress/mint-egress-token.py --private-key "$tmpdir/keys/egress-signing-private.pem" --tenant ci-tenant --subject ci-worker --host example.org --method GET --port 443)"
+          python3 - "$token" "$tmpdir/keys/egress-signing-public.pem" "$tmpdir/data.json" <<'PY'
+          import base64, json, subprocess, sys, tempfile
+          from pathlib import Path
+          token, public_key, data_path = sys.argv[1:]
+          header, payload, signature = token.split(".")
+          decode = lambda value: base64.urlsafe_b64decode(value + "=" * ((4 - len(value) % 4) % 4))
+          claims = json.loads(decode(payload))
+          assert claims["tenant_id"] == "ci-tenant"
+          assert claims["hosts"] == ["example.org"]
+          assert claims["ports"] == [443]
+          data = json.loads(Path(data_path).read_text())
+          assert len(data["jwt"]["jwks"]["keys"]) == 1
+          with tempfile.TemporaryDirectory() as directory:
+              message = Path(directory) / "message"
+              sig = Path(directory) / "signature"
+              message.write_text(header + "." + payload)
+              sig.write_bytes(decode(signature))
+              subprocess.run([
+                  "openssl", "pkeyutl", "-verify", "-pubin", "-inkey", public_key,
+                  "-rawin", "-in", str(message), "-sigfile", str(sig)
+              ], check=True)
+          PY
       - name: Validate NATS server configuration
         run: |
           docker run --rm -v "$PWD:/work:ro" nats:2.10.26-alpine \
