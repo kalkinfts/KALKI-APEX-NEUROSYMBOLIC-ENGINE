@@ -9,6 +9,7 @@ Type=oneshot
 RemainAfterExit=yes
 WorkingDirectory=/opt/kalki/egress
 ExecStart=/usr/bin/docker compose -f /opt/kalki/egress/compose.yaml up -d
+ExecStartPost=/usr/bin/python3 /opt/kalki/egress/wait-control-plane.py
 ExecStop=/usr/bin/docker compose -f /opt/kalki/egress/compose.yaml down
 TimeoutStartSec=120s
 TimeoutStopSec=60s
