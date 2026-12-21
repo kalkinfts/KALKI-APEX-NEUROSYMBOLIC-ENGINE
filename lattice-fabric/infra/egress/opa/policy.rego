@@ -3,11 +3,7 @@ package envoy.authz
 import rego.v1
 import input.attributes.request.http as http
 
-default allow := {
-  "allowed": false,
-  "http_status": 403,
-  "body": "egress policy denied"
-}
+default allow := false
 
 verified_claims := claims if {
   authorization := http.headers.authorization
@@ -34,12 +30,12 @@ port := to_number(authority_parts[1]) if {
 
 port := 443 if {
   count(authority_parts) == 1
-  http.scheme == "https"
+  http.headers[":scheme"] == "https"
 }
 
 port := 80 if {
   count(authority_parts) == 1
-  http.scheme == "http"
+  http.headers[":scheme"] == "http"
 }
 
 valid_host if {
@@ -58,30 +54,17 @@ scheme_and_port_allowed if {
 
 scheme_and_port_allowed if {
   http.method != "CONNECT"
-  http.scheme == "https"
+  http.headers[":scheme"] == "https"
   port == 443
 }
 
 scheme_and_port_allowed if {
   http.method != "CONNECT"
-  http.scheme == "http"
+  http.headers[":scheme"] == "http"
   port == 80
 }
 
-allow := {
-  "allowed": true,
-  "headers": {
-    "x-kalki-tenant": verified_claims.tenant_id,
-    "x-kalki-destination": host,
-    "x-kalki-policy-id": "kalki-egress-v1"
-  },
-  "request_headers_to_remove": [
-    "authorization",
-    "x-kalki-tenant",
-    "x-kalki-destination",
-    "x-kalki-policy-id"
-  ]
-} if {
+allow if {
   verified_claims.tenant_id != ""
   verified_claims.sub != ""
   verified_claims.jti != ""
@@ -96,3 +79,28 @@ allow := {
   port == 80 or port == 443
   scheme_and_port_allowed
 }
+
+headers := {
+  "x-kalki-tenant": verified_claims.tenant_id,
+  "x-kalki-destination": host,
+  "x-kalki-policy-id": "kalki-egress-v1"
+} if allow
+
+request_headers_to_remove := [
+  "authorization",
+  "x-kalki-tenant",
+  "x-kalki-destination",
+  "x-kalki-policy-id"
+] if allow
+
+result := {
+  "allowed": true,
+  "headers": headers,
+  "request_headers_to_remove": request_headers_to_remove
+} if allow
+
+result := {
+  "allowed": false,
+  "http_status": 403,
+  "body": "egress policy denied"
+} if not allow
