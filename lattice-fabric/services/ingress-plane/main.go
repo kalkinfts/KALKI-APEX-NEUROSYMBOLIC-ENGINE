@@ -232,7 +232,7 @@ func signature(secret []byte, timestamp, tenant, key string, body []byte) string
 }
 
 func eventUUID(tenant, key string) string {
-	sum := sha256.Sum256([]byte(tenant + " " + key))
+	sum := sha256.Sum256([]byte(tenant + "\x00" + key))
 	b := append([]byte(nil), sum[:16]...)
 	b[6] = (b[6] & 0x0f) | 0x80
 	b[8] = (b[8] & 0x3f) | 0x80
@@ -241,7 +241,7 @@ func eventUUID(tenant, key string) string {
 
 func shardForKey(secret []byte, tenant, key string) int16 {
 	mac := hmac.New(sha256.New, secret)
-	_, _ = mac.Write([]byte(tenant + " " + key))
+	_, _ = mac.Write([]byte(tenant + "\x00" + key))
 	return int16(mac.Sum(nil)[0] % 64)
 }
 
@@ -693,8 +693,7 @@ func main() {
 	mux.HandleFunc("/healthz",func(w http.ResponseWriter,r *http.Request){
 		if p.nc.Status()!=nats.CONNECTED { http.Error(w,"nats unavailable",503); return }
 		if err:=p.db.Ping(r.Context()); err!=nil { http.Error(w,"postgres unavailable",503); return }
-		w.WriteHeader(http.StatusOK); _,_=w.Write([]byte("ok
-"))
+		w.WriteHeader(http.StatusOK); _,_=w.Write([]byte("ok\n"))
 	})
 	mux.HandleFunc("/v1/events",p.webhook)
 	server:=&http.Server{Addr:cfg.HTTPAddr,Handler:mux,ReadHeaderTimeout:3*time.Second,ReadTimeout:10*time.Second,WriteTimeout:10*time.Second,IdleTimeout:60*time.Second,MaxHeaderBytes:16<<10}
