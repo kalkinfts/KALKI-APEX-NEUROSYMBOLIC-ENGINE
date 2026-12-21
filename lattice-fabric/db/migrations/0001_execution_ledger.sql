@@ -130,8 +130,9 @@ $$;
 CREATE OR REPLACE FUNCTION settle_execution(
     p_tenant UUID, p_key TEXT, p_result_hash BYTEA, p_result JSONB
 ) RETURNS TEXT LANGUAGE plpgsql AS $$
-DECLARE reservation capacity_reservations%ROWTYPE;
-DECLARE existing_result_hash BYTEA;
+DECLARE
+    reservation capacity_reservations%ROWTYPE;
+    existing_result_hash BYTEA;
 BEGIN
     IF octet_length(p_result_hash) <> 32 THEN
         RAISE EXCEPTION 'INVALID_RESULT_HASH' USING ERRCODE = '22023';
