@@ -17,7 +17,7 @@ BEGIN
     outcome := admit_and_stage(
         tenant, 'idem-key-000000000001', event_one, payload_hash,
         '{"task":"test"}'::jsonb, 1::bigint, 0::smallint, 'egress.api.test',
-        '{"schema_version":"1.0.0","event_type":"egress.api.requested"}'::jsonb
+        convert_to('{"schema_version":"1.0.0","event_type":"egress.api.requested"}', 'UTF8')
     );
     IF outcome <> 'ADMITTED' THEN
         RAISE EXCEPTION 'expected ADMITTED, got %', outcome;
@@ -31,7 +31,7 @@ BEGIN
     outcome := admit_and_stage(
         tenant, 'idem-key-000000000001', event_one, payload_hash,
         '{"task":"test"}'::jsonb, 1::bigint, 0::smallint, 'egress.api.test',
-        '{"schema_version":"1.0.0","event_type":"egress.api.requested"}'::jsonb
+        convert_to('{"schema_version":"1.0.0","event_type":"egress.api.requested"}', 'UTF8')
     );
     IF outcome <> 'DUPLICATE_NOOP' THEN
         RAISE EXCEPTION 'expected duplicate no-op, got %', outcome;
@@ -41,7 +41,7 @@ BEGIN
         PERFORM admit_and_stage(
             tenant, 'idem-key-000000000001', event_one,
             decode(repeat('ee', 32), 'hex'), '{"task":"tampered"}'::jsonb,
-            1::bigint, 0::smallint, 'egress.api.test', '{"schema_version":"1.0.0"}'::jsonb
+            1::bigint, 0::smallint, 'egress.api.test', convert_to('{"schema_version":"1.0.0"}', 'UTF8')
         );
         RAISE EXCEPTION 'expected idempotency payload mismatch' USING ERRCODE = 'P0003';
     EXCEPTION WHEN SQLSTATE '22000' THEN
@@ -52,7 +52,7 @@ BEGIN
         PERFORM admit_and_stage(
             tenant, 'idem-key-000000000002', event_two,
             decode(repeat('ff', 32), 'hex'), '{"task":"over-capacity"}'::jsonb,
-            1::bigint, 0::smallint, 'egress.api.test', '{"schema_version":"1.0.0"}'::jsonb
+            1::bigint, 0::smallint, 'egress.api.test', convert_to('{"schema_version":"1.0.0"}', 'UTF8')
         );
         RAISE EXCEPTION 'expected capacity rejection' USING ERRCODE = 'P0003';
     EXCEPTION WHEN SQLSTATE 'P0001' THEN
