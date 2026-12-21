@@ -360,4 +360,8 @@ func TestValidateJSONRejectsDuplicateKeysAndInvalidUTF8(t *testing.T) {
 	if err := validateJSONNoDuplicateKeys([]byte("{\"nested\":{\"role\":\"reader\"},\"n\":9007199254740993}")); err != nil {
 		t.Fatalf("valid unique-key JSON rejected: %v", err)
 	}
+	deep := []byte(strings.Repeat("{\"x\":", 130) + "true" + strings.Repeat("}", 130))
+	if err := validateJSONNoDuplicateKeys(deep); err == nil {
+		t.Fatal("excessive JSON nesting was not rejected")
+	}
 }
