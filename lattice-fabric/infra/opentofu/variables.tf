@@ -97,12 +97,14 @@ variable "advertised_prefixes" {
   default     = []
   description = "RIR-allocated IPv4 prefixes with valid ROAs and upstream authorization."
   validation {
-    condition = (var.routing_mode != "customer_anycast" || length(var.advertised_prefixes) > 0) &&
-      length(var.advertised_prefixes) <= 100 &&
-      alltrue([
+    condition = (
+      (var.routing_mode != "customer_anycast" || length(var.advertised_prefixes) > 0)
+      && length(var.advertised_prefixes) <= 100
+      && alltrue([
         for p in var.advertised_prefixes :
         can(cidrhost(p, 0)) && try(tonumber(split("/", p)[1]) >= 8 && tonumber(split("/", p)[1]) <= 24, false)
       ])
+    )
     error_message = "Customer Anycast requires 1-100 allocated IPv4 prefixes between /8 and /24 with valid ROAs and upstream authorization."
   }
 }
