@@ -1,69 +1,97 @@
-# KALKI Ingress Plane v1
+# KALKI Ingress Plane v2
 
-This service is a bounded, single-node vertical slice for authenticated webhook admission, durable PostgreSQL inbox/outbox storage, NATS JetStream delivery, and host-side gVisor execution.
+This service is the HTTP admission and JetStream worker entry point for the canonical KALKI Execution Fabric ledger. It does not create a parallel database schema.
 
-## State guarantees
+## Canonical state and safety model
 
-- The HTTP handler verifies HMAC-SHA256 over timestamp.tenant.idempotency-key.raw-body, rejects timestamps outside five minutes, and caps request bodies at 1 MiB.
-- The PostgreSQL event row and outbox row are committed in one transaction before HTTP 202 is returned.
-- A unique constraint on (tenant,idempotency_key) makes concurrent retries converge to one durable event.
-- The outbox publisher uses Nats-Msg-Id for broker-side deduplication. A crash after publish but before the database update can cause a later republish; consumers must remain idempotent.
-- The JetStream consumer is durable, pull-based, bounded to 16 fetched messages and 64 pending acknowledgements.
-- PostgreSQL admission is capped at 10,000 unpublished outbox events. Capacity is reserved in the same transaction as the inbox/outbox insert and released only after broker publication is committed. Saturation returns HTTP 503 with Retry-After; the NATS stream independently caps stored data at 10 GiB.
-- The connector receives one read-only input file and one per-job writable output directory. Its OCI spec disables network namespace connectivity, removes Linux capabilities, sets a non-root UID, and applies CPU, memory, PID, file-size, and file-descriptor limits.
-- A failed sandbox execution is retried by JetStream up to five deliveries. Execution is at least once, not exactly once. The connector must be deterministic and side-effect-free; external network access is not provided.
+- The HTTP handler verifies HMAC-SHA256 over timestamp, tenant UUID, idempotency key, and exact raw body. Timestamps outside five minutes are rejected.
+- Tenant identifiers must be UUIDs; idempotency keys must be 16-200 characters. Payloads are JSON objects. Raw bodies are capped below 1 MiB to leave room for the NATS event envelope.
+- \`admit_and_stage()\` atomically inserts the tenant-scoped idempotency row, reserves \`ceil(1.2 × resource_units)\`, and writes the transactional outbox. Duplicate keys with the same payload are no-ops; a different payload returns HTTP 409.
+- \`resource_units\` defaults to 1 and is bounded to 1,000,000. It is a trusted producer cost declaration in this v1; production deployments must derive or validate it from a server-side operation policy rather than trusting arbitrary callers.
+- Operators provision 64 capacity shards per tenant in \`tenant_capacity_shards\`. Capacity is a finite resource budget: settlement consumes actual resource units, releases the unused 20% reservation margin, and never automatically replenishes the budget.
+- The outbox publishes to the canonical \`AI_EGRESS_SUBSTRATE\` stream using the deterministic event UUID as \`Nats-Msg-Id\`. The production stream profile uses three replicas; one-replica bootstrap is permitted only when \`KALKI_ALLOW_DEV_STREAM_BOOTSTRAP=true\` is explicitly set for local/CI.
+- Durable consumer: \`AI_WEBHOOK_INBOUND_V1\`, filter \`webhooks.inbound.>\`, explicit ACK, 60-second ACK wait, max eight deliveries, 64 pending acknowledgements. The worker processes at most 16 messages concurrently.
+- The result is committed through \`settle_execution()\` before JetStream ACK. A redelivery after result commit skips sandbox execution and only retries ACK bookkeeping. \`mark_consumer_acked()\` records the broker ACK after it succeeds.
+- After the delivery ceiling, the ledger becomes \`FAILED\` and the resource reservation is deliberately retained for manual reconciliation. It is not automatically released because an external side effect may have happened before the worker lost its result/ACK path.
+- NATS deduplication is bounded by its duplicate window. Arbitrary external side effects are still at-least-once unless the connector uses its own idempotency key or transactional protocol.
 
-## Required connector image contract
+## Apply the canonical database migration
 
-The administrator must provision KALKI_ROOTFS as an immutable, root-owned root filesystem containing:
+The service no longer auto-applies schema. Apply the one canonical migration before starting it:
 
-- /usr/local/bin/kalki-connector — reviewed executable; it must accept --input PATH --output PATH.
-- /run/kalki/input.json — existing mount target.
-- /run/kalki/out/ — existing mount target directory.
+\`\`\`sh
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f lattice-fabric/db/migrations/0001_execution_ledger.sql
+\`\`\`
+
+Provision capacity for a tenant. This example assigns 1,000 resource units to each of its 64 shards (64,000 total units):
+
+\`\`\`sql
+INSERT INTO tenant_capacity_shards (tenant_id, shard_no, capacity_units)
+SELECT '11111111-1111-4111-8111-111111111111'::uuid, shard_no, 1000
+FROM generate_series(0, 63) AS shard_no;
+\`\`\`
+
+Choose capacity from a real resource budget. \`settled_units\` are cumulative and are not reset automatically. Any replenishment must be an explicit, audited operator action.
+
+## Connector image contract
+
+The administrator must provision \`KALKI_ROOTFS\` as an immutable, root-owned root filesystem containing:
+
+- \`/usr/local/bin/kalki-connector\` — reviewed executable; it must accept \`--input PATH --output PATH\`.
+- \`/run/kalki/input.json\` — existing mount target.
+- \`/run/kalki/out/\` — existing mount target directory.
 
 The connector reads JSON from the input path and writes a JSON result no larger than 1 MiB to the output path. The runtime does not execute webhook-provided commands. Rootfs provenance, connector signatures, and image build reproducibility must be verified by the deployment pipeline before installation.
 
-## Local infrastructure
+The current RunscSandbox still creates an isolated network namespace without attaching the CNI egress bridge. It therefore has no outbound internet access. The separately implemented Envoy/OPA/Valkey egress plane and \`fetch_client.py\` are not yet wired into this worker's CNI lifecycle or token minting. Do not claim that sandbox scraping/API egress is live until that integration and target-host tests pass.
 
-    cd lattice-fabric/infra
-    cp ../.env.example .env
-    # Set POSTGRES_PASSWORD and WEBHOOK_HMAC_SECRET in .env.
-    docker compose --env-file .env up -d postgres nats
+## Local infrastructure and CI
 
-Build and install the service binary:
+Start PostgreSQL and NATS JetStream, apply the canonical migration, and configure the explicit one-replica development bootstrap:
 
-    cd lattice-fabric/services/ingress-plane
-    go test ./...
-    go build -trimpath -ldflags="-s -w" -o /opt/kalki/bin/ingress-plane .
+\`\`\`sh
+cd lattice-fabric/infra
+cp ../.env.example .env
+# Set POSTGRES_PASSWORD and WEBHOOK_HMAC_SECRET in .env.
+docker compose --env-file .env up -d postgres nats
 
-Install the environment file at /etc/kalki/ingress-plane.env with mode 0600. It must include DATABASE_URL, NATS_URL, WEBHOOK_HMAC_SECRET, KALKI_ROOTFS, RUNSC_PATH, RUNSC_STATE_ROOT, and JOB_ROOT. Install infra/kalki-ingress-plane.service into /etc/systemd/system/, then:
+cd ../services/ingress-plane
+export KALKI_ALLOW_DEV_STREAM_BOOTSTRAP=true
+export NATS_EXPECTED_REPLICAS=1
+go test ./...
+go build -trimpath -ldflags="-s -w" -o /opt/kalki/bin/ingress-plane .
+\`\`\`
 
-    sudo systemctl daemon-reload
-    sudo systemctl enable --now kalki-ingress-plane.service
-    sudo systemctl status kalki-ingress-plane.service
+Install the environment file at \`/etc/kalki/ingress-plane.env\` with mode 0600. It must include \`DATABASE_URL\`, \`NATS_URL\`, \`WEBHOOK_HMAC_SECRET\`, \`KALKI_ROOTFS\`, \`RUNSC_PATH\`, \`RUNSC_STATE_ROOT\`, and \`JOB_ROOT\`. Do not set development stream bootstrap on production nodes; provision the three-replica stream from \`lattice-fabric/infra/nats/egress-stream.json\`.
 
 ## Signed request
 
 The signature is lowercase hexadecimal HMAC-SHA256 of the UTF-8 concatenation below, with the exact raw request body appended after the final period:
 
-    unix_timestamp.tenant.idempotency_key.raw_body
+\`\`\`
+unix_timestamp.tenant_uuid.idempotency_key.raw_body
+\`\`\`
 
-Required headers: X-Kalki-Tenant, Idempotency-Key, X-Kalki-Timestamp, and X-Kalki-Signature.
+Required headers: \`X-Kalki-Tenant\`, \`Idempotency-Key\`, \`X-Kalki-Timestamp\`, and \`X-Kalki-Signature\`.
 
-## Known v1 limits
+## Known limits
 
-- One NATS replica and one PostgreSQL instance; no cross-region quorum or HA.
-- One worker loop per process; no horizontal scaling validation.
-- No DLQ workflow or operator replay UI yet. Messages reaching the JetStream delivery ceiling are retained for operator inspection.
-- No multi-tenant key registry or key rotation API; this v1 uses one shared HMAC secret.
+- The ingress service and its current integration test are single-host validated; no cross-region PostgreSQL HA or NATS quorum failure drill is claimed.
+- The TLA+ model proves finite-state safety properties for weighted reservations and modeled partitions; it does not prove code refinement, liveness, or production throughput.
+- The current service uses one shared HMAC secret; no per-tenant key registry or rotation API exists.
 - No TLS termination in this binary. Put it behind a TLS reverse proxy before exposing it beyond loopback.
-- CI runs a real PostgreSQL + NATS JetStream integration test for signed admission, duplicate idempotency, outbox publication, durable consumption, completion, and capacity backpressure. A fake runsc executable verifies the generated OCI isolation policy; CI does not execute a real gVisor kernel or connector rootfs.
-- No 1M-concurrency, zero-loss-under-disk-failure, cross-region HA, or production SLA claim. Benchmark on the target hardware before changing limits.
+- No live CNI attachment or Envoy egress in RunscSandbox yet.
+- No 1M-concurrency, zero-loss-under-disk-failure, cross-region HA, or production SLA claim. Benchmark on target hardware before changing limits.
 
 ## Load test
 
-After deploying the service and configuring a valid connector rootfs, run the authenticated load generator from this module:
+After applying the canonical migration and provisioning sufficient tenant capacity, run:
 
-    go run ./cmd/bench -url http://127.0.0.1:8080/v1/events -secret "$WEBHOOK_HMAC_SECRET" -requests 10000 -concurrency 32 -body-bytes 256
+\`\`\`sh
+go run ./cmd/bench -url http://127.0.0.1:8080/v1/events \\
+  -secret "$WEBHOOK_HMAC_SECRET" \\
+  -tenant "11111111-1111-4111-8111-111111111111" \\
+  -requests 10000 -concurrency 32 -body-bytes 256
+\`\`\`
 
-The command reports accepted requests, failures, achieved requests/second, and p50/p95/p99 HTTP latency. It is an open-loop-free concurrency test (fixed worker count), not a million-connection benchmark. Run it on the actual target host, preserve the exact hardware/kernel/NATS/PostgreSQL/gVisor versions, and collect CPU, memory, disk latency, queue depth, and redelivery metrics. Increase concurrency only after the previous run shows stable p99 latency and bounded backlog.
+The command reports accepted requests, failures, achieved requests/second, and p50/p95/p99 HTTP latency. It is a fixed-worker concurrency test, not a million-connection benchmark. Run it on the actual target host, preserve the exact hardware/kernel/NATS/PostgreSQL/gVisor versions, and collect CPU, memory, disk latency, queue depth, and redelivery metrics. Increase concurrency only after the previous run shows stable p99 latency and bounded backlog.
