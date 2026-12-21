@@ -98,8 +98,12 @@ def build_request(
         raise ValueError("request body exceeds the 1 MiB limit")
 
     safe_headers: dict[str, str] = {}
+    seen_header_names: set[str] = set()
     for name, value in headers.items():
         lower = name.lower()
+        if lower in seen_header_names:
+            raise ValueError(f"duplicate case-insensitive header: {name}")
+        seen_header_names.add(lower)
         if (
             not HEADER_NAME.fullmatch(name)
             or lower in BLOCKED_HEADERS
