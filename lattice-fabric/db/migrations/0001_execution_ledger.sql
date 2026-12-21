@@ -22,7 +22,9 @@ CREATE TABLE IF NOT EXISTS webhook_settlement (
     resource_units BIGINT NOT NULL CHECK (resource_units > 0),
     shard_no SMALLINT NOT NULL CHECK (shard_no BETWEEN 0 AND 63),
     status TEXT NOT NULL DEFAULT 'ADMITTED'
-        CHECK (status IN ('ADMITTED', 'PUBLISHED', 'EXECUTED', 'ACKED', 'FAILED')),
+        CHECK (status IN ('ADMITTED', 'PUBLISHED', 'EXECUTING', 'EXECUTED', 'ACKED', 'FAILED')),
+    lease_owner TEXT,
+    lease_expires_at TIMESTAMPTZ,
     failure_reason TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
@@ -30,7 +32,13 @@ CREATE TABLE IF NOT EXISTS webhook_settlement (
     UNIQUE (tenant_id, event_id)
 ) PARTITION BY HASH (tenant_id);
 
-DO $$
+ALTER TABLE webhook_settlement ADD COLUMN IF NOT EXISTS lease_owner TEXT;
+ALTER TABLE webhook_settlement ADD COLUMN IF NOT EXISTS lease_expires_at TIMESTAMPTZ;
+ALTER TABLE webhook_settlement DROP CONSTRAINT IF EXISTS webhook_settlement_status_check;
+ALTER TABLE webhook_settlement ADD CONSTRAINT webhook_settlement_status_check
+    CHECK (status IN ('ADMITTED', 'PUBLISHED', 'EXECUTING', 'EXECUTED', 'ACKED', 'FAILED'));
+
+DO $
 DECLARE part INTEGER;
 BEGIN
     FOR part IN 0..15 LOOP
@@ -134,13 +142,45 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION claim_execution(
+    p_tenant UUID, p_key TEXT, p_worker TEXT, p_lease_seconds INTEGER DEFAULT 60
+) RETURNS BOOLEAN LANGUAGE plpgsql AS $$
+DECLARE claimed BOOLEAN;
+BEGIN
+    IF p_worker IS NULL OR length(trim(p_worker)) = 0 OR length(p_worker) > 128
+       OR p_lease_seconds < 30 OR p_lease_seconds > 120 THEN
+        RAISE EXCEPTION 'INVALID_EXECUTION_LEASE' USING ERRCODE = '22023';
+    END IF;
+
+    UPDATE webhook_settlement
+       SET status = 'EXECUTING',
+           lease_owner = p_worker,
+           lease_expires_at = clock_timestamp() + make_interval(secs => p_lease_seconds),
+           updated_at = clock_timestamp()
+     WHERE tenant_id = p_tenant
+       AND idempotency_key = p_key
+       AND (
+           status = 'PUBLISHED'
+           OR (status = 'EXECUTING' AND lease_expires_at <= clock_timestamp())
+       )
+    RETURNING TRUE INTO claimed;
+
+    IF NOT FOUND THEN
+        RETURN FALSE;
+    END IF;
+    RETURN claimed;
+END;
+$$;
+
 CREATE OR REPLACE FUNCTION settle_execution(
-    p_tenant UUID, p_key TEXT, p_result_hash BYTEA, p_result JSONB
+    p_tenant UUID, p_key TEXT, p_worker TEXT, p_result_hash BYTEA, p_result JSONB
 ) RETURNS TEXT LANGUAGE plpgsql AS $$
 DECLARE
     reservation capacity_reservations%ROWTYPE;
     existing_result_hash BYTEA;
     current_status TEXT;
+    current_lease_owner TEXT;
+    current_lease_expires_at TIMESTAMPTZ;
 BEGIN
     IF octet_length(p_result_hash) <> 32 THEN
         RAISE EXCEPTION 'INVALID_RESULT_HASH' USING ERRCODE = '22023';
@@ -154,7 +194,8 @@ BEGIN
         RAISE EXCEPTION 'RESERVATION_NOT_FOUND' USING ERRCODE = 'P0002';
     END IF;
 
-    SELECT status INTO current_status
+    SELECT status, lease_owner, lease_expires_at
+      INTO current_status, current_lease_owner, current_lease_expires_at
       FROM webhook_settlement
      WHERE tenant_id = p_tenant AND idempotency_key = p_key
      FOR UPDATE;
@@ -175,8 +216,11 @@ BEGIN
         RETURN 'DUPLICATE_NOOP';
     END IF;
 
-    IF current_status <> 'PUBLISHED' THEN
-        RAISE EXCEPTION 'EXECUTION_NOT_PUBLISHED' USING ERRCODE = 'P0001';
+    IF current_status <> 'EXECUTING'
+       OR current_lease_owner IS DISTINCT FROM p_worker
+       OR current_lease_expires_at IS NULL
+       OR current_lease_expires_at <= clock_timestamp() THEN
+        RAISE EXCEPTION 'EXECUTION_LEASE_NOT_OWNED' USING ERRCODE = 'P0001';
     END IF;
     IF reservation.released_at IS NOT NULL THEN
         RAISE EXCEPTION 'RELEASED_RESERVATION_WITHOUT_RESULT' USING ERRCODE = 'P0001';
@@ -198,7 +242,9 @@ BEGIN
 
     UPDATE capacity_reservations SET released_at = clock_timestamp()
      WHERE tenant_id = p_tenant AND idempotency_key = p_key;
-    UPDATE webhook_settlement SET status = 'EXECUTED', updated_at = clock_timestamp()
+    UPDATE webhook_settlement
+       SET status = 'EXECUTED', lease_owner = NULL, lease_expires_at = NULL,
+           updated_at = clock_timestamp()
      WHERE tenant_id = p_tenant AND idempotency_key = p_key;
     RETURN 'SETTLED';
 END;
@@ -264,10 +310,15 @@ BEGIN
     UPDATE webhook_settlement s
        SET status = 'FAILED',
            failure_reason = left(COALESCE(p_reason, 'terminal worker failure'), 2048),
+           lease_owner = NULL,
+           lease_expires_at = NULL,
            updated_at = clock_timestamp()
      WHERE s.tenant_id = p_tenant
        AND s.idempotency_key = p_key
-       AND s.status = 'PUBLISHED'
+       AND (
+           s.status = 'PUBLISHED'
+           OR (s.status = 'EXECUTING' AND s.lease_expires_at <= clock_timestamp())
+       )
        AND NOT EXISTS (
            SELECT 1 FROM settlement_results r
             WHERE r.tenant_id = s.tenant_id
