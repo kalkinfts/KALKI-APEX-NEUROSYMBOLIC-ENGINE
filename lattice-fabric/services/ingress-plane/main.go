@@ -861,7 +861,7 @@ func (p *Plane) processEvent(ctx context.Context,sandbox Sandbox,msg *nats.Msg) 
 	var status, storedEventID string
 	var storedPayloadHash []byte
 	var payloadMatches bool
-	err = p.db.QueryRow(ctx,
+	err := p.db.QueryRow(ctx,
 		"SELECT status,event_id::text,payload_hash,payload=$3::jsonb FROM webhook_settlement WHERE tenant_id=$1::uuid AND idempotency_key=$2",
 		e.Tenant, e.IdempotencyKey, string(e.Payload),
 	).Scan(&status, &storedEventID, &storedPayloadHash, &payloadMatches)
