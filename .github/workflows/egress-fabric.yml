@@ -128,6 +128,20 @@ jobs:
           python -m json.tool lattice-fabric/infra/nats/consumers/api-consumer.json >/dev/null
           python -m json.tool lattice-fabric/infra/nats/consumers/webhook-consumer.json >/dev/null
           python -m json.tool lattice-fabric/infra/nats/consumers/inbound-webhook-consumer.json >/dev/null
+          python - <<'PY'
+          import json, re
+          from pathlib import Path
+          stream = json.loads(Path("lattice-fabric/infra/nats/egress-stream.json").read_text())
+          assert stream["num_replicas"] == 3
+          assert stream["max_consumers"] >= 64
+          assert stream["max_msgs"] >= 1_200_000
+          assert stream["max_bytes"] >= 10 * 1024**3
+          assert stream["max_msg_size"] >= 2 * 1024**2
+          assert stream["duplicate_window"] >= 300 * 10**9
+          assert stream["discard"] == "new" and stream["deny_delete"] and stream["deny_purge"]
+          server = Path("lattice-fabric/infra/nats/jetstream.conf").read_text()
+          assert re.search(r"max_payload:\s*2097152", server)
+          PY
       - name: Validate host egress firewall syntax
         run: |
           sudo apt-get update
