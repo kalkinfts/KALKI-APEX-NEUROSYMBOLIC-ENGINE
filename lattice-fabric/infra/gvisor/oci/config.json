@@ -4,7 +4,7 @@
     "terminal": false,
     "user": { "uid": 65534, "gid": 65534 },
     "args": ["/usr/local/bin/ai-worker"],
-    "env": ["PATH=/usr/local/bin:/usr/bin:/bin", "HTTP_PROXY=http://10.203.0.1:15001", "HTTPS_PROXY=http://10.203.0.1:15001", "ALL_PROXY=http://10.203.0.1:15001", "http_proxy=http://10.203.0.1:15001", "https_proxy=http://10.203.0.1:15001", "all_proxy=http://10.203.0.1:15001", "NO_PROXY=", "no_proxy="],
+    "env": ["PATH=/usr/local/bin:/usr/bin:/bin", "KALKI_EGRESS_PROXY=http://10.203.0.1:15001"],
     "cwd": "/",
     "noNewPrivileges": true,
     "capabilities": { "bounding": [], "effective": [], "inheritable": [], "permitted": [], "ambient": [] },
