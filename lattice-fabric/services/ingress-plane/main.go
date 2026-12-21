@@ -49,6 +49,7 @@ var dnsLabelPattern = regexp.MustCompile("^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
 
 type Config struct {
 	DatabaseURL          string
+	WebhookKeyID         string
 	NATSURL              string
 	Secret               []byte
 	HTTPAddr             string
@@ -65,13 +66,23 @@ type Config struct {
 	EgressTokenTTL       time.Duration
 }
 
+type EventAuth struct {
+	Algorithm string `json:"algorithm"`
+	KeyID     string `json:"key_id"`
+	Signature string `json:"signature"`
+}
+
 type Event struct {
-	ID             string          `json:"id"`
-	Tenant         string          `json:"tenant"`
+	SchemaVersion  string          `json:"schema_version"`
+	ID             string          `json:"event_id"`
 	IdempotencyKey string          `json:"idempotency_key"`
-	ReceivedAt     time.Time       `json:"received_at"`
-	ResourceUnits  int64           `json:"resource_units"`
+	Tenant         string          `json:"tenant_id"`
+	Producer       string          `json:"producer"`
+	EventType      string          `json:"event_type"`
+	OccurredAt     time.Time       `json:"occurred_at"`
+	PayloadHash    string          `json:"payload_sha256"`
 	Payload        json.RawMessage `json:"payload"`
+	Auth           EventAuth       `json:"auth"`
 }
 
 type Plane struct {
@@ -141,6 +152,7 @@ func loadConfig() (Config, error) {
 	}
 	return Config{
 		DatabaseURL: db, NATSURL: natsURL, Secret: []byte(secret),
+		WebhookKeyID: envOr("WEBHOOK_HMAC_KEY_ID", "webhook-hmac-v1"),
 		HTTPAddr: envOr("HTTP_ADDR", "127.0.0.1:8080"),
 		RunscPath: envOr("RUNSC_PATH", "/usr/bin/runsc"),
 		RootFS: rootfs, RunscRoot: envOr("RUNSC_STATE_ROOT", "/var/lib/kalki/runsc"),
@@ -267,59 +279,152 @@ func requestedResourceUnits(body []byte) (int64, error) {
 }
 
 func (p *Plane) webhook(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost { http.Error(w, "method not allowed", http.StatusMethodNotAllowed); return }
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	tenant := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Kalki-Tenant")))
 	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
 	ts := strings.TrimSpace(r.Header.Get("X-Kalki-Timestamp"))
 	sig := strings.TrimSpace(r.Header.Get("X-Kalki-Signature"))
 	if !tenantUUIDPattern.MatchString(tenant) || !idempotencyKeyPattern.MatchString(key) {
-		http.Error(w, "tenant must be a UUID and idempotency key must be 16-200 characters", http.StatusBadRequest); return
+		http.Error(w, "tenant must be a UUID and idempotency key must be 16-200 characters", http.StatusBadRequest)
+		return
 	}
 	unix, err := strconv.ParseInt(ts, 10, 64)
-	if err != nil { http.Error(w, "invalid timestamp", http.StatusUnauthorized); return }
+	if err != nil || strconv.FormatInt(unix, 10) != ts {
+		http.Error(w, "invalid canonical Unix timestamp", http.StatusUnauthorized)
+		return
+	}
 	delta := time.Since(time.Unix(unix, 0))
-	if delta > signatureWindow || delta < -signatureWindow { http.Error(w, "signature timestamp outside allowed window", http.StatusUnauthorized); return }
+	if delta > signatureWindow || delta < -signatureWindow {
+		http.Error(w, "signature timestamp outside allowed window", http.StatusUnauthorized)
+		return
+	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxPayloadBytes))
-	if err != nil { http.Error(w, "payload exceeds the 1 MiB envelope budget or cannot be read", http.StatusRequestEntityTooLarge); return }
-	if !json.Valid(body) { http.Error(w, "body must be valid JSON", http.StatusBadRequest); return }
+	if err != nil {
+		http.Error(w, "payload exceeds the 1 MiB envelope budget or cannot be read", http.StatusRequestEntityTooLarge)
+		return
+	}
+	if !json.Valid(body) {
+		http.Error(w, "body must be valid JSON", http.StatusBadRequest)
+		return
+	}
 	units, err := requestedResourceUnits(body)
-	if err != nil { http.Error(w, err.Error(), http.StatusBadRequest); return }
-	expected, err := hex.DecodeString(signature(p.cfg.Secret, ts, tenant, key, body))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	expectedSignature := signature(p.cfg.Secret, ts, tenant, key, body)
+	expected, err := hex.DecodeString(expectedSignature)
 	actual, decodeErr := hex.DecodeString(sig)
-	if err != nil || decodeErr != nil || !hmac.Equal(expected, actual) { http.Error(w, "invalid signature", http.StatusUnauthorized); return }
+	if err != nil || decodeErr != nil || !hmac.Equal(expected, actual) {
+		http.Error(w, "invalid signature", http.StatusUnauthorized)
+		return
+	}
 
 	eventID := eventUUID(tenant, key)
-	event := Event{ID:eventID,Tenant:tenant,IdempotencyKey:key,ReceivedAt:time.Now().UTC(),ResourceUnits:units,Payload:json.RawMessage(body)}
-	envelope, err := json.Marshal(event)
-	if err != nil { http.Error(w, "event envelope encoding failed", http.StatusBadRequest); return }
 	payloadHash := sha256.Sum256(body)
-	shard := shardForKey(p.cfg.Secret,tenant,key)
+	event := Event{
+		SchemaVersion: "1.0.0",
+		ID: eventID,
+		IdempotencyKey: key,
+		Tenant: tenant,
+		Producer: "kalki-ingress-plane",
+		EventType: "webhook.inbound.received",
+		OccurredAt: time.Unix(unix, 0).UTC(),
+		PayloadHash: hex.EncodeToString(payloadHash[:]),
+		Payload: json.RawMessage(body),
+		Auth: EventAuth{
+			Algorithm: "HMAC-SHA256",
+			KeyID: p.cfg.WebhookKeyID,
+			Signature: expectedSignature,
+		},
+	}
+	if _, err = validateEventEnvelope(p.cfg.Secret, p.cfg.WebhookKeyID, event); err != nil {
+		http.Error(w, "canonical event envelope validation failed", http.StatusInternalServerError)
+		return
+	}
+	envelope, err := json.Marshal(event)
+	if err != nil {
+		http.Error(w, "event envelope encoding failed", http.StatusInternalServerError)
+		return
+	}
+	shard := shardForKey(p.cfg.Secret, tenant, key)
 	subject := subjectPrefix + tenant
-	ctx,cancel := context.WithTimeout(r.Context(),3*time.Second); defer cancel()
-	tx,err:=p.db.BeginTx(ctx,pgx.TxOptions{})
-	if err!=nil { http.Error(w,"database unavailable",http.StatusServiceUnavailable); return }
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	tx, err := p.db.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		http.Error(w, "database unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	defer tx.Rollback(ctx)
 	var outcome string
-	err=tx.QueryRow(ctx,"SELECT admit_and_stage($1::uuid,$2,$3::uuid,$4,$5::jsonb,$6,$7,$8,$9::jsonb)",
-		tenant,key,eventID,payloadHash[:],string(body),units,shard,subject,string(envelope)).Scan(&outcome)
-	if err!=nil {
+	err = tx.QueryRow(ctx, "SELECT admit_and_stage($1::uuid,$2,$3::uuid,$4,$5::jsonb,$6,$7,$8,$9::jsonb)",
+		tenant, key, eventID, payloadHash[:], string(body), units, shard, subject, string(envelope)).Scan(&outcome)
+	if err != nil {
 		var pgErr *pgconn.PgError
-		if errors.As(err,&pgErr) {
+		if errors.As(err, &pgErr) {
 			switch pgErr.Message {
 			case "CAPACITY_EXCEEDED":
-				w.Header().Set("Retry-After","1")
-				http.Error(w,"admission backpressure: tenant settlement capacity reached",http.StatusServiceUnavailable); return
+				w.Header().Set("Retry-After", "1")
+				http.Error(w, "admission backpressure: tenant settlement capacity reached", http.StatusServiceUnavailable)
+				return
 			case "IDEMPOTENCY_KEY_PAYLOAD_MISMATCH":
-				http.Error(w,"idempotency key was reused with a different payload",http.StatusConflict); return
+				http.Error(w, "idempotency key was reused with a different payload", http.StatusConflict)
+				return
 			case "INVALID_ADMISSION_INPUT":
-				http.Error(w,"invalid admission input",http.StatusBadRequest); return
+				http.Error(w, "invalid admission input", http.StatusBadRequest)
+				return
 			}
 		}
-		http.Error(w,"durable admission failed",http.StatusServiceUnavailable); return
+		http.Error(w, "durable admission failed", http.StatusServiceUnavailable)
+		return
 	}
-	if err=tx.Commit(ctx); err!=nil { http.Error(w,"durable admission commit failed",http.StatusServiceUnavailable); return }
-	status:="accepted"; if outcome=="DUPLICATE_NOOP" { status="already_accepted" }
-	writeJSON(w,http.StatusAccepted,map[string]string{"event_id":eventID,"status":status})
+	if err = tx.Commit(ctx); err != nil {
+		http.Error(w, "durable admission commit failed", http.StatusServiceUnavailable)
+		return
+	}
+	status := "accepted"
+	if outcome == "DUPLICATE_NOOP" {
+		status = "already_accepted"
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"event_id": eventID, "status": status})
+}
+
+func validateEventEnvelope(secret []byte, keyID string, e Event) ([]byte, error) {
+	if e.SchemaVersion != "1.0.0" || e.Producer != "kalki-ingress-plane" ||
+		e.EventType != "webhook.inbound.received" {
+		return nil, errors.New("unsupported canonical event identity")
+	}
+	if !tenantUUIDPattern.MatchString(e.Tenant) || !idempotencyKeyPattern.MatchString(e.IdempotencyKey) ||
+		e.ID != eventUUID(e.Tenant, e.IdempotencyKey) || e.OccurredAt.IsZero() {
+		return nil, errors.New("canonical event identifiers or timestamp are invalid")
+	}
+	if e.Auth.Algorithm != "HMAC-SHA256" || keyID == "" || e.Auth.KeyID != keyID {
+		return nil, errors.New("canonical event authentication metadata is invalid")
+	}
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal(e.Payload, &payload); err != nil || payload == nil {
+		return nil, errors.New("canonical event payload must be a JSON object")
+	}
+	if _, err := requestedResourceUnits(e.Payload); err != nil {
+		return nil, err
+	}
+	payloadHash := sha256.Sum256(e.Payload)
+	if e.PayloadHash != hex.EncodeToString(payloadHash[:]) {
+		return nil, errors.New("canonical event payload digest mismatch")
+	}
+	expected, err := hex.DecodeString(signature(secret, strconv.FormatInt(e.OccurredAt.Unix(), 10), e.Tenant, e.IdempotencyKey, e.Payload))
+	if err != nil {
+		return nil, errors.New("canonical event signature generation failed")
+	}
+	actual, err := hex.DecodeString(e.Auth.Signature)
+	if err != nil || !hmac.Equal(expected, actual) {
+		return nil, errors.New("canonical event signature verification failed")
+	}
+	return payloadHash[:], nil
 }
 
 func writeJSON(w http.ResponseWriter,status int,v any) {
