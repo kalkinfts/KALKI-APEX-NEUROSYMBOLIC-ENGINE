@@ -33,9 +33,12 @@ port := 443 if {
 }
 
 valid_host if {
-  regex.match("^[a-z0-9][a-z0-9.-]*[a-z0-9]$", host)
+  labels := split(host, ".")
+  count(labels) >= 2
+  every label in labels {
+    regex.match("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", label)
+  }
   regex.match("[a-z]", host)
-  not contains(host, "..")
   not endswith(host, ".local")
   not endswith(host, ".internal")
   not endswith(host, ".localhost")
