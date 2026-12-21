@@ -30,6 +30,10 @@ static_resources:
                             - request_headers:
                                 header_name: ":authority"
                                 descriptor_key: destination
+                        - actions:
+                            - request_headers:
+                                header_name: ":authority"
+                                descriptor_key: destination
                       routes:
                         - match:
                             prefix: "/"
