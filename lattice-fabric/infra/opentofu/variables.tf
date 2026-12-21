@@ -23,15 +23,6 @@ variable "customer_anycast_ipv4" {
     error_message = "customer_anycast requires an IPv4 address contained in advertised_prefixes."
   }
 }
-variable "enable_equinix_bgp" {
-  description = "Create sessions on existing Equinix Metal devices; does not provision devices or configure BIRD/FRR."
-  type        = bool
-  default     = false
-}
-variable "equinix_metal_device_ids" {
-  description = "Map of stable edge names to existing Equinix Metal device IDs."
-  type        = map(string)
-  default     = {}
   validation {
     condition     = !var.enable_equinix_bgp || length(var.equinix_metal_device_ids) > 0
     error_message = "Provide existing Equinix Metal device IDs when enable_equinix_bgp is true."
