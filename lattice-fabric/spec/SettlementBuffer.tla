@@ -1,109 +1,166 @@
 ---------------- MODULE SettlementBuffer ----------------
-EXTENDS Naturals, FiniteSets, TLC
+EXTENDS Naturals, FiniteSets, Sequences
 
-CONSTANTS
-    Jobs,
-    Amount,
-    InitialCapacity
+CONSTANTS BaseCapacity, RequestIds
 
 ASSUME
-    Jobs # {} /\
-    Amount \in [Jobs -> Nat] /\
-    \A j \in Jobs : Amount[j] > 0 /\
-    InitialCapacity \in Nat
+    BaseCapacity \in Nat /\ BaseCapacity > 0 /\
+    RequestIds # {}
 
-Buffer(x) == (6 * x + 4) \div 5
+BufferLimit == (6 * BaseCapacity + 4) \div 5
+LowWatermark == (4 * BufferLimit) \div 5
 
 VARIABLES
-    free,
-    active,
-    activeLoad,
-    reservedBuffer,
-    settledTotal
+    admitted,
+    outbox,
+    queued,
+    executing,
+    effects,
+    executed,
+    acked,
+    effectLog,
+    inflight,
+    circuitOpen
 
-vars == <<free, active, activeLoad, reservedBuffer, settledTotal>>
+vars ==
+    <<admitted, outbox, queued, executing, effects, executed,
+      acked, effectLog, inflight, circuitOpen>>
 
 Init ==
-    /\ free = InitialCapacity
-    /\ active = {}
-    /\ activeLoad = 0
-    /\ reservedBuffer = 0
-    /\ settledTotal = 0
+    /\ admitted = {}
+    /\ outbox = {}
+    /\ queued = {}
+    /\ executing = {}
+    /\ effects = {}
+    /\ executed = {}
+    /\ acked = {}
+    /\ effectLog = <<>>
+    /\ inflight = 0
+    /\ circuitOpen = FALSE
 
-Submit(j) ==
-    /\ j \in (Jobs \ active)
-    /\ free >= Buffer(Amount[j])
-    /\ free' = free - Buffer(Amount[j])
-    /\ active' = active \cup {j}
-    /\ activeLoad' = activeLoad + Amount[j]
-    /\ reservedBuffer' = reservedBuffer + Buffer(Amount[j])
-    /\ UNCHANGED settledTotal
+Admit(r) ==
+    /\ r \in RequestIds
+    /\ r \notin admitted
+    /\ circuitOpen = FALSE
+    /\ inflight < BufferLimit
+    /\ admitted' = admitted \cup {r}
+    /\ outbox' = outbox \cup {r}
+    /\ inflight' = inflight + 1
+    /\ circuitOpen' = (inflight + 1 >= BufferLimit)
+    /\ UNCHANGED <<queued, executing, effects, executed, acked, effectLog>>
 
-Settle(j) ==
-    /\ j \in active
-    /\ free' = free + Buffer(Amount[j]) - Amount[j]
-    /\ active' = active \ {j}
-    /\ activeLoad' = activeLoad - Amount[j]
-    /\ reservedBuffer' = reservedBuffer - Buffer(Amount[j])
-    /\ settledTotal' = settledTotal + Amount[j]
+Publish(r) ==
+    /\ r \in outbox
+    /\ outbox' = outbox \ {r}
+    /\ queued' = queued \cup {r}
+    /\ UNCHANGED <<admitted, executing, effects, executed, acked,
+                   effectLog, inflight, circuitOpen>>
 
-Cancel(j) ==
-    /\ j \in active
-    /\ free' = free + Buffer(Amount[j])
-    /\ active' = active \ {j}
-    /\ activeLoad' = activeLoad - Amount[j]
-    /\ reservedBuffer' = reservedBuffer - Buffer(Amount[j])
-    /\ UNCHANGED settledTotal
+Deliver(r) ==
+    /\ r \in queued
+    /\ queued' = queued \ {r}
+    /\ executing' = executing \cup {r}
+    /\ UNCHANGED <<admitted, outbox, effects, executed, acked,
+                   effectLog, inflight, circuitOpen>>
+
+WorkerCrash(r) ==
+    /\ r \in executing
+    /\ executing' = executing \ {r}
+    /\ queued' = queued \cup {r}
+    /\ UNCHANGED <<admitted, outbox, effects, executed, acked,
+                   effectLog, inflight, circuitOpen>>
+
+CommitIdempotentEffect(r) ==
+    /\ r \in executing
+    /\ executing' = executing \ {r}
+    /\ effects' = effects \cup {r}
+    /\ executed' = executed \cup {r}
+    /\ effectLog' = IF r \in effects THEN effectLog ELSE Append(effectLog, r)
+    /\ UNCHANGED <<admitted, outbox, queued, acked, inflight, circuitOpen>>
+
+RedeliverAfterCommit(r) ==
+    /\ r \in executed
+    /\ r \notin acked
+    /\ r \notin queued
+    /\ r \notin executing
+    /\ queued' = queued \cup {r}
+    /\ UNCHANGED <<admitted, outbox, executing, effects, executed,
+                   acked, effectLog, inflight, circuitOpen>>
+
+Ack(r) ==
+    /\ r \in executed
+    /\ r \notin acked
+    /\ acked' = acked \cup {r}
+    /\ inflight' = inflight - 1
+    /\ circuitOpen' = IF inflight - 1 <= LowWatermark THEN FALSE ELSE circuitOpen
+    /\ UNCHANGED <<admitted, outbox, queued, executing, effects,
+                   executed, effectLog>>
+
+Replay(r) ==
+    /\ r \in admitted
+    /\ UNCHANGED vars
 
 Next ==
-    \/ \E j \in Jobs : Submit(j)
-    \/ \E j \in Jobs : Settle(j)
-    \/ \E j \in Jobs : Cancel(j)
+    \/ \E r \in RequestIds : Admit(r)
+    \/ \E r \in RequestIds : Publish(r)
+    \/ \E r \in RequestIds : Deliver(r)
+    \/ \E r \in RequestIds : WorkerCrash(r)
+    \/ \E r \in RequestIds : CommitIdempotentEffect(r)
+    \/ \E r \in RequestIds : RedeliverAfterCommit(r)
+    \/ \E r \in RequestIds : Ack(r)
+    \/ \E r \in RequestIds : Replay(r)
 
 Spec == Init /\ [][Next]_vars
 
 TypeOK ==
-    /\ free \in Nat
-    /\ active \subseteq Jobs
-    /\ activeLoad \in Nat
-    /\ reservedBuffer \in Nat
-    /\ settledTotal \in Nat
+    /\ admitted \subseteq RequestIds
+    /\ outbox \subseteq RequestIds
+    /\ queued \subseteq RequestIds
+    /\ executing \subseteq RequestIds
+    /\ effects \subseteq RequestIds
+    /\ executed \subseteq RequestIds
+    /\ acked \subseteq RequestIds
+    /\ effectLog \in Seq(RequestIds)
+    /\ inflight \in Nat
+    /\ circuitOpen \in BOOLEAN
 
-RECURSIVE SumAmounts(_)
-SumAmounts(S) ==
-    IF S = {}
-    THEN 0
-    ELSE LET j == CHOOSE x \in S : TRUE
-         IN Amount[j] + SumAmounts(S \ {j})
+InflightConsistent ==
+    inflight = Cardinality(admitted \ acked)
 
-RECURSIVE SumBuffers(_)
-SumBuffers(S) ==
-    IF S = {}
-    THEN 0
-    ELSE LET j == CHOOSE x \in S : TRUE
-         IN Buffer(Amount[j]) + SumBuffers(S \ {j})
+AdmissionBound ==
+    inflight <= BufferLimit
 
-LoadConsistent ==
-    activeLoad = SumAmounts(active)
+QueueBound ==
+    Cardinality(admitted \ acked) <= BufferLimit
 
-ReservationExact ==
-    reservedBuffer = SumBuffers(active)
+EffectOnlyForAdmitted ==
+    effects \subseteq admitted
 
-BufferInvariant ==
-    5 * reservedBuffer >= 6 * activeLoad
+AckOnlyAfterDurableEffect ==
+    acked \subseteq effects
 
-CapacityConserved ==
-    free + reservedBuffer + settledTotal = InitialCapacity
+NoDuplicateEffects ==
+    \A r \in RequestIds :
+        Cardinality({i \in 1..Len(effectLog) : effectLog[i] = r}) <= 1
 
-NoOvercommit ==
-    free + reservedBuffer <= InitialCapacity
+CircuitHysteresis ==
+    circuitOpen => inflight > LowWatermark
+
+StageMembership ==
+    /\ outbox \subseteq admitted
+    /\ queued \subseteq admitted
+    /\ executing \subseteq admitted
+    /\ executed \subseteq admitted
 
 Safety ==
     /\ TypeOK
-    /\ LoadConsistent
-    /\ ReservationExact
-    /\ BufferInvariant
-    /\ CapacityConserved
-    /\ NoOvercommit
+    /\ InflightConsistent
+    /\ AdmissionBound
+    /\ QueueBound
+    /\ EffectOnlyForAdmitted
+    /\ AckOnlyAfterDurableEffect
+    /\ NoDuplicateEffects
+    /\ CircuitHysteresis
+    /\ StageMembership
 
 ===========================================================
