@@ -117,3 +117,38 @@ test_deny_spoofed_envoy_header if {
   } with data.jwt.jwks as {"keys":[{"kty":"OKP","crv":"Ed25519","x":"B45Kr5dH6GW5-CNB7g1nGvBbDq6zHZuc-zUCQkBCyMg","use":"sig","alg":"EdDSA","kid":"kalki-ci-test"}]}
   result.allowed == false
 }
+
+
+test_allow_scoped_post_with_matching_idempotency_key if {
+  result := data.envoy.authz.result with input as {
+    "attributes": {"request": {"http": {
+      "method": "POST",
+      "path": "/v1/items",
+      "headers": {
+        ":authority": "example.org",
+        ":scheme": "https",
+        "x-kalki-egress-token": "eyJhbGciOiJFZERTQSIsImtpZCI6ImthbGtpLWNpLXRlc3QiLCJ0eXAiOiJKV1QifQ.eyJhdWQiOiJrYWxraS1lZ3Jlc3MiLCJleHAiOjQxMDI0NDQ4MDAsImhvc3RzIjpbImV4YW1wbGUub3JnIl0sImlzcyI6ImthbGtpLWV4ZWN1dGlvbiIsImp0aSI6ImNpLXRlc3QtanRpLTAwMDIiLCJtZXRob2RzIjpbIkdFVCIsIlBPU1QiXSwibmJmIjowLCJwb3J0cyI6WzQ0M10sInN1YiI6ImNpLXRlc3Qtd29ya2VyIiwidGVuYW50X2lkIjoidGVuYW50LXRlc3QifQ.IBi3UHi1j4lScmEnO6OKRACEkDpl1jj5iOoi06acqniCRUmUvFUYbohPDp48bzdCNGpv3wyXUvMMXI8_28K9DA",
+        "x-request-id": "ci-request-0008",
+        "idempotency-key": "ci-test-worker"
+      }
+    }}}
+  } with data.jwt.jwks as {"keys":[{"kty":"OKP","crv":"Ed25519","x":"B45Kr5dH6GW5-CNB7g1nGvBbDq6zHZuc-zUCQkBCyMg","use":"sig","alg":"EdDSA","kid":"kalki-ci-test"}]}
+  result.allowed == true
+}
+
+test_deny_mutating_request_with_wrong_idempotency_key if {
+  result := data.envoy.authz.result with input as {
+    "attributes": {"request": {"http": {
+      "method": "POST",
+      "path": "/v1/items",
+      "headers": {
+        ":authority": "example.org",
+        ":scheme": "https",
+        "x-kalki-egress-token": "eyJhbGciOiJFZERTQSIsImtpZCI6ImthbGtpLWNpLXRlc3QiLCJ0eXAiOiJKV1QifQ.eyJhdWQiOiJrYWxraS1lZ3Jlc3MiLCJleHAiOjQxMDI0NDQ4MDAsImhvc3RzIjpbImV4YW1wbGUub3JnIl0sImlzcyI6ImthbGtpLWV4ZWN1dGlvbiIsImp0aSI6ImNpLXRlc3QtanRpLTAwMDIiLCJtZXRob2RzIjpbIkdFVCIsIlBPU1QiXSwibmJmIjowLCJwb3J0cyI6WzQ0M10sInN1YiI6ImNpLXRlc3Qtd29ya2VyIiwidGVuYW50X2lkIjoidGVuYW50LXRlc3QifQ.IBi3UHi1j4lScmEnO6OKRACEkDpl1jj5iOoi06acqniCRUmUvFUYbohPDp48bzdCNGpv3wyXUvMMXI8_28K9DA",
+        "x-request-id": "ci-request-0009",
+        "idempotency-key": "attacker-selected-key"
+      }
+    }}}
+  } with data.jwt.jwks as {"keys":[{"kty":"OKP","crv":"Ed25519","x":"B45Kr5dH6GW5-CNB7g1nGvBbDq6zHZuc-zUCQkBCyMg","use":"sig","alg":"EdDSA","kid":"kalki-ci-test"}]}
+  result.allowed == false
+}
