@@ -45,10 +45,20 @@ static_resources:
                             upgrade_configs:
                               - upgrade_type: CONNECT
                                 connect_config: {}
+                          request_headers_to_remove:
+                            - authorization
+                            - x-kalki-tenant
+                            - x-kalki-destination
+                            - x-kalki-policy-id
                         - match: { prefix: "/" }
                           route:
                             cluster: egress_dynamic_forward_proxy
                             timeout: 30s
+                          request_headers_to_remove:
+                            - authorization
+                            - x-kalki-tenant
+                            - x-kalki-destination
+                            - x-kalki-policy-id
                 http_filters:
                   - name: envoy.filters.http.ext_authz
                     typed_config:
