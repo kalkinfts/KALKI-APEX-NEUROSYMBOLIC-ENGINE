@@ -14,8 +14,8 @@ import time
 import uuid
 from pathlib import Path
 
-ALLOWED_METHODS = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "CONNECT"}
-ALLOWED_PORTS = {80, 443}
+ALLOWED_METHODS = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
+ALLOWED_PORTS = {443}
 HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$")
 
 
@@ -59,7 +59,7 @@ def main() -> int:
         raise SystemExit(f"methods must be a subset of {sorted(ALLOWED_METHODS)}")
     ports = sorted(set(args.port or [443]))
     if not ports or not set(ports) <= ALLOWED_PORTS:
-        raise SystemExit("ports must be 80 and/or 443")
+        raise SystemExit("only HTTPS port 443 is permitted")
 
     key_stat = args.private_key.stat()
     if stat.S_IMODE(key_stat.st_mode) & 0o077:
