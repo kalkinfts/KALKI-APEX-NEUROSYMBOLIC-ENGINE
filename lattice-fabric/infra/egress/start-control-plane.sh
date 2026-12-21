@@ -9,7 +9,7 @@ docker compose -f "$COMPOSE_FILE" up -d
 deadline=$((SECONDS + WAIT_SECONDS))
 while (( SECONDS < deadline )); do
     if curl --fail --silent --show-error --max-time 2 \
-        "http://172.30.250.10:8181/health?plugins=true" >/dev/null 2>&1 \
+        "http://172.30.250.10:8181/health?plugins" >/dev/null 2>&1 \
         && timeout 2 bash -c '</dev/tcp/172.30.250.11/8081' >/dev/null 2>&1; then
         echo "KALKI egress control plane healthy: OPA ext_authz + rate-limit service"
         exit 0
