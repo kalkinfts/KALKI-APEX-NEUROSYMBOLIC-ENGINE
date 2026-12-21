@@ -1,0 +1,10 @@
+{
+  "durable_name": "AI_WEBHOOK_INBOUND_V1",
+  "ack_policy": "explicit",
+  "deliver_policy": "all",
+  "filter_subject": "webhooks.inbound.>",
+  "ack_wait": 30000000000,
+  "max_deliver": 8,
+  "max_ack_pending": 256,
+  "replay_policy": "instant"
+}
