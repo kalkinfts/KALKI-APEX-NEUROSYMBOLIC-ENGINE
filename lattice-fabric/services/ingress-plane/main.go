@@ -132,8 +132,14 @@ func loadConfig() (Config, error) {
 	if info, statErr := os.Stat(cniPlugins); statErr != nil || !info.IsDir() {
 		return Config{}, fmt.Errorf("CNI plugin directory is unavailable: %s", cniPlugins)
 	}
-	if info, statErr := os.Stat(ipPath); statErr != nil || info.IsDir() {
-		return Config{}, fmt.Errorf("iproute2 binary is unavailable: %s", ipPath)
+	for _, plugin := range []string{"bridge", "loopback", "host-local"} {
+		info, statErr := os.Stat(filepath.Join(cniPlugins, plugin))
+		if statErr != nil || info.IsDir() || info.Mode().Perm()&0111 == 0 {
+			return Config{}, fmt.Errorf("required CNI plugin is unavailable or not executable: %s", plugin)
+		}
+	}
+	if info, statErr := os.Stat(ipPath); statErr != nil || info.IsDir() || info.Mode().Perm()&0111 == 0 {
+		return Config{}, fmt.Errorf("iproute2 binary is unavailable or not executable: %s", ipPath)
 	}
 	for _, p := range []string{
 		filepath.Join(rootfs, "usr/local/bin/kalki-connector"),
