@@ -20,8 +20,24 @@ conformance:
   schema_path: lattice-fabric/contracts/kalki-event-envelope-v1.schema.json
   formal_model: lattice-fabric/spec/SettlementBuffer.tla
   local_checks:
+    - canonical-contract-pin
     - json-schema-validation
-    - tlc-model-check
+    - signed-envelope-conformance
+    - postgres-admission-outbox-tests
+    - nats-jetstream-config-validation
     - envoy-config-validation
+    - opa-jwt-policy-tests
+    - distributed-rate-limit-config-validation
+    - gvisor-oci-and-network-policy-validation
+    - xdp-program-validation
+    - tlc-model-check
     - opentofu-validate
     - integration-fault-injection
+  integration_policy:
+    egress_mode: per-request-https-only
+    sandbox_network: default-deny
+    credential_model: short-lived-ed25519-scoped-token
+    capacity_reservation: ceil_6_over_5_integer_arithmetic
+    acknowledgement: durable-result-before-jetstream-ack
+    external_side_effects: destination-idempotency-required
+  federation_registry: lattice-fabric/docs/REPOSITORY_FEDERATION.md
