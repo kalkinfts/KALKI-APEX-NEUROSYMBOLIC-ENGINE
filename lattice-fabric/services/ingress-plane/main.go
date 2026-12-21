@@ -454,7 +454,7 @@ func validateEventEnvelope(secret []byte, keyID string, e Event) ([]byte, error)
 	if _, err := requestedResourceUnits(e.Payload); err != nil {
 		return nil, err
 	}
-	payloadHash := sha256.Sum256(e.Payload)
+	payloadHash := sha256.Sum256(canonicalPayload)
 	if e.PayloadHash != hex.EncodeToString(payloadHash[:]) {
 		return nil, errors.New("canonical event payload digest mismatch")
 	}
