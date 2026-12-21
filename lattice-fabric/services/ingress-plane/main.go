@@ -654,11 +654,22 @@ func (p *Plane) runWorker(ctx context.Context) error {
 					if metaErr==nil && meta.NumDelivered>=8 {
 						var e Event
 						if jsonErr:=json.Unmarshal(message.Data,&e); jsonErr==nil {
-							_,stateErr:=p.db.Exec(ctx,"SELECT mark_terminal_failure($1::uuid,$2,$3)",e.Tenant,e.IdempotencyKey,processErr.Error())
-							if stateErr!=nil { p.log.Error("failed to mark terminal event","event_id",e.ID,"error",stateErr) }
+							var terminal bool
+							stateErr:=p.db.QueryRow(ctx,"SELECT mark_terminal_failure($1::uuid,$2,$3)",e.Tenant,e.IdempotencyKey,processErr.Error()).Scan(&terminal)
+							if stateErr!=nil {
+								p.log.Error("failed to mark terminal event","event_id",e.ID,"error",stateErr)
+								_=message.NakWithDelay(15*time.Second)
+								return
+							}
+							if terminal {
+								p.log.Error("event reached delivery ceiling; reservation retained for review","event_id",e.ID,"error",processErr)
+								_=message.Term()
+							} else {
+								_=message.NakWithDelay(15*time.Second)
+							}
+						} else {
+							_=message.Term()
 						}
-						p.log.Error("event reached delivery ceiling; reservation retained for review","event_id",eventIDFromBytes(message.Data),"error",processErr)
-						_=message.Term()
 					} else {
 						p.log.Error("sandbox job failed; scheduling retry","error",processErr)
 						_=message.NakWithDelay(15*time.Second)
