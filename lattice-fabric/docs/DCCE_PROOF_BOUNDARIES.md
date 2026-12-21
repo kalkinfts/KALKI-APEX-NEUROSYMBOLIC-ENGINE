@@ -8,7 +8,7 @@ This note separates implemented mechanisms from claims that require additional m
 - Five-minute timestamp acceptance window and 1 MiB body cap.
 - PostgreSQL uniqueness on tenant/idempotency key and a transactional inbox/outbox boundary.
 - NATS JetStream file-backed stream, message-ID deduplication window, durable pull consumer, bounded pending acknowledgements, and retry ceiling.
-- Host-side gVisor OCI execution with no inherited environment, a network namespace, non-root guest UID, no guest capabilities, bounded resources, read-only rootfs/input, and a bounded output file.
+- gVisor OCI bundle, CNI bridge, nftables isolation policy, and hardened systemd service definitions. These are configuration artifacts; they have not yet been executed on the target Debian host.
 - XDP observer program that always returns XDP_PASS.
 
 ## Guarantees that are deliberately NOT claimed
@@ -19,11 +19,11 @@ XDP sees packet buffers, not a reassembled authenticated HTTP request. TLS encry
 
 ### NATS durability depends on the deployed topology
 
-The current stream is configured with one replica. This is file-backed persistence on one NATS node, not quorum replication. A successful publish acknowledgement is not a promise against loss of the host, its disk, or a correlated storage failure. Multi-node durability requires a correctly configured cluster, replicas across independent failure domains, storage flush semantics, and failure-injection tests.
+The single-node development server profile is one NATS node. The production egress stream profile requests three replicas, but no three-node cluster is deployed or tested. A stream configuration requesting three replicas does not create the cluster. A successful publish acknowledgement is not a promise against loss of the host, its disk, or a correlated storage failure. Multi-node durability requires a correctly configured cluster, replicas across independent failure domains, storage flush semantics, and failure-injection tests.
 
 ### Broker deduplication is not exactly-once execution
 
-JetStream deduplication is bounded by its duplicate window. A worker can execute a task and crash before acknowledging it. The delivery may occur again. The PostgreSQL completion check makes the current deterministic connector path idempotent at the event-record level, but arbitrary external side effects are not exactly once. Side-effecting connectors require their own idempotency ledger or transactional outbox.
+JetStream deduplication is bounded by its duplicate window. A worker can execute a task and crash before acknowledging it. The delivery may occur again. The PostgreSQL settlement ledger makes result persistence idempotent for a tenant/idempotency key. It does not make arbitrary external side effects exactly once. Side-effecting connectors require their own idempotency ledger or transactional outbox. Side-effecting connectors require their own idempotency ledger or transactional outbox.
 
 ### The proposed Lyapunov inequality is not a proof by itself
 
@@ -39,8 +39,13 @@ Hashing input and output bytes commits to those bytes. It does not prove every s
 
 ## Current operational envelope
 
-This vertical slice is a single-node integration target. Before production exposure, validate the exact Debian release, kernel, gVisor/runsc version, OCI rootfs provenance, NIC driver, PostgreSQL and NATS versions, disk flush behavior, TLS reverse proxy, secret rotation, backup/restore, and host recovery. Do not enable native XDP on the management NIC without out-of-band recovery.
+This vertical slice is still an integration target, not a deployed production substrate. The Envoy config references required fail-closed authorization and distributed rate-limit services on loopback ports 8081/8082; those services must be implemented and deployed before the proxy can serve requests. The OpenTofu module validates AWS Global Accelerator and customer-owned Anycast DNS modes, but it does not apply resources. The FRR output is a candidate only; no BGP session or prefix announcement is automated. Equinix provider automation was removed after OpenTofu signature validation rejected the provider key; signature checks were not disabled. Before production exposure, validate the exact Debian release, kernel, gVisor/runsc version, OCI rootfs provenance, NIC driver, PostgreSQL and NATS versions, disk flush behavior, TLS reverse proxy, secret rotation, backup/restore, and host recovery. Do not enable native XDP on the management NIC without out-of-band recovery.
 
 ## Required benchmark evidence
 
 Record the host CPU/RAM/NIC/storage, kernel and runtime versions, payload distribution, concurrency, duration, and all configuration values. Measure ingress accepted/rejected counts, HTTP p50/p95/p99, CPU, RSS, disk fsync latency, Postgres pool wait, JetStream pending/ack-pending/redelivery counts, sandbox startup time, task completion latency, and restart recovery. Increase concurrency only while backlog remains bounded and error/loss counts remain zero.
+
+
+## Formal model scope
+
+SettlementBuffer.tla is checked by TLC with BaseCapacity=2 and four request identifiers. The model covers bounded admission, publication/delivery stages, worker crash/redelivery, idempotent effect recording, ACK ordering, and circuit hysteresis. It is a finite-state abstraction; it does not prove the implementation refines the model, establish 1M request/s capacity, or prove safety under Byzantine actors or arbitrary database/network faults. The PostgreSQL migration has an integration test in CI; target-host durability and multi-node failure testing remain separate gates.
