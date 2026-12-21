@@ -6,10 +6,9 @@ import input.attributes.request.http as http
 default allow := false
 
 verified_claims := claims if {
-  authorization := http.headers.authorization
-  startswith(authorization, "Bearer ")
-  jwt := substring(authorization, 7, -1)
-  [verified, _, claims] := io.jwt.decode_verify(jwt, {
+  token := http.headers["x-kalki-egress-token"]
+  token != ""
+  [verified, _, claims] := io.jwt.decode_verify(token, {
     "cert": json.marshal(data.jwt.jwks),
     "alg": "EdDSA",
     "iss": "kalki-execution",
@@ -33,11 +32,6 @@ port := 443 if {
   http.headers[":scheme"] == "https"
 }
 
-port := 80 if {
-  count(authority_parts) == 1
-  http.headers[":scheme"] == "http"
-}
-
 valid_host if {
   regex.match("^[a-z0-9][a-z0-9.-]*[a-z0-9]$", host)
   regex.match("[a-z]", host)
@@ -45,29 +39,15 @@ valid_host if {
   not endswith(host, ".local")
   not endswith(host, ".internal")
   not endswith(host, ".localhost")
-}
-
-scheme_and_port_allowed if {
-  http.method == "CONNECT"
-  port == 443
-}
-
-scheme_and_port_allowed if {
-  http.method != "CONNECT"
-  http.headers[":scheme"] == "https"
-  port == 443
-}
-
-scheme_and_port_allowed if {
-  http.method != "CONNECT"
-  http.headers[":scheme"] == "http"
-  port == 80
+  host != "localhost"
 }
 
 allow if {
   verified_claims.tenant_id != ""
   verified_claims.sub != ""
   verified_claims.jti != ""
+  http.method != "CONNECT"
+  http.headers[":scheme"] == "https"
   http.headers["x-request-id"] != ""
   not http.headers["x-kalki-tenant"]
   not http.headers["x-kalki-destination"]
@@ -75,9 +55,8 @@ allow if {
   valid_host
   host in verified_claims.hosts
   http.method in verified_claims.methods
+  port == 443
   port in verified_claims.ports
-  port == 80 or port == 443
-  scheme_and_port_allowed
 }
 
 headers := {
@@ -86,7 +65,7 @@ headers := {
   "x-kalki-policy-id": "kalki-egress-v1"
 } if allow
 
-request_headers_to_remove := ["authorization"] if allow
+request_headers_to_remove := ["x-kalki-egress-token"] if allow
 
 result := {
   "allowed": true,
