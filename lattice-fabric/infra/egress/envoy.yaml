@@ -18,8 +18,6 @@ static_resources:
                 merge_slashes: true
                 path_with_escaped_slashes_action: REJECT_REQUEST
                 request_timeout: 30s
-                upgrade_configs:
-                  - upgrade_type: CONNECT
                 route_config:
                   name: kalki_egress_routes
                   virtual_hosts:
@@ -38,24 +36,12 @@ static_resources:
                                 header_name: x-kalki-destination
                                 descriptor_key: destination
                       routes:
-                        - match: { connect_matcher: {} }
-                          route:
-                            cluster: egress_connect_forward_proxy
-                            timeout: 30s
-                            upgrade_configs:
-                              - upgrade_type: CONNECT
-                                connect_config: {}
-                          request_headers_to_remove:
-                            - authorization
-                            - x-kalki-tenant
-                            - x-kalki-destination
-                            - x-kalki-policy-id
                         - match: { prefix: "/" }
                           route:
                             cluster: egress_dynamic_forward_proxy
                             timeout: 30s
                           request_headers_to_remove:
-                            - authorization
+                            - x-kalki-egress-token
                             - x-kalki-tenant
                             - x-kalki-destination
                             - x-kalki-policy-id
@@ -135,30 +121,6 @@ static_resources:
               - endpoint:
                   address:
                     socket_address: { address: 172.30.250.11, port_value: 8081 }
-    - name: egress_connect_forward_proxy
-      connect_timeout: 5s
-      lb_policy: CLUSTER_PROVIDED
-      circuit_breakers:
-        thresholds:
-          - priority: DEFAULT
-            max_connections: 128
-            max_pending_requests: 128
-            max_requests: 256
-      cluster_type:
-        name: envoy.clusters.dynamic_forward_proxy
-        typed_config:
-          "@type": type.googleapis.com/envoy.extensions.clusters.dynamic_forward_proxy.v3.ClusterConfig
-          dns_cache_config:
-            name: kalki_egress_dns_cache
-            dns_lookup_family: V4_ONLY
-            dns_refresh_rate: 60s
-            host_ttl: 300s
-            max_hosts: 256
-            dns_cache_circuit_breaker:
-              max_pending_requests: 128
-            dns_failure_refresh_rate:
-              base_interval: 1s
-              max_interval: 30s
     - name: egress_dynamic_forward_proxy
       connect_timeout: 5s
       lb_policy: CLUSTER_PROVIDED
