@@ -8,10 +8,10 @@ Before=kalki-envoy.service
 Type=oneshot
 RemainAfterExit=yes
 WorkingDirectory=/opt/kalki/egress
-ExecStart=/usr/bin/docker compose -f /opt/kalki/egress/compose.yaml up -d
+ExecStart=/usr/bin/bash /opt/kalki/egress/start-control-plane.sh
 ExecStartPost=/usr/bin/python3 /opt/kalki/egress/wait-control-plane.py
 ExecStop=/usr/bin/docker compose -f /opt/kalki/egress/compose.yaml down
-TimeoutStartSec=120s
+TimeoutStartSec=180s
 TimeoutStopSec=60s
 
 [Install]
