@@ -78,6 +78,16 @@ class FetchClientTests(unittest.TestCase):
                 "signed-kalki-token"
             )
 
+    def test_reject_case_insensitive_duplicate_headers(self):
+        with self.assertRaises(ValueError):
+            build_request(
+                "https://example.org/",
+                "GET",
+                {"Authorization": "Bearer one", "authorization": "Bearer two"},
+                b"",
+                TOKEN,
+            )
+
     def test_reject_header_injection(self):
         with self.assertRaises(ValueError):
             build_request(
