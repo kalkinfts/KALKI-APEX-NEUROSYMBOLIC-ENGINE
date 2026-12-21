@@ -79,10 +79,13 @@ unsafe_header_present if {
 }
 
 allow if {
+  now := time.now_ns() / 1000000000
   not unsafe_header_present
   verified_claims.tenant_id != ""
   verified_claims.sub != ""
   verified_claims.jti != ""
+  verified_claims.nbf <= now
+  verified_claims.exp > now
   http.method != "CONNECT"
   http.headers[":scheme"] == "https"
   http.headers["x-request-id"] != ""
