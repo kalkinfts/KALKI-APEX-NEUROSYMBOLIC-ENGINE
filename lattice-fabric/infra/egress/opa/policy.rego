@@ -86,12 +86,7 @@ headers := {
   "x-kalki-policy-id": "kalki-egress-v1"
 } if allow
 
-request_headers_to_remove := [
-  "authorization",
-  "x-kalki-tenant",
-  "x-kalki-destination",
-  "x-kalki-policy-id"
-] if allow
+request_headers_to_remove := ["authorization"] if allow
 
 result := {
   "allowed": true,
