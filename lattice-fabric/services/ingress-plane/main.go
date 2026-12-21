@@ -406,7 +406,10 @@ func (p *Plane) webhook(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]string{"event_id": eventID, "status": status})
 }
 
-func consumeJSONValue(decoder *json.Decoder, token json.Token) error {
+func consumeJSONValue(decoder *json.Decoder, token json.Token, depth int) error {
+	if depth > 128 {
+		return errors.New("JSON nesting exceeds the 128-level safety limit")
+	}
 	delim, ok := token.(json.Delim)
 	if !ok {
 		return nil
@@ -431,7 +434,7 @@ func consumeJSONValue(decoder *json.Decoder, token json.Token) error {
 			if err != nil {
 				return err
 			}
-			if err = consumeJSONValue(decoder, valueToken); err != nil {
+			if err = consumeJSONValue(decoder, valueToken, depth+1); err != nil {
 				return err
 			}
 		}
@@ -445,7 +448,7 @@ func consumeJSONValue(decoder *json.Decoder, token json.Token) error {
 			if err != nil {
 				return err
 			}
-			if err = consumeJSONValue(decoder, valueToken); err != nil {
+			if err = consumeJSONValue(decoder, valueToken, depth+1); err != nil {
 				return err
 			}
 		}
@@ -469,7 +472,7 @@ func validateJSONNoDuplicateKeys(raw []byte) error {
 	if err != nil || first != json.Delim('{') {
 		return errors.New("payload must be a JSON object")
 	}
-	if err = consumeJSONValue(decoder, first); err != nil {
+	if err = consumeJSONValue(decoder, first, 0); err != nil {
 		return err
 	}
 	if _, err = decoder.Token(); err != io.EOF {
