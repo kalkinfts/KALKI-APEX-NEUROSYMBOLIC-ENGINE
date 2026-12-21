@@ -55,6 +55,8 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/work:ro" envoyproxy/envoy:v1.40.2 \
             --mode validate -c /work/lattice-fabric/infra/egress/envoy.yaml
+      - name: Test per-request HTTPS fetch client
+        run: python3 -m unittest discover -s lattice-fabric/infra/egress -p 'test_*.py'
       - name: Validate OPA policy and JWT authorization tests
         run: |
           docker run --rm -v "$PWD/lattice-fabric/infra/egress/opa:/policy:ro" openpolicyagent/opa:1.23.3-envoy test -v /policy
