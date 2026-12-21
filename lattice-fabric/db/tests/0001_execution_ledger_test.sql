@@ -6,6 +6,8 @@ DECLARE
     payload_hash BYTEA := decode(repeat('ab', 32), 'hex');
     result_hash BYTEA := decode(repeat('cd', 32), 'hex');
     outcome TEXT;
+    worker_one TEXT := 'ci-worker-one';
+    worker_two TEXT := 'ci-worker-two';
 BEGIN
     INSERT INTO tenant_capacity_shards
         (tenant_id, shard_no, capacity_units, reserved_units, settled_units)
@@ -68,8 +70,29 @@ BEGIN
         RAISE EXCEPTION 'publish state transition missing';
     END IF;
 
+    IF NOT claim_execution(tenant, 'idem-key-000000000001', worker_one, 60) THEN
+        RAISE EXCEPTION 'first worker could not claim execution';
+    END IF;
+    IF claim_execution(tenant, 'idem-key-000000000001', worker_two, 60) THEN
+        RAISE EXCEPTION 'second worker claimed an active execution lease';
+    END IF;
+    UPDATE webhook_settlement
+       SET lease_expires_at = clock_timestamp() - interval '1 second'
+     WHERE tenant_id = tenant AND idempotency_key = 'idem-key-000000000001';
+    IF NOT claim_execution(tenant, 'idem-key-000000000001', worker_two, 60) THEN
+        RAISE EXCEPTION 'expired execution lease was not recoverable';
+    END IF;
+    BEGIN
+        PERFORM settle_execution(
+            tenant, 'idem-key-000000000001', worker_one, result_hash,
+            '{"status":"stale-worker"}'::jsonb
+        );
+        RAISE EXCEPTION 'stale worker must not settle after lease takeover';
+    EXCEPTION WHEN SQLSTATE 'P0001' THEN
+        NULL;
+    END;
     outcome := settle_execution(
-        tenant, 'idem-key-000000000001', result_hash,
+        tenant, 'idem-key-000000000001', worker_two, result_hash,
         '{"status":"ok"}'::jsonb
     );
     IF outcome <> 'SETTLED' THEN
@@ -86,7 +109,7 @@ BEGIN
     END IF;
 
     outcome := settle_execution(
-        tenant, 'idem-key-000000000001', result_hash,
+        tenant, 'idem-key-000000000001', worker_two, result_hash,
         '{"status":"ok"}'::jsonb
     );
     IF outcome <> 'DUPLICATE_NOOP' THEN
