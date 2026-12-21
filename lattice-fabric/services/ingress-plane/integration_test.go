@@ -127,6 +127,26 @@ func TestWebhookOutboxJetStreamAndWeightedSettlement(t *testing.T) {
 	if outboxCount != 1 {
 		t.Fatalf("expected exactly one outbox row, got %d", outboxCount)
 	}
+	var envelopeBytes []byte
+	if err = p.db.QueryRow(ctx, `
+		SELECT envelope FROM webhook_outbox
+		WHERE tenant_id=$1::uuid AND event_id=$2::uuid
+	`, tenant, eventID).Scan(&envelopeBytes); err != nil {
+		t.Fatal(err)
+	}
+	var canonicalEvent Event
+	if err = json.Unmarshal(envelopeBytes, &canonicalEvent); err != nil {
+		t.Fatal(err)
+	}
+	if canonicalEvent.SchemaVersion != "1.0.0" ||
+		canonicalEvent.EventType != "webhook.inbound.received" ||
+		canonicalEvent.Producer != "kalki-ingress-plane" ||
+		canonicalEvent.ID != eventID {
+		t.Fatalf("outbox did not persist canonical event envelope: %#v", canonicalEvent)
+	}
+	if _, err = validateEventEnvelope(secret, cfg.WebhookKeyID, canonicalEvent); err != nil {
+		t.Fatalf("canonical outbox envelope did not verify: %v", err)
+	}
 	if err = p.publishOutbox(ctx); err != nil {
 		t.Fatalf("publish transactional outbox: %v", err)
 	}
