@@ -45,9 +45,13 @@ def main() -> int:
 
     hosts = sorted({host.lower().rstrip(".") for host in args.host})
     for host in hosts:
+        labels = host.split(".")
+        valid_labels = len(labels) >= 2 and all(
+            len(label) <= 63 and re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", label)
+            for label in labels
+        )
         if (
-            not HOST_RE.fullmatch(host)
-            or ".." in host
+            not valid_labels
             or host == "localhost"
             or host.endswith((".local", ".internal", ".localhost"))
             or any(ch in host for ch in "\\/@:#")
