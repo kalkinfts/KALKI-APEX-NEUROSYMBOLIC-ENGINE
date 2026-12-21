@@ -358,7 +358,7 @@ func (p *Plane) webhook(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "canonical event envelope validation failed", http.StatusInternalServerError)
 		return
 	}
-	envelope, err := json.Marshal(event)
+	envelope, err := event.MarshalJSON()
 	if err != nil {
 		http.Error(w, "event envelope encoding failed", http.StatusInternalServerError)
 		return
