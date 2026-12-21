@@ -7,7 +7,10 @@ resource "aws_globalaccelerator_accelerator" "kalki" {
 resource "aws_globalaccelerator_listener" "https" {
   accelerator_arn = aws_globalaccelerator_accelerator.kalki.id
   protocol        = "TCP"
-  port_range { from_port = var.listener_port, to_port = var.listener_port }
+  port_range {
+    from_port = var.listener_port
+    to_port   = var.listener_port
+  }
 }
 resource "aws_globalaccelerator_endpoint_group" "primary" {
   listener_arn                  = aws_globalaccelerator_listener.https.id
@@ -40,10 +43,10 @@ resource "aws_route53_record" "accelerator" {
 }
 locals {
   frr_config = templatefile("${path.module}/templates/frr-anycast.conf.tftpl", {
-    local_as = var.bgp_local_as
-    router_id = var.bgp_router_id
-    peer_ip = var.bgp_peer_ip
-    peer_as = var.bgp_peer_as
+    local_as            = var.bgp_local_as
+    router_id           = var.bgp_router_id
+    peer_ip             = var.bgp_peer_ip
+    peer_as             = var.bgp_peer_as
     advertised_prefixes = var.advertised_prefixes
   })
 }
