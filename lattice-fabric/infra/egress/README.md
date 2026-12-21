@@ -70,7 +70,7 @@ The pinned Envoy Rate Limit Service uses Valkey as its Redis-compatible counter 
 - 20 requests/second per tenant + destination
 - 200 requests/second globally per destination
 
-These are conservative bootstrap quotas, not benchmark-derived capacity. Tune them by tenant policy and include bytes, concurrent requests, daily spend, and destination-specific contractual limits. RLS failure is closed in Envoy. Valkey uses AOF persistence and no-eviction so quota state is not silently evicted.
+These are conservative bootstrap quotas, not benchmark-derived capacity. Tune them by tenant policy and include bytes, concurrent requests, daily spend, and destination-specific contractual limits. RLS failure is closed in Envoy. Valkey uses AOF with `appendfsync always` and no-eviction so a successful quota mutation is fsynced before its response and counters are not silently evicted. This is a durability-first setting with a throughput/latency cost. The supplied Compose profile is a single Valkey node, not HA; loss of its persistent volume requires quota-state recovery before reopening egress.
 
 Start the control plane after creating the signing key:
 \`\`\`sh
