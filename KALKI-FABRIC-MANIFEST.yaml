@@ -32,7 +32,7 @@ conformance:
     - xdp-program-validation
     - tlc-model-check
     - opentofu-validate
-    - ingress-outbox-settlement-e2e
+    - ingress-outbox-settlement-fault-injection
   integration_policy:
     egress_mode: per-request-https-only
     sandbox_network: default-deny
