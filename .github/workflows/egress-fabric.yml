@@ -149,6 +149,10 @@ jobs:
           server = Path("lattice-fabric/infra/nats/jetstream.conf").read_text()
           assert re.search(r"max_payload:\s*2097152", server)
           PY
+      - name: Validate egress host script syntax
+        run: |
+          bash -n lattice-fabric/infra/egress/generate-ed25519-keypair.sh
+          bash -n lattice-fabric/infra/egress/start-control-plane.sh
       - name: Validate host egress firewall syntax
         run: |
           sudo apt-get update
