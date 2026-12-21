@@ -40,6 +40,7 @@ static_resources:
                             - x-kalki-egress-token
                             - x-kalki-tenant
                             - x-kalki-policy-id
+                            - x-kalki-destination
                 http_filters:
                   - name: envoy.filters.http.ext_authz
                     typed_config:
@@ -52,19 +53,16 @@ static_resources:
                         envoy_grpc:
                           cluster_name: kalki_authz
                         timeout: 2s
-                      authorization_request:
-                        allowed_headers:
-                          patterns:
-                            - exact: ":method"
-                            - exact: ":path"
-                            - exact: ":authority"
-                            - exact: "x-kalki-egress-token"
-                            - exact: "content-type"
-                      authorization_response:
-                        allowed_upstream_headers:
-                          patterns:
-                            - exact: "x-kalki-tenant"
-                            - exact: "x-kalki-policy-id"
+                      allowed_headers:
+                        patterns:
+                          - exact: ":method"
+                          - exact: ":path"
+                          - exact: ":authority"
+                          - exact: "x-kalki-egress-token"
+                          - exact: "content-type"
+                      clear_route_cache_headers:
+                        - x-kalki-tenant
+                      validate_mutations: true
                   - name: envoy.filters.http.ratelimit
                     typed_config:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.ratelimit.v3.RateLimit
