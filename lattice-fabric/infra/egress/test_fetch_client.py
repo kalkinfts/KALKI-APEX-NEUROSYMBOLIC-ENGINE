@@ -4,7 +4,7 @@ import unittest
 
 TOKEN = "header." + base64.urlsafe_b64encode(json.dumps({"sub": "idem-key-0123456789"}).encode()).decode().rstrip("=") + ".signature"
 
-from fetch_client import build_request, _parse_target
+from fetch_client import build_request, _parse_target, request
 
 
 class FetchClientTests(unittest.TestCase):
@@ -22,6 +22,18 @@ class FetchClientTests(unittest.TestCase):
         self.assertRegex(head, r"X-Request-Id: [0-9a-f-]{36}")
         self.assertIn("Authorization: Bearer upstream-secret", head)
         self.assertNotIn("CONNECT ", head)
+
+    def test_hard_response_limit_cannot_be_overridden(self):
+        with self.assertRaises(ValueError):
+            request("https://example.org/", "GET", {}, b"", TOKEN, max_response_bytes=1_048_577)
+
+    def test_hard_request_body_limit_applies_to_library_calls(self):
+        with self.assertRaises(ValueError):
+            request("https://example.org/", "POST", {}, b"x" * (1_048_577), TOKEN)
+
+    def test_egress_timeout_is_bounded(self):
+        with self.assertRaises(ValueError):
+            request("https://example.org/", "GET", {}, b"", TOKEN, timeout=31)
 
     def test_reject_http_and_nonstandard_port(self):
         with self.assertRaises(ValueError):
