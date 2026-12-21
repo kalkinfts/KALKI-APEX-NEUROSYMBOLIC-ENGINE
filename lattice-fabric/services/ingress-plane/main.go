@@ -214,7 +214,7 @@ func (p *Plane) ensureStream() error {
 			Name: streamName, Subjects: requiredSubjects,
 			Retention: nats.WorkQueuePolicy, Storage: nats.FileStorage, Replicas: replicas,
 			MaxConsumers: 64, MaxAge: 7 * 24 * time.Hour, MaxBytes: 10 << 30, MaxMsgs: 1_200_000,
-			MaxMsgSize: 1 << 20, Duplicates: 2 * time.Minute,
+			MaxMsgSize: 2 << 20, Duplicates: 5 * time.Minute,
 			Discard: nats.DiscardNew, DenyDelete: true, DenyPurge: true,
 		})
 		if err != nil { return fmt.Errorf("create development JetStream stream: %w", err) }
@@ -232,9 +232,9 @@ func (p *Plane) ensureStream() error {
 	if info.Config.Retention != nats.WorkQueuePolicy || info.Config.Storage != nats.FileStorage {
 		return errors.New("JetStream stream must use file-backed work-queue retention")
 	}
-	if info.Config.MaxMsgSize < 1<<20 || info.Config.MaxBytes < 10<<30 ||
+	if info.Config.MaxMsgSize < 2<<20 || info.Config.MaxBytes < 10<<30 ||
 		info.Config.MaxMsgs < 1_200_000 || info.Config.MaxConsumers < 64 ||
-		info.Config.MaxAge < 7*24*time.Hour || info.Config.Duplicates < 2*time.Minute {
+		info.Config.MaxAge < 7*24*time.Hour || info.Config.Duplicates < 5*time.Minute {
 		return errors.New("JetStream stream limits are below the KALKI ingress contract")
 	}
 	if info.Config.Discard != nats.DiscardNew || !info.Config.DenyDelete || !info.Config.DenyPurge {
