@@ -18,18 +18,27 @@ variable "customer_anycast_ipv4" {
   validation {
     condition = var.routing_mode != "customer_anycast" || (
       can(cidrhost("${var.customer_anycast_ipv4}/32", 0)) &&
-      anytrue([for p in var.advertised_prefixes : can(cidrcontains(p, var.customer_anycast_ipv4)) && cidrcontains(p, var.customer_anycast_ipv4)])
+      anytrue([for p in var.advertised_prefixes : cidrcontains(p, var.customer_anycast_ipv4)])
     )
     error_message = "customer_anycast requires an IPv4 address contained in advertised_prefixes."
   }
 }
+variable "endpoint_region" {
+  type    = string
+  default = ""
   validation {
-    condition     = !var.enable_equinix_bgp || length(var.equinix_metal_device_ids) > 0
-    error_message = "Provide existing Equinix Metal device IDs when enable_equinix_bgp is true."
+    condition     = var.routing_mode != "aws_global_accelerator" || length(var.endpoint_region) > 0
+    error_message = "endpoint_region is required in aws_global_accelerator mode."
   }
 }
-variable "endpoint_region" { type = string }
-variable "endpoint_arn" { type = string }
+variable "endpoint_arn" {
+  type    = string
+  default = ""
+  validation {
+    condition     = var.routing_mode != "aws_global_accelerator" || length(var.endpoint_arn) > 0
+    error_message = "endpoint_arn is required in aws_global_accelerator mode."
+  }
+}
 variable "cloudflare_zone_id" { type = string }
 variable "route53_zone_id" { type = string }
 variable "hostname" {
@@ -48,28 +57,36 @@ variable "listener_port" {
   }
 }
 variable "bgp_local_as" {
-  type = number
+  description = "Local ASN for operator-managed FRR candidate; example default only."
+  type        = number
+  default     = 65000
   validation {
     condition     = var.bgp_local_as >= 1 && var.bgp_local_as <= 4294967295
     error_message = "bgp_local_as must be a valid 32-bit ASN."
   }
 }
 variable "bgp_router_id" {
-  type = string
+  description = "Router ID for FRR candidate; documentation default only."
+  type        = string
+  default     = "192.0.2.1"
   validation {
     condition     = can(cidrhost("${var.bgp_router_id}/32", 0))
     error_message = "bgp_router_id must be IPv4."
   }
 }
 variable "bgp_peer_ip" {
-  type = string
+  description = "Upstream peer for FRR candidate; documentation default only."
+  type        = string
+  default     = "192.0.2.2"
   validation {
     condition     = can(cidrhost("${var.bgp_peer_ip}/32", 0))
     error_message = "bgp_peer_ip must be IPv4."
   }
 }
 variable "bgp_peer_as" {
-  type = number
+  description = "Upstream peer ASN for FRR candidate; example default only."
+  type        = number
+  default     = 65530
   validation {
     condition     = var.bgp_peer_as >= 1 && var.bgp_peer_as <= 4294967295
     error_message = "bgp_peer_as must be a valid 32-bit ASN."
@@ -77,12 +94,15 @@ variable "bgp_peer_as" {
 }
 variable "advertised_prefixes" {
   type        = list(string)
+  default     = []
   description = "RIR-allocated IPv4 prefixes with valid ROAs and upstream authorization."
   validation {
-    condition = length(var.advertised_prefixes) > 0 && length(var.advertised_prefixes) <= 100 && alltrue([
-      for p in var.advertised_prefixes :
-      can(cidrhost(p, 0)) && tonumber(split("/", p)[1]) >= 8 && tonumber(split("/", p)[1]) <= 24
-    ])
-    error_message = "Provide 1-100 allocated IPv4 prefixes between /8 and /24; verify ROA and upstream authorization."
+    condition = (var.routing_mode != "customer_anycast" || length(var.advertised_prefixes) > 0) &&
+      length(var.advertised_prefixes) <= 100 &&
+      alltrue([
+        for p in var.advertised_prefixes :
+        can(cidrhost(p, 0)) && tonumber(split("/", p)[1]) >= 8 && tonumber(split("/", p)[1]) <= 24
+      ])
+    error_message = "Customer Anycast requires 1-100 allocated IPv4 prefixes between /8 and /24 with valid ROAs and upstream authorization."
   }
 }
