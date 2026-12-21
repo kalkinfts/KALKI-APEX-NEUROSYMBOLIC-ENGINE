@@ -45,8 +45,14 @@ def main() -> int:
 
     hosts = sorted({host.lower().rstrip(".") for host in args.host})
     for host in hosts:
-        if not HOST_RE.fullmatch(host) or ".." in host or any(ch in host for ch in "\\/@:#"):
-            raise SystemExit(f"invalid DNS hostname: {host}")
+        if (
+            not HOST_RE.fullmatch(host)
+            or ".." in host
+            or host == "localhost"
+            or host.endswith((".local", ".internal", ".localhost"))
+            or any(ch in host for ch in "\\/@:#")
+        ):
+            raise SystemExit(f"invalid public DNS hostname: {host}")
         try:
             ipaddress.ip_address(host)
         except ValueError:
