@@ -34,15 +34,19 @@ func TestSignatureWindowRejectsStaleTimestamp(t *testing.T) {
 }
 
 func TestEventIDIsDeterministicAndTenantScoped(t *testing.T) {
-	id:=func(tenant,key string) string { return fmtHash(tenant+"\x00"+key) }
-	if id("t","k")!=id("t","k") { t.Fatal("same idempotency tuple must be stable") }
-	if id("t1","k") == id("t2","k") { t.Fatal("tenant must scope idempotency") }
+	tenant := "11111111-1111-4111-8111-111111111111"
+	first := eventUUID(tenant, "idempotency-key-0001")
+	if first != eventUUID(tenant, "idempotency-key-0001") {
+		t.Fatal("same tenant/idempotency tuple must be stable")
+	}
+	if first == eventUUID("22222222-2222-4222-8222-222222222222", "idempotency-key-0001") {
+		t.Fatal("tenant must scope event identity")
+	}
+	if !tenantUUIDPattern.MatchString(first) {
+		t.Fatalf("event id is not a UUID: %s", first)
+	}
 }
 
-func fmtHash(s string) string {
-	h:=sha256.Sum256([]byte(s))
-	return hex.EncodeToString(h[:])
-}
 
 func TestRunscSandboxBuildsRestrictedOCIConfig(t *testing.T) {
 	base:=t.TempDir()
@@ -78,7 +82,7 @@ exit 0
 `,capture)
 	if err:=os.WriteFile(fakeRunsc,[]byte(script),0755); err!=nil { t.Fatal(err) }
 	payload:=[]byte(`{"untrusted":"data-only"}`)
-	event:=Event{ID:strings.Repeat("a",64),Tenant:"unit-test",IdempotencyKey:"job-1",Payload:payload}
+	event:=Event{ID:eventUUID("11111111-1111-4111-8111-111111111111","job-idempotency-key-0001"),Tenant:"11111111-1111-4111-8111-111111111111",IdempotencyKey:"job-idempotency-key-0001",Payload:payload}
 	sandbox:=RunscSandbox{cfg:Config{
 		RunscPath:fakeRunsc,RootFS:rootfs,
 		RunscRoot:filepath.Join(base,"runsc-state"),
