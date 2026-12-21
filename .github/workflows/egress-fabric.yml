@@ -66,6 +66,13 @@ jobs:
         run: |
           python -m pip install PyYAML==6.0.2
           docker compose -f lattice-fabric/infra/egress/compose.yaml config --quiet
+      - name: Runtime-smoke OPA, Valkey and Envoy rate-limit service
+        run: |
+          export COMPOSE_FILE="$PWD/lattice-fabric/infra/egress/compose.yaml"
+          trap 'docker compose -f "$COMPOSE_FILE" down -v --remove-orphans >/dev/null 2>&1 || true' EXIT
+          COMPOSE_FILE="$COMPOSE_FILE" WAIT_SECONDS=90 bash lattice-fabric/infra/egress/start-control-plane.sh
+      - name: Validate distributed rate-limit descriptors
+        run: |
           python - <<'PY'
           import yaml
           from pathlib import Path
