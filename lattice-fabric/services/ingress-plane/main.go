@@ -338,41 +338,77 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func (p *Plane) publishOutbox(ctx context.Context) error {
 	tx, err := p.db.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	defer tx.Rollback(ctx)
-	rows, err := tx.Query(ctx, `SELECT e.event_id,e.tenant,e.idempotency_key,e.payload,e.created_at
-		FROM webhook_outbox o JOIN webhook_events e USING(event_id)
-		WHERE o.published_at IS NULL AND o.available_at <= now()
-		ORDER BY o.available_at,e.created_at
-		LIMIT 100 FOR UPDATE OF o SKIP LOCKED`)
-	if err != nil { return err }
-	var events []Event
+
+	type outboxItem struct {
+		Tenant         string
+		EventID        string
+		IdempotencyKey string
+		Subject        string
+		Envelope       []byte
+	}
+	rows, err := tx.Query(ctx, \`
+		SELECT tenant_id::text, event_id::text, idempotency_key, subject, envelope
+		FROM webhook_outbox
+		WHERE published_at IS NULL AND next_attempt_at <= now()
+		ORDER BY next_attempt_at, created_at
+		LIMIT 100
+		FOR UPDATE SKIP LOCKED
+	\`)
+	if err != nil {
+		return err
+	}
+	items := make([]outboxItem, 0, 100)
 	for rows.Next() {
-		var e Event
-		if err = rows.Scan(&e.ID,&e.Tenant,&e.IdempotencyKey,&e.Payload,&e.ReceivedAt); err != nil { rows.Close(); return err }
-		events = append(events,e)
+		var item outboxItem
+		if err = rows.Scan(&item.Tenant, &item.EventID, &item.IdempotencyKey, &item.Subject, &item.Envelope); err != nil {
+			rows.Close()
+			return err
+		}
+		items = append(items, item)
 	}
 	rows.Close()
-	if err = rows.Err(); err != nil { return err }
-	for _, e := range events {
-		data, marshalErr := json.Marshal(e)
-		if marshalErr != nil { return marshalErr }
-		_, pubErr := p.js.Publish(subjectName, data, nats.MsgId(e.ID), nats.Context(ctx))
-		if pubErr != nil {
-			_, updateErr := tx.Exec(ctx, "UPDATE webhook_outbox SET attempts=attempts+1, available_at=now()+LEAST(interval '60 seconds', interval '1 second' * power(2,LEAST(attempts,6))) WHERE event_id=$1", e.ID)
-			if updateErr != nil { return updateErr }
-			if commitErr := tx.Commit(ctx); commitErr != nil { return commitErr }
-			return pubErr
-		}
-		_, err = tx.Exec(ctx, "UPDATE webhook_outbox SET published_at=now(),attempts=attempts+1 WHERE event_id=$1", e.ID)
-		if err != nil { return err }
-		_, err = tx.Exec(ctx, "UPDATE webhook_events SET status='published' WHERE event_id=$1 AND status='accepted'", e.ID)
-		if err != nil { return err }
-		capacityTag, capacityErr := tx.Exec(ctx, "UPDATE webhook_capacity SET pending=pending-1 WHERE id=1 AND pending>0")
-		if capacityErr != nil { return capacityErr }
-		if capacityTag.RowsAffected()!=1 { return errors.New("durable admission capacity accounting underflow") }
+	if err = rows.Err(); err != nil {
+		return err
 	}
-	return tx.Commit(ctx)
+
+	var firstPublishError error
+	for _, item := range items {
+		_, publishErr := p.js.Publish(item.Subject, item.Envelope, nats.MsgId(item.EventID), nats.Context(ctx))
+		if publishErr != nil {
+			_, updateErr := tx.Exec(ctx, \`
+				UPDATE webhook_outbox
+				SET attempts = attempts + 1,
+				    next_attempt_at = now() + LEAST(
+				        interval '60 seconds',
+				        interval '1 second' * power(2, LEAST(attempts, 6))
+				    )
+				WHERE tenant_id = $1::uuid AND event_id = $2::uuid AND published_at IS NULL
+			\`, item.Tenant, item.EventID)
+			if updateErr != nil {
+				return updateErr
+			}
+			if firstPublishError == nil {
+				firstPublishError = publishErr
+			}
+			continue
+		}
+
+		var marked bool
+		if err = tx.QueryRow(ctx, "SELECT mark_outbox_published($1::uuid, $2::uuid)", item.Tenant, item.EventID).Scan(&marked); err != nil {
+			return err
+		}
+		if !marked {
+			return errors.New("outbox PubAck succeeded but durable publish mark was not applied")
+		}
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return err
+	}
+	return firstPublishError
 }
 
 type Sandbox interface { Execute(context.Context, Event) ([]byte, error) }
