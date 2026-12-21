@@ -66,6 +66,11 @@ static_resources:
                           - exact: "x-request-id"
                           - exact: "x-kalki-egress-token"
                           - exact: "content-type"
+                          - exact: "x-real-ip"
+                          - exact: "forwarded"
+                          - safe_regex:
+                              google_re2: {}
+                              regex: "^(x-kalki-|x-envoy-|x-forwarded-|proxy-).*$"
                       clear_route_cache_headers:
                         - x-kalki-tenant
                       validate_mutations: true
