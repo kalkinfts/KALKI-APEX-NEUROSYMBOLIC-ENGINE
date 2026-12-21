@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"sync"
+	"sync/atomic"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,11 +17,19 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-type deterministicSandbox struct{}
+type idempotentSandbox struct {
+	attempts atomic.Int32
+	effects  atomic.Int32
+	seen     sync.Map
+}
 
-func (deterministicSandbox) Execute(_ context.Context, e Event) ([]byte, error) {
+func (s *idempotentSandbox) Execute(_ context.Context, e Event) ([]byte, error) {
 	if !json.Valid(e.Payload) {
 		return nil, fmt.Errorf("sandbox received invalid JSON")
+	}
+	s.attempts.Add(1)
+	if _, loaded := s.seen.LoadOrStore(e.IdempotencyKey, struct{}{}); !loaded {
+		s.effects.Add(1)
 	}
 	return []byte(`{"accepted":true}`), nil
 }
@@ -164,22 +175,65 @@ func TestWebhookOutboxJetStreamAndWeightedSettlement(t *testing.T) {
 	durable := fmt.Sprintf("integration-%d", time.Now().UnixNano())
 	sub, err := p.js.PullSubscribe(subjectPrefix+">", durable,
 		nats.BindStream(streamName), nats.ManualAck(),
-		nats.AckWait(10*time.Second), nats.MaxDeliver(2), nats.MaxAckPending(2))
+		nats.AckWait(10*time.Second), nats.MaxDeliver(3), nats.MaxAckPending(2))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer p.js.DeleteConsumer(streamName, durable)
-	messages, err := sub.Fetch(1, nats.MaxWait(3*time.Second))
-	if err != nil {
-		t.Fatalf("fetch JetStream event: %v", err)
+
+	sandbox := &idempotentSandbox{}
+	var failAfterEffect atomic.Bool
+	failAfterEffect.Store(true)
+	p.afterSandboxFn = func(_ Event, _ []byte) error {
+		if failAfterEffect.CompareAndSwap(true, false) {
+			return errors.New("injected worker crash after idempotent side effect, before result commit")
+		}
+		return nil
 	}
-	if len(messages) != 1 {
-		t.Fatalf("expected one JetStream event, got %d", len(messages))
-	}
-	if err = p.processEvent(ctx, deterministicSandbox{}, messages[0]); err != nil {
-		t.Fatalf("process event: %v", err)
+	var failAck atomic.Bool
+	failAck.Store(true)
+	p.ackFn = func(message *nats.Msg) error {
+		if failAck.CompareAndSwap(true, false) {
+			return errors.New("injected worker crash after durable settlement, before broker ACK")
+		}
+		return message.Ack()
 	}
 
+	messages, err := sub.Fetch(1, nats.MaxWait(3*time.Second))
+	if err != nil || len(messages) != 1 {
+		t.Fatalf("fetch initial JetStream event: count=%d err=%v", len(messages), err)
+	}
+	if err = p.processEvent(ctx, sandbox, messages[0]); err == nil {
+		t.Fatal("expected injected crash after external side effect")
+	}
+	if err = messages[0].NakWithDelay(10 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = p.db.Exec(ctx, "UPDATE webhook_settlement SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE tenant_id=$1::uuid AND idempotency_key=$2", tenant, key); err != nil {
+		t.Fatal(err)
+	}
+
+	retryOne, err := sub.Fetch(1, nats.MaxWait(3*time.Second))
+	if err != nil || len(retryOne) != 1 {
+		t.Fatalf("fetch first redelivery: count=%d err=%v", len(retryOne), err)
+	}
+	if err = p.processEvent(ctx, sandbox, retryOne[0]); err == nil {
+		t.Fatal("expected injected ACK failure after durable settlement")
+	}
+	if err = retryOne[0].NakWithDelay(10 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+
+	retryTwo, err := sub.Fetch(1, nats.MaxWait(3*time.Second))
+	if err != nil || len(retryTwo) != 1 {
+		t.Fatalf("fetch second redelivery: count=%d err=%v", len(retryTwo), err)
+	}
+	if err = p.processEvent(ctx, sandbox, retryTwo[0]); err != nil {
+		t.Fatalf("recover durable result and ACK redelivery: %v", err)
+	}
+	if attempts, effects := sandbox.attempts.Load(), sandbox.effects.Load(); attempts != 2 || effects != 1 {
+		t.Fatalf("idempotent sink invariant failed: sandbox_attempts=%d external_effects=%d", attempts, effects)
+	}
 	if err = p.db.QueryRow(ctx, `
 		SELECT status FROM webhook_settlement
 		WHERE tenant_id=$1::uuid AND idempotency_key=$2
