@@ -44,7 +44,9 @@ jobs:
       - uses: opentofu/setup-opentofu@v1
       - name: Format OpenTofu
         working-directory: lattice-fabric/infra/opentofu
-        run: tofu fmt -check -recursive
+        run: |
+          tofu fmt -diff -recursive
+          tofu fmt -check -recursive
       - name: Initialize providers without backend
         working-directory: lattice-fabric/infra/opentofu
         run: tofu init -backend=false -input=false
