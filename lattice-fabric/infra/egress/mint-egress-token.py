@@ -17,7 +17,7 @@ from pathlib import Path
 
 ALLOWED_METHODS = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
 ALLOWED_PORTS = {443}
-HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$")
+IDEMPOTENCY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{15,199}$")
 
 
 def b64url(data: bytes) -> str:
@@ -31,7 +31,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--subject", required=True)
     parser.add_argument("--host", action="append", required=True, help="Exact DNS hostname; repeat for multiple hosts.")
     parser.add_argument("--method", action="append", default=None, help="Allowed HTTP method; repeat as needed.")
-    parser.add_argument("--port", action="append", type=int, default=None, help="Allowed destination port (80 or 443).")
+    parser.add_argument("--port", action="append", type=int, default=None, help="Allowed destination port (443 only).")
     parser.add_argument("--kid", default="kalki-egress-01")
     parser.add_argument("--ttl", type=int, default=300, help="Token lifetime in seconds, maximum 900.")
     return parser.parse_args()
@@ -39,8 +39,16 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
-    if not args.tenant or not args.subject or not args.kid:
-        raise SystemExit("tenant, subject and kid must be non-empty")
+    try:
+        tenant_uuid = str(uuid.UUID(args.tenant))
+    except ValueError as exc:
+        raise SystemExit("tenant must be a UUID") from exc
+    if tenant_uuid != args.tenant.lower():
+        raise SystemExit("tenant UUID must use canonical hyphenated form")
+    if not IDEMPOTENCY_RE.fullmatch(args.subject):
+        raise SystemExit("subject must be a 16-200 character idempotency key")
+    if not args.kid or len(args.kid) > 128:
+        raise SystemExit("kid must be a 1-128 character key identifier")
     if not 30 <= args.ttl <= 900:
         raise SystemExit("ttl must be between 30 and 900 seconds")
 
