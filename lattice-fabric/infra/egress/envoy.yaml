@@ -26,7 +26,7 @@ static_resources:
                                 header_name: x-kalki-tenant
                                 descriptor_key: tenant
                             - request_headers:
-                                header_name: ":authority"
+                                header_name: x-kalki-destination
                                 descriptor_key: destination
                       routes:
                         - match: { prefix: "/" }
@@ -59,7 +59,12 @@ static_resources:
                           allowed_upstream_headers:
                             patterns:
                               - exact: "x-kalki-tenant"
+                              - exact: "x-kalki-destination"
                               - exact: "x-kalki-policy-id"
+                  - name: envoy.filters.http.buffer
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.buffer.v3.Buffer
+                      max_request_bytes: 1048576
                   - name: envoy.filters.http.ratelimit
                     typed_config:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.ratelimit.v3.RateLimit
@@ -78,10 +83,12 @@ static_resources:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.dynamic_forward_proxy.v3.FilterConfig
                       dns_cache_config:
                         name: kalki_egress_dns_cache
-                        dns_lookup_family: V4_PREFERRED
+                        dns_lookup_family: V4_ONLY
                         dns_refresh_rate: 60s
                         host_ttl: 300s
                         max_hosts: 256
+                        dns_cache_circuit_breaker:
+                          max_pending_requests: 128
                         dns_failure_refresh_rate:
                           base_interval: 1s
                           max_interval: 30s
@@ -120,20 +127,32 @@ static_resources:
     - name: egress_dynamic_forward_proxy
       connect_timeout: 5s
       lb_policy: CLUSTER_PROVIDED
+      circuit_breakers:
+        thresholds:
+          - priority: DEFAULT
+            max_connections: 128
+            max_pending_requests: 128
+            max_requests: 256
       cluster_type:
         name: envoy.clusters.dynamic_forward_proxy
         typed_config:
           "@type": type.googleapis.com/envoy.extensions.clusters.dynamic_forward_proxy.v3.ClusterConfig
           dns_cache_config:
             name: kalki_egress_dns_cache
-            dns_lookup_family: V4_PREFERRED
+            dns_lookup_family: V4_ONLY
             dns_refresh_rate: 60s
             host_ttl: 300s
             max_hosts: 256
+            dns_cache_circuit_breaker:
+              max_pending_requests: 128
       transport_socket:
         name: envoy.transport_sockets.tls
         typed_config:
           "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+          common_tls_context:
+            validation_context:
+              trusted_ca:
+                filename: /etc/ssl/certs/ca-certificates.crt
           auto_host_sni: true
           auto_sni_san_validation: true
 admin:
