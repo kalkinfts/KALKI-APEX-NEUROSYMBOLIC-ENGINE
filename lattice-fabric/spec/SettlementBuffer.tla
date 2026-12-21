@@ -16,14 +16,38 @@ ASSUME
     /\ MaxInflight > 0
     /\ RequestIds # {}
     /\ CostMap \subseteq (RequestIds \X (Nat \ {0}))
-    /\ \A r \in RequestIds : \E c \in CostMap : c[1] = r
+    /\ \A r \in RequestIds :
+         Cardinality({c \in CostMap : c[1] = r}) = 1
     /\ LowWatermark \in Nat
     /\ HighWatermark \in Nat
     /\ LowWatermark < HighWatermark
     /\ HighWatermark <= BaseCapacity
     /\ MaxInflight <= Cardinality(RequestIds)
 
-BufferCost(r) == (6 * Cost[r] + 4) \div 5
+VARIABLES
+    admitted,
+    outbox,
+    queued,
+    executing,
+    effects,
+    executed,
+    acked,
+    effectLog,
+    inflight,
+    activeLoad,
+    reservedBuffer,
+    freeCapacity,
+    settledLoad,
+    circuitOpen,
+    partitioned
+
+vars ==
+    <<admitted, outbox, queued, executing, effects, executed,
+      acked, effectLog, inflight, activeLoad, reservedBuffer,
+      freeCapacity, settledLoad, circuitOpen, partitioned>>
+
+Cost(r) == CHOOSE c \in CostMap : c[1] = r
+BufferCost(r) == (6 * Cost(r) + 4) \div 5
 ActiveKeys == admitted \ acked
 
 RECURSIVE SumCost(_), SumBufferCost(_)
