@@ -448,8 +448,8 @@ func validateEventEnvelope(secret []byte, keyID string, e Event) ([]byte, error)
 		return nil, errors.New("canonical event authentication metadata is invalid")
 	}
 	canonicalPayload, err := canonicalizePayload(e.Payload)
-	if err != nil || !bytes.Equal(canonicalPayload, e.Payload) {
-		return nil, errors.New("canonical event payload is not in deterministic JSON form")
+	if err != nil {
+		return nil, errors.New("canonical event payload is not a valid JSON object")
 	}
 	if _, err := requestedResourceUnits(e.Payload); err != nil {
 		return nil, err
