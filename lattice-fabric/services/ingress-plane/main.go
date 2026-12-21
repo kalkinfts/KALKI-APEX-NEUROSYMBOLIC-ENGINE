@@ -192,73 +192,142 @@ func signature(secret []byte, timestamp, tenant, key string, body []byte) string
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
+var tenantUUIDPattern = regexp.MustCompile(\`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$\`)
+
+func eventUUID(tenant, key string) string {
+	sum := sha256.Sum256([]byte(tenant + "\x00" + key))
+	b := append([]byte(nil), sum[:16]...)
+	b[6] = (b[6] & 0x0f) | 0x50
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+func shardForKey(secret []byte, tenant, key string) int16 {
+	mac := hmac.New(sha256.New, secret)
+	_, _ = mac.Write([]byte(tenant + "\x00" + key))
+	sum := mac.Sum(nil)
+	return int16(sum[0] % 64)
+}
+
+func requestedResourceUnits(body []byte) (int64, error) {
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(body, &object); err != nil || object == nil {
+		return 0, errors.New("payload must be a JSON object")
+	}
+	raw, ok := object["resource_units"]
+	if !ok {
+		return 1, nil
+	}
+	var units int64
+	if err := json.Unmarshal(raw, &units); err != nil || units < 1 || units > 1_000_000 {
+		return 0, errors.New("resource_units must be an integer from 1 to 1000000")
+	}
+	return units, nil
+}
+
 func (p *Plane) webhook(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost { http.Error(w, "method not allowed", http.StatusMethodNotAllowed); return }
-	tenant := strings.TrimSpace(r.Header.Get("X-Kalki-Tenant"))
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	tenant := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Kalki-Tenant")))
 	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
 	ts := strings.TrimSpace(r.Header.Get("X-Kalki-Timestamp"))
 	sig := strings.TrimSpace(r.Header.Get("X-Kalki-Signature"))
-	if tenant == "" || len(tenant) > 128 || key == "" || len(key) > 200 {
-		http.Error(w, "tenant and idempotency key are required and bounded", http.StatusBadRequest); return
+	if !tenantUUIDPattern.MatchString(tenant) || len(key) < 16 || len(key) > 200 {
+		http.Error(w, "tenant must be a UUID and idempotency key must be 16-200 characters", http.StatusBadRequest)
+		return
 	}
 	unix, err := strconv.ParseInt(ts, 10, 64)
-	if err != nil { http.Error(w, "invalid timestamp", http.StatusUnauthorized); return }
+	if err != nil {
+		http.Error(w, "invalid timestamp", http.StatusUnauthorized)
+		return
+	}
 	delta := time.Since(time.Unix(unix, 0))
 	if delta > signatureWindow || delta < -signatureWindow {
-		http.Error(w, "signature timestamp outside allowed window", http.StatusUnauthorized); return
+		http.Error(w, "signature timestamp outside allowed window", http.StatusUnauthorized)
+		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxPayloadBytes))
-	if err != nil { http.Error(w, "payload exceeds 1 MiB or cannot be read", http.StatusRequestEntityTooLarge); return }
-	if !json.Valid(body) { http.Error(w, "body must be valid JSON", http.StatusBadRequest); return }
+	if err != nil {
+		http.Error(w, "payload exceeds the 1 MiB envelope budget or cannot be read", http.StatusRequestEntityTooLarge)
+		return
+	}
+	if !json.Valid(body) {
+		http.Error(w, "body must be valid JSON", http.StatusBadRequest)
+		return
+	}
+	units, err := requestedResourceUnits(body)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	expected, err := hex.DecodeString(signature(p.cfg.Secret, ts, tenant, key, body))
 	actual, decodeErr := hex.DecodeString(sig)
 	if err != nil || decodeErr != nil || !hmac.Equal(expected, actual) {
-		http.Error(w, "invalid signature", http.StatusUnauthorized); return
+		http.Error(w, "invalid signature", http.StatusUnauthorized)
+		return
 	}
-	eventID := fmt.Sprintf("%x", sha256.Sum256([]byte(tenant+"\x00"+key)))
+
+	eventID := eventUUID(tenant, key)
+	event := Event{
+		ID: eventID, Tenant: tenant, IdempotencyKey: key,
+		ReceivedAt: time.Now().UTC(), ResourceUnits: units,
+		Payload: json.RawMessage(body),
+	}
+	envelope, err := json.Marshal(event)
+	if err != nil {
+		http.Error(w, "event envelope encoding failed", http.StatusBadRequest)
+		return
+	}
+	payloadHash := sha256.Sum256(body)
+	shard := shardForKey(p.cfg.Secret, tenant, key)
+	subject := subjectPrefix + tenant
+
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
 	tx, err := p.db.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil { http.Error(w, "database unavailable", http.StatusServiceUnavailable); return }
+	if err != nil {
+		http.Error(w, "database unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	defer tx.Rollback(ctx)
-	var existing string
-	err = tx.QueryRow(ctx, "SELECT event_id FROM webhook_events WHERE tenant=$1 AND idempotency_key=$2", tenant, key).Scan(&existing)
-	if err == nil {
-		_ = tx.Commit(ctx)
-		writeJSON(w, http.StatusAccepted, map[string]string{"event_id": existing, "status": "already_accepted"})
-		return
-	}
-	if !errors.Is(err, pgx.ErrNoRows) { http.Error(w, "database unavailable", http.StatusServiceUnavailable); return }
-	payload := json.RawMessage(body)
-	var insertedID string
-	err = tx.QueryRow(ctx, "INSERT INTO webhook_events(event_id,tenant,idempotency_key,payload) VALUES($1,$2,$3,$4) ON CONFLICT (tenant,idempotency_key) DO NOTHING RETURNING event_id", eventID, tenant, key, payload).Scan(&insertedID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		var existing string
-		if lookupErr := tx.QueryRow(ctx, "SELECT event_id FROM webhook_events WHERE tenant=$1 AND idempotency_key=$2", tenant, key).Scan(&existing); lookupErr != nil {
-			http.Error(w, "idempotency lookup failed", http.StatusServiceUnavailable); return
+
+	var outcome string
+	err = tx.QueryRow(ctx, \`SELECT admit_and_stage(
+		$1::uuid, $2, $3::uuid, $4, $5::jsonb, $6, $7, $8, $9::jsonb
+	)\`,
+		tenant, key, eventID, payloadHash[:], string(body), units, shard,
+		subject, string(envelope),
+	).Scan(&outcome)
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) {
+			switch pgErr.Message {
+			case "CAPACITY_EXCEEDED":
+				w.Header().Set("Retry-After", "1")
+				http.Error(w, "admission backpressure: tenant settlement capacity reached", http.StatusServiceUnavailable)
+				return
+			case "IDEMPOTENCY_KEY_PAYLOAD_MISMATCH":
+				http.Error(w, "idempotency key was reused with a different payload", http.StatusConflict)
+				return
+			case "INVALID_ADMISSION_INPUT":
+				http.Error(w, "invalid admission input", http.StatusBadRequest)
+				return
+			}
 		}
-		_ = tx.Commit(ctx)
-		writeJSON(w, http.StatusAccepted, map[string]string{"event_id": existing, "status": "already_accepted"})
+		http.Error(w, "durable admission failed", http.StatusServiceUnavailable)
 		return
 	}
-	if err != nil {
-		http.Error(w, "event admission failed", http.StatusServiceUnavailable); return
-	}
-	var pending int64
-	err = tx.QueryRow(ctx, "UPDATE webhook_capacity SET pending=pending+1 WHERE id=1 AND pending<max_pending RETURNING pending").Scan(&pending)
-	if errors.Is(err, pgx.ErrNoRows) {
-		w.Header().Set("Retry-After", "1")
-		http.Error(w, "admission backpressure: durable queue capacity reached", http.StatusServiceUnavailable)
+	if err = tx.Commit(ctx); err != nil {
+		http.Error(w, "durable admission commit failed", http.StatusServiceUnavailable)
 		return
 	}
-	if err != nil {
-		http.Error(w, "capacity accounting unavailable", http.StatusServiceUnavailable)
-		return
+	status := "accepted"
+	if outcome == "DUPLICATE_NOOP" {
+		status = "already_accepted"
 	}
-	_, err = tx.Exec(ctx, "INSERT INTO webhook_outbox(event_id) VALUES($1)", insertedID)
-	if err != nil { http.Error(w, "event admission failed", http.StatusServiceUnavailable); return }
-	if err = tx.Commit(ctx); err != nil { http.Error(w, "durable admission failed", http.StatusServiceUnavailable); return }
-	writeJSON(w, http.StatusAccepted, map[string]string{"event_id": eventID, "status": "accepted"})
+	writeJSON(w, http.StatusAccepted, map[string]string{"event_id": eventID, "status": status})
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
