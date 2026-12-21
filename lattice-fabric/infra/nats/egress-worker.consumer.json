@@ -1,0 +1,14 @@
+{
+  "durable_name": "KALKI_EGRESS_WORKER",
+  "description": "Bounded pull consumer for policy-approved outbound work",
+  "deliver_policy": "all",
+  "ack_policy": "explicit",
+  "ack_wait": 30000000000,
+  "max_deliver": 5,
+  "filter_subject": "kalki.egress.requested",
+  "replay_policy": "instant",
+  "max_ack_pending": 128,
+  "max_batch": 32,
+  "max_expires": 5000000000,
+  "max_bytes": 33554432
+}
