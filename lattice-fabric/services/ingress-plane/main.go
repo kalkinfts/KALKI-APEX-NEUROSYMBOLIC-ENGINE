@@ -204,7 +204,11 @@ func (p *Plane) ensureStream() error {
 		info, err = p.js.StreamInfo(streamName)
 	}
 	if err != nil { return fmt.Errorf("inspect JetStream stream: %w", err) }
-	expectedReplicas, parseErr := strconv.Atoi(envOr("NATS_EXPECTED_REPLICAS", "3"))
+	replicaDefault := "3"
+	if envOr("KALKI_ALLOW_DEV_STREAM_BOOTSTRAP", "false") == "true" {
+		replicaDefault = "1"
+	}
+	expectedReplicas, parseErr := strconv.Atoi(envOr("NATS_EXPECTED_REPLICAS", replicaDefault))
 	if parseErr != nil || info.Config.Replicas != expectedReplicas {
 		return fmt.Errorf("JetStream replica mismatch: got %d, expected %s", info.Config.Replicas, envOr("NATS_EXPECTED_REPLICAS", "3"))
 	}
