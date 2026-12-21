@@ -20,7 +20,11 @@ verified_claims := claims if {
 authority_parts := split(http.headers[":authority"], ":")
 
 host := lower(trim_suffix(authority_parts[0], ".")) if {
-  count(authority_parts) == 1 or count(authority_parts) == 2
+  count(authority_parts) == 1
+}
+
+host := lower(trim_suffix(authority_parts[0], ".")) if {
+  count(authority_parts) == 2
 }
 
 port := to_number(authority_parts[1]) if {
