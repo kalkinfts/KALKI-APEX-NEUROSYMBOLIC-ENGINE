@@ -38,6 +38,7 @@ jobs:
               Path("lattice-fabric/infra/nats/consumers/scrape-consumer.json"),
               Path("lattice-fabric/infra/nats/consumers/api-consumer.json"),
               Path("lattice-fabric/infra/nats/consumers/webhook-consumer.json"),
+              Path("lattice-fabric/infra/nats/consumers/inbound-webhook-consumer.json"),
           ]
           for path in paths:
               json.loads(path.read_text())
