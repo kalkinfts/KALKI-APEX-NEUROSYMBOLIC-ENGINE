@@ -23,7 +23,7 @@ The single-node development server profile is one NATS node. The production egre
 
 ### Broker deduplication is not exactly-once execution
 
-JetStream deduplication is bounded by its duplicate window. A worker can execute a task and crash before acknowledging it. The delivery may occur again. The PostgreSQL settlement ledger makes result persistence idempotent for a tenant/idempotency key. It does not make arbitrary external side effects exactly once. Side-effecting connectors require their own idempotency ledger or transactional outbox. Side-effecting connectors require their own idempotency ledger or transactional outbox.
+JetStream deduplication is bounded by its duplicate window. A worker can execute a task and crash before acknowledging it. The delivery may occur again. The PostgreSQL settlement ledger makes result persistence idempotent for a tenant/idempotency key. It does not make arbitrary external side effects exactly once. Side-effecting connectors require their own idempotency ledger or transactional outbox.
 
 ### The proposed Lyapunov inequality is not a proof by itself
 
@@ -48,4 +48,4 @@ Record the host CPU/RAM/NIC/storage, kernel and runtime versions, payload distri
 
 ## Formal model scope
 
-SettlementBuffer.tla is checked by TLC with BaseCapacity=2 and four request identifiers. The model covers bounded admission, publication/delivery stages, worker crash/redelivery, idempotent effect recording, ACK ordering, and circuit hysteresis. It is a finite-state abstraction; it does not prove the implementation refines the model, establish 1M request/s capacity, or prove safety under Byzantine actors or arbitrary database/network faults. The PostgreSQL migration has an integration test in CI; target-host durability and multi-node failure testing remain separate gates.
+SettlementBuffer.tla is checked by TLC with BaseCapacity=10, four finite request identifiers, and weighted costs [2, 2, 3, 1]. Each active request reserves ceil(1.2 × Cost[r]); ACK settles Cost[r] and releases the margin. The model asserts capacity conservation, 1.2× reservation, a separate maximum-inflight bound, duplicate-effect suppression, ACK-after-durable-effect, and circuit hysteresis. It explicitly models network partition/heal transitions that block publish, delivery, redelivery, and ACK while allowing durable admission/outbox staging and an already-running worker to finish. It is a finite-state safety abstraction with no fairness/liveness guarantee; it does not prove the implementation refines the model, establish 1M request/s capacity, or prove safety under Byzantine actors or arbitrary database/storage faults. The PostgreSQL migration has an integration test in CI; target-host durability and multi-node failure testing remain separate gates.
