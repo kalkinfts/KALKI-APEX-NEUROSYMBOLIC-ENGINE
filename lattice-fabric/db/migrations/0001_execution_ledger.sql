@@ -379,9 +379,6 @@ END;
 $$;
 
 COMMIT;
- THEN
-        RAISE EXCEPTION 'INVALID_ADMISSION_INPUT' USING ERRCODE = '22023';
-    END IF;
 
     -- Numeric arithmetic avoids BIGINT overflow and uses exact ceiling(6/5).
     v_reserved_units := CEIL(p_units::numeric * 6 / 5)::bigint;
