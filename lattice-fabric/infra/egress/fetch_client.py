@@ -70,7 +70,7 @@ def build_request(
     method = method.upper()
     if method not in ALLOWED_METHODS:
         raise ValueError("unsupported HTTP method")
-    if not token or "\r" in token or "\n" in token:
+    if not token or len(token) > 8192 or "\r" in token or "\n" in token:
         raise ValueError("a valid KALKI egress token is required")
     if len(body) > max_request_bytes:
         raise ValueError("request body exceeds the 1 MiB limit")
@@ -116,7 +116,16 @@ def request(
     token = token or os.environ.get("KALKI_EGRESS_TOKEN", "")
     proxy = proxy or os.environ.get("KALKI_EGRESS_PROXY", "http://10.203.0.1:15001")
     proxy_parts = urlsplit(proxy)
-    if proxy_parts.scheme != "http" or proxy_parts.hostname != "10.203.0.1" or proxy_parts.port != 15001:
+    if (
+        proxy_parts.scheme != "http"
+        or proxy_parts.hostname != "10.203.0.1"
+        or proxy_parts.port != 15001
+        or proxy_parts.username
+        or proxy_parts.password
+        or proxy_parts.path not in ("", "/")
+        or proxy_parts.query
+        or proxy_parts.fragment
+    ):
         raise ValueError("KALKI_EGRESS_PROXY must be http://10.203.0.1:15001")
     if body is None:
         body_bytes = b""
@@ -129,14 +138,13 @@ def request(
     with socket.create_connection((proxy_parts.hostname, proxy_parts.port), timeout=timeout) as sock:
         sock.settimeout(timeout)
         sock.sendall(wire)
-        stream = sock.makefile("rb")
-        response = http.client.HTTPResponse(stream)
+        response = http.client.HTTPResponse(sock)
         response.begin()
         response_body = response.read(max_response_bytes + 1)
         if len(response_body) > max_response_bytes:
             raise ValueError("response body exceeds configured maximum")
         result = (response.status, response.reason, response.getheaders(), response_body)
-        stream.close()
+        response.close()
         return result
 
 
