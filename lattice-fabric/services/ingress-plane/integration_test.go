@@ -36,7 +36,7 @@ func TestWebhookOutboxJetStreamAndWeightedSettlement(t *testing.T) {
 	key := "integration-idempotency-0001"
 	shard := shardForKey(secret, tenant, key)
 	cfg := Config{
-		DatabaseURL: dbURL, NATSURL: natsURL, Secret: secret,
+		DatabaseURL: dbURL, NATSURL: natsURL, Secret: secret, WebhookKeyID: "integration-test-key",
 		HTTPAddr: "127.0.0.1:0", RunscPath: "/usr/bin/runsc",
 		RootFS: "/", RunscRoot: t.TempDir(), JobRoot: t.TempDir(),
 	}
