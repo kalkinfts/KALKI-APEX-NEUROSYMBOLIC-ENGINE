@@ -1,0 +1,88 @@
+services:
+  valkey:
+    image: valkey/valkey:9.2.2-alpine
+    command:
+      - valkey-server
+      - --appendonly
+      - "yes"
+      - --save
+      - "60"
+      - "1"
+      - --maxmemory
+      - 768mb
+      - --maxmemory-policy
+      - noeviction
+    volumes:
+      - valkey-data:/data
+    networks: [kalki-control]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    mem_limit: 1g
+    cpus: 1.0
+    pids_limit: 128
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  ratelimit:
+    image: envoyproxy/ratelimit:1a27121a9a93837d71cb564dc55911c322afdccf
+    environment:
+      REDIS_SOCKET_TYPE: tcp
+      REDIS_URL: valkey:6379
+      REDIS_POOL_SIZE: "64"
+      RUNTIME_ROOT: /data
+      RUNTIME_SUBDIRECTORY: ratelimit
+      RUNTIME_APPDIRECTORY: config
+      RUNTIME_WATCH_ROOT: "false"
+      CONFIG_TYPE: FILE
+      USE_STATSD: "false"
+    volumes:
+      - ./ratelimit/config.yaml:/data/ratelimit/config/config.yaml:ro
+    ports:
+      - "127.0.0.1:8082:8081"
+    networks: [kalki-control]
+    depends_on:
+      valkey:
+        condition: service_healthy
+    read_only: true
+    tmpfs: ["/tmp"]
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 128
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  opa:
+    image: openpolicyagent/opa:1.23.3-envoy
+    command:
+      - run
+      - --server
+      - --config-file=/config/opa.yaml
+      - --data=/policy/data.json
+      - /policy/policy.rego
+    volumes:
+      - ./opa/opa.yaml:/config/opa.yaml:ro
+      - ./opa/data.json:/policy/data.json:ro
+      - ./opa/policy.rego:/policy/policy.rego:ro
+    ports:
+      - "127.0.0.1:9191:9191"
+    networks: [kalki-control]
+    read_only: true
+    tmpfs: ["/tmp"]
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 128
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+networks:
+  kalki-control:
+    internal: true
+
+volumes:
+  valkey-data:
