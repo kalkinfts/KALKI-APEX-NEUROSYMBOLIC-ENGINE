@@ -10,14 +10,15 @@ import re
 import socket
 import sys
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import quote, urlsplit, urlunsplit
 
 ALLOWED_METHODS = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
 HEADER_NAME = re.compile(r"^[A-Za-z0-9!#$%&'*+.^_|~-]+$")
 BLOCKED_HEADERS = {
     "host", "content-length", "transfer-encoding", "connection",
     "proxy-connection", "proxy-authorization", "upgrade", "te", "trailer",
-    "keep-alive", "x-kalki-egress-token", "x-kalki-tenant",
+    "keep-alive", "accept-encoding", "expect", "forwarded", "x-forwarded-host",
+    "x-forwarded-proto", "x-kalki-egress-token", "x-kalki-tenant",
     "x-kalki-destination", "x-kalki-policy-id"
 }
 
@@ -47,8 +48,11 @@ def _parse_target(url: str) -> tuple[str, str]:
     else:
         raise ValueError("IP literals are not permitted")
 
-    path = parsed.path or "/"
-    target = urlunsplit(("https", host, path, parsed.query, ""))
+    path = quote(parsed.path or "/", safe="/%:@!    path = parsed.path or "/"
+    target = urlunsplit(("https", host, path, parsed.query, ""))'()*+,;=-._~")
+    query = quote(parsed.query, safe="!    path = parsed.path or "/"
+    target = urlunsplit(("https", host, path, parsed.query, ""))'()*+,-./:;=?@_~%")
+    target = urlunsplit(("https", host, path, query, ""))
     return host, target
 
 
@@ -106,8 +110,8 @@ def request(
     token = token or os.environ.get("KALKI_EGRESS_TOKEN", "")
     proxy = proxy or os.environ.get("KALKI_EGRESS_PROXY", "http://10.203.0.1:15001")
     proxy_parts = urlsplit(proxy)
-    if proxy_parts.scheme != "http" or not proxy_parts.hostname or proxy_parts.port != 15001:
-        raise ValueError("KALKI_EGRESS_PROXY must be an HTTP endpoint on port 15001")
+    if proxy_parts.scheme != "http" or proxy_parts.hostname != "10.203.0.1" or proxy_parts.port != 15001:
+        raise ValueError("KALKI_EGRESS_PROXY must be http://10.203.0.1:15001")
     if body is None:
         body_bytes = b""
     elif isinstance(body, str):
@@ -146,6 +150,8 @@ def main() -> int:
             parser.error("--header must use NAME: VALUE")
         headers[name.strip()] = value.lstrip()
 
+    if args.body_file and args.body_file.stat().st_size > 1_048_576:
+        parser.error("request body exceeds 1 MiB")
     body = args.body_file.read_bytes() if args.body_file else b""
     status, reason, response_headers, response_body = request(
         args.url, args.method, headers, body,
