@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-COMPOSE_FILE="\${COMPOSE_FILE:-/opt/kalki/egress/compose.yaml}"
-WAIT_SECONDS="\${WAIT_SECONDS:-120}"
+COMPOSE_FILE="${COMPOSE_FILE:-/opt/kalki/egress/compose.yaml}"
+WAIT_SECONDS="${WAIT_SECONDS:-120}"
 
 docker compose -f "$COMPOSE_FILE" up -d
 
