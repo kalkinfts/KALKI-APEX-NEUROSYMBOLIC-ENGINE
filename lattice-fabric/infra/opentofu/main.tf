@@ -63,8 +63,6 @@ resource "aws_route53_record" "customer_anycast" {
   ttl     = 60
   records = [var.customer_anycast_ipv4]
 }
-resource "equinix_metal_bgp_session" "edge" {
-  for_each       = var.enable_equinix_bgp ? var.equinix_metal_device_ids : {}
   device_id      = each.value
   address_family = "ipv4"
   default_route  = false
