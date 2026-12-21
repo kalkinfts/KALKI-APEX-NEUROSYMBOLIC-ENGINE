@@ -1,14 +1,16 @@
--- KALKI Execution Fabric v1 admission, outbox and settlement ledger.
--- Provision 64 capacity shards per tenant; their capacity sum is the hard ceiling.
+-- KALKI Execution Fabric v1 admission, outbox and weighted settlement ledger.
+-- Each active request reserves ceil(1.2 * resource_units). Settlement consumes
+-- actual resource_units and releases the unused reservation margin.
 
 CREATE TABLE IF NOT EXISTS tenant_capacity_shards (
     tenant_id UUID NOT NULL,
     shard_no SMALLINT NOT NULL CHECK (shard_no BETWEEN 0 AND 63),
     capacity_units BIGINT NOT NULL CHECK (capacity_units >= 0),
     reserved_units BIGINT NOT NULL DEFAULT 0 CHECK (reserved_units >= 0),
+    settled_units BIGINT NOT NULL DEFAULT 0 CHECK (settled_units >= 0),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (tenant_id, shard_no),
-    CHECK (reserved_units <= capacity_units)
+    CHECK (reserved_units + settled_units <= capacity_units)
 );
 
 CREATE TABLE IF NOT EXISTS webhook_settlement (
@@ -20,7 +22,7 @@ CREATE TABLE IF NOT EXISTS webhook_settlement (
     resource_units BIGINT NOT NULL CHECK (resource_units > 0),
     shard_no SMALLINT NOT NULL CHECK (shard_no BETWEEN 0 AND 63),
     status TEXT NOT NULL DEFAULT 'ADMITTED'
-        CHECK (status IN ('ADMITTED', 'PUBLISHED', 'EXECUTED', 'ACKED', 'CANCELLED')),
+        CHECK (status IN ('ADMITTED', 'PUBLISHED', 'EXECUTED', 'ACKED')),
     created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (tenant_id, idempotency_key),
@@ -43,6 +45,7 @@ CREATE TABLE IF NOT EXISTS capacity_reservations (
     idempotency_key TEXT NOT NULL,
     shard_no SMALLINT NOT NULL,
     resource_units BIGINT NOT NULL CHECK (resource_units > 0),
+    reserved_units BIGINT NOT NULL CHECK (reserved_units >= resource_units),
     released_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (tenant_id, idempotency_key)
@@ -74,19 +77,23 @@ CREATE TABLE IF NOT EXISTS settlement_results (
     PRIMARY KEY (tenant_id, idempotency_key)
 );
 
--- Caller chooses a shard deterministically (keyed hash modulo 64) and retries
--- another shard on CAPACITY_EXCEEDED. Sum of shard capacities must never
--- exceed the configured tenant capacity envelope.
 CREATE OR REPLACE FUNCTION admit_and_stage(
     p_tenant UUID, p_key TEXT, p_event UUID, p_hash BYTEA,
     p_payload JSONB, p_units BIGINT, p_shard SMALLINT,
     p_subject TEXT, p_envelope JSONB
 ) RETURNS TEXT LANGUAGE plpgsql AS $$
-DECLARE existing_hash BYTEA;
+DECLARE
+    existing_hash BYTEA;
+    v_reserved_units BIGINT;
 BEGIN
-    IF p_units <= 0 OR octet_length(p_hash) <> 32 OR length(p_key) < 16 OR length(p_key) > 200 THEN
+    IF p_units <= 0 OR octet_length(p_hash) <> 32
+       OR length(p_key) < 16 OR length(p_key) > 200
+       OR p_shard NOT BETWEEN 0 AND 63 THEN
         RAISE EXCEPTION 'INVALID_ADMISSION_INPUT' USING ERRCODE = '22023';
     END IF;
+
+    -- Numeric arithmetic avoids BIGINT overflow and uses exact ceiling(6/5).
+    v_reserved_units := CEIL(p_units::numeric * 6 / 5)::bigint;
 
     INSERT INTO webhook_settlement
         (tenant_id, idempotency_key, event_id, payload_hash, payload,
@@ -106,17 +113,17 @@ BEGIN
     END IF;
 
     UPDATE tenant_capacity_shards
-       SET reserved_units = reserved_units + p_units,
+       SET reserved_units = reserved_units + v_reserved_units,
            updated_at = clock_timestamp()
      WHERE tenant_id = p_tenant AND shard_no = p_shard
-       AND reserved_units + p_units <= capacity_units;
+       AND reserved_units + settled_units + v_reserved_units <= capacity_units;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'CAPACITY_EXCEEDED' USING ERRCODE = 'P0001';
     END IF;
 
     INSERT INTO capacity_reservations
-        (tenant_id, idempotency_key, shard_no, resource_units)
-    VALUES (p_tenant, p_key, p_shard, p_units);
+        (tenant_id, idempotency_key, shard_no, resource_units, reserved_units)
+    VALUES (p_tenant, p_key, p_shard, p_units, v_reserved_units);
 
     INSERT INTO webhook_outbox
         (tenant_id, event_id, idempotency_key, subject, envelope)
@@ -132,6 +139,7 @@ CREATE OR REPLACE FUNCTION settle_execution(
 DECLARE
     reservation capacity_reservations%ROWTYPE;
     existing_result_hash BYTEA;
+    current_status TEXT;
 BEGIN
     IF octet_length(p_result_hash) <> 32 THEN
         RAISE EXCEPTION 'INVALID_RESULT_HASH' USING ERRCODE = '22023';
@@ -143,6 +151,14 @@ BEGIN
      FOR UPDATE;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'RESERVATION_NOT_FOUND' USING ERRCODE = 'P0002';
+    END IF;
+
+    SELECT status INTO current_status
+      FROM webhook_settlement
+     WHERE tenant_id = p_tenant AND idempotency_key = p_key
+     FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'SETTLEMENT_NOT_FOUND' USING ERRCODE = 'P0002';
     END IF;
 
     SELECT result_hash INTO existing_result_hash
@@ -158,6 +174,9 @@ BEGIN
         RETURN 'DUPLICATE_NOOP';
     END IF;
 
+    IF current_status <> 'PUBLISHED' THEN
+        RAISE EXCEPTION 'EXECUTION_NOT_PUBLISHED' USING ERRCODE = 'P0001';
+    END IF;
     IF reservation.released_at IS NOT NULL THEN
         RAISE EXCEPTION 'RELEASED_RESERVATION_WITHOUT_RESULT' USING ERRCODE = 'P0001';
     END IF;
@@ -167,10 +186,11 @@ BEGIN
     VALUES (p_tenant, p_key, p_result_hash, p_result);
 
     UPDATE tenant_capacity_shards
-       SET reserved_units = reserved_units - reservation.resource_units,
+       SET reserved_units = reserved_units - reservation.reserved_units,
+           settled_units = settled_units + reservation.resource_units,
            updated_at = clock_timestamp()
      WHERE tenant_id = p_tenant AND shard_no = reservation.shard_no
-       AND reserved_units >= reservation.resource_units;
+       AND reserved_units >= reservation.reserved_units;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'CAPACITY_LEDGER_CORRUPTION' USING ERRCODE = 'P0001';
     END IF;
@@ -191,6 +211,43 @@ BEGIN
        SET published_at = clock_timestamp(), attempts = attempts + 1
      WHERE tenant_id = p_tenant AND event_id = p_event
        AND published_at IS NULL;
+    IF NOT FOUND THEN
+        RETURN FALSE;
+    END IF;
+
+    UPDATE webhook_settlement
+       SET status = 'PUBLISHED', updated_at = clock_timestamp()
+     WHERE tenant_id = p_tenant
+       AND event_id = p_event
+       AND status = 'ADMITTED';
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'OUTBOX_SETTLEMENT_STATE_MISMATCH' USING ERRCODE = 'P0001';
+    END IF;
+    RETURN TRUE;
+END;
+$$;
+
+-- Call after the JetStream consumer ACK succeeds. If this bookkeeping update
+-- fails, the durable result remains safe and a redelivery is an idempotent no-op.
+CREATE OR REPLACE FUNCTION mark_consumer_acked(p_tenant UUID, p_key TEXT)
+RETURNS BOOLEAN LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE webhook_settlement s
+       SET status = 'ACKED', updated_at = clock_timestamp()
+     WHERE s.tenant_id = p_tenant
+       AND s.idempotency_key = p_key
+       AND s.status = 'EXECUTED'
+       AND EXISTS (
+           SELECT 1 FROM settlement_results r
+            WHERE r.tenant_id = s.tenant_id
+              AND r.idempotency_key = s.idempotency_key
+       )
+       AND EXISTS (
+           SELECT 1 FROM capacity_reservations c
+            WHERE c.tenant_id = s.tenant_id
+              AND c.idempotency_key = s.idempotency_key
+              AND c.released_at IS NOT NULL
+       );
     RETURN FOUND;
 END;
 $$;
