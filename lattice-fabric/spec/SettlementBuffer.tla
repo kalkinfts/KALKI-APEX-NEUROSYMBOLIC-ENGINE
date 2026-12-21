@@ -39,28 +39,6 @@ SumBufferCost(S) ==
     ELSE LET r == CHOOSE x \in S : TRUE
          IN BufferCost(r) + SumBufferCost(S \ {r})
 
-VARIABLES
-    admitted,
-    outbox,
-    queued,
-    executing,
-    effects,
-    executed,
-    acked,
-    effectLog,
-    inflight,
-    activeLoad,
-    reservedBuffer,
-    freeCapacity,
-    settledLoad,
-    circuitOpen,
-    partitioned
-
-vars ==
-    <<admitted, outbox, queued, executing, effects, executed,
-      acked, effectLog, inflight, activeLoad, reservedBuffer,
-      freeCapacity, settledLoad, circuitOpen, partitioned>>
-
 Init ==
     /\ admitted = {}
     /\ outbox = {}
