@@ -31,7 +31,7 @@ Init ==
     /\ settledTotal = 0
 
 Submit(j) ==
-    /\ j \in Jobs \ active
+    /\ j \in (Jobs \ active)
     /\ free >= Buffer(Amount[j])
     /\ free' = free - Buffer(Amount[j])
     /\ active' = active \cup {j}
