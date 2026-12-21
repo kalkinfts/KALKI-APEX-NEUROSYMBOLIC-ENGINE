@@ -73,7 +73,7 @@ CREATE TABLE IF NOT EXISTS webhook_outbox (
     PRIMARY KEY (tenant_id, event_id)
 );
 
-DO $
+DO $$
 DECLARE envelope_type TEXT;
 BEGIN
     SELECT data_type INTO envelope_type
@@ -86,7 +86,7 @@ BEGIN
             ALTER COLUMN envelope TYPE BYTEA
             USING convert_to(envelope::text, 'UTF8');
     END IF;
-END $;
+END $$;
 
 CREATE INDEX IF NOT EXISTS webhook_outbox_pending_idx
     ON webhook_outbox (next_attempt_at, created_at)
@@ -107,7 +107,7 @@ CREATE OR REPLACE FUNCTION admit_and_stage(
     p_tenant UUID, p_key TEXT, p_event UUID, p_hash BYTEA,
     p_payload JSONB, p_units BIGINT, p_shard SMALLINT,
     p_subject TEXT, p_envelope BYTEA
-) RETURNS TEXT LANGUAGE plpgsql AS $
+) RETURNS TEXT LANGUAGE plpgsql AS $$
 DECLARE
     existing_hash BYTEA;
     v_reserved_units BIGINT;
