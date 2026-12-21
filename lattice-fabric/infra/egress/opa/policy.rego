@@ -42,16 +42,43 @@ valid_host if {
   host != "localhost"
 }
 
+unsafe_header_present if {
+  some key in object.keys(http.headers)
+  lower_key := lower(key)
+  startswith(lower_key, "x-kalki-")
+  lower_key != "x-kalki-egress-token"
+}
+
+unsafe_header_present if {
+  some key in object.keys(http.headers)
+  lower_key := lower(key)
+  startswith(lower_key, "x-envoy-")
+}
+
+unsafe_header_present if {
+  some key in object.keys(http.headers)
+  lower_key := lower(key)
+  startswith(lower_key, "x-forwarded-")
+}
+
+unsafe_header_present if {
+  some key in object.keys(http.headers)
+  lower_key := lower(key)
+  startswith(lower_key, "proxy-")
+}
+
+unsafe_header_present if {
+  "forwarded" in object.keys(http.headers)
+}
+
 allow if {
+  not unsafe_header_present
   verified_claims.tenant_id != ""
   verified_claims.sub != ""
   verified_claims.jti != ""
   http.method != "CONNECT"
   http.headers[":scheme"] == "https"
   http.headers["x-request-id"] != ""
-  not http.headers["x-kalki-tenant"]
-  not http.headers["x-kalki-destination"]
-  not http.headers["x-kalki-policy-id"]
   valid_host
   host in verified_claims.hosts
   http.method in verified_claims.methods
