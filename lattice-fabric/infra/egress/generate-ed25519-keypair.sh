@@ -18,6 +18,13 @@ openssl pkey -in "${PRIVATE_KEY}" -pubout -out "${PUBLIC_KEY}"
 chmod 600 "${PRIVATE_KEY}"
 chmod 644 "${PUBLIC_KEY}"
 
+# Verify the generated Ed25519 pair before publishing its public JWK.
+CHECK_DIR="$(mktemp -d)"
+trap 'rm -rf "${CHECK_DIR}"' EXIT
+printf 'kalki-ed25519-key-check' > "${CHECK_DIR}/message"
+openssl pkeyutl -sign -inkey "${PRIVATE_KEY}" -rawin -in "${CHECK_DIR}/message" -out "${CHECK_DIR}/signature"
+openssl pkeyutl -verify -pubin -inkey "${PUBLIC_KEY}" -rawin -in "${CHECK_DIR}/message" -sigfile "${CHECK_DIR}/signature"
+
 python3 - "${PUBLIC_KEY}" "${DATA_FILE}" "${KALKI_JWT_KID:-kalki-egress-01}" <<'PY'
 import base64
 import json
