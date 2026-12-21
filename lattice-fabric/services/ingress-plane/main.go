@@ -270,7 +270,552 @@ func signature(secret []byte, timestamp, tenant, key string, body []byte) string
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-var tenantUUIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+var tenantUUIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/x509"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/pem"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sync"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/nats-io/nats.go"
+)
+
+const (
+	maxPayloadBytes = (1 << 20) - 4096
+	maxResultBytes  = 1 << 20
+	signatureWindow = 5 * time.Minute
+	streamName      = "AI_EGRESS_SUBSTRATE"
+	subjectPrefix   = "webhooks.inbound."
+	consumerName    = "AI_WEBHOOK_INBOUND_V1"
+)
+
+type Config struct {
+	DatabaseURL string
+	NATSURL     string
+	Secret      []byte
+	HTTPAddr    string
+	RunscPath   string
+	RootFS      string
+	RunscRoot   string
+	JobRoot              string
+	CNIConfigPath        string
+	CNIPluginDir         string
+	IPPath               string
+	NetNSDir             string
+	EgressSigningKeyPath string
+	EgressKeyID          string
+	EgressTokenTTL       time.Duration
+}
+
+type Event struct {
+	ID             string          `json:"id"`
+	Tenant         string          `json:"tenant"`
+	IdempotencyKey string          `json:"idempotency_key"`
+	ReceivedAt     time.Time       `json:"received_at"`
+	ResourceUnits  int64           `json:"resource_units"`
+	Payload        json.RawMessage `json:"payload"`
+}
+
+type Plane struct {
+	cfg Config
+	db  *pgxpool.Pool
+	nc  *nats.Conn
+	js  nats.JetStreamContext
+	log *slog.Logger
+}
+
+func loadConfig() (Config, error) {
+	required := func(k string) (string, error) {
+		v := strings.TrimSpace(os.Getenv(k))
+		if v == "" {
+			return "", fmt.Errorf("%s is required", k)
+		}
+		return v, nil
+	}
+	db, err := required("DATABASE_URL")
+	if err != nil {
+		return Config{}, err
+	}
+	natsURL, err := required("NATS_URL")
+	if err != nil {
+		return Config{}, err
+	}
+	secret, err := required("WEBHOOK_HMAC_SECRET")
+	if err != nil {
+		return Config{}, err
+	}
+	if len(secret) < 32 {
+		return Config{}, errors.New("WEBHOOK_HMAC_SECRET must contain at least 32 bytes")
+	}
+
+	rootfs, err := required("KALKI_ROOTFS")
+	if err != nil {
+		return Config{}, err
+	}
+	for _, p := range []string{
+		rootfs,
+	} {
+		info, statErr := os.Stat(p)
+		if statErr != nil || !info.IsDir() {
+			return Config{}, fmt.Errorf("configured rootfs is not a directory: %s", p)
+		}
+	}
+
+	cniConfig := envOr("KALKI_CNI_CONFIG", "/etc/cni/net.d/10-kalki-egress.conflist")
+	cniPlugins := envOr("CNI_PLUGIN_DIR", "/opt/cni/bin")
+	ipPath := envOr("IP_PATH", "/usr/sbin/ip")
+	netnsDir := envOr("NETNS_DIR", "/var/run/netns")
+	keyPath, err := required("KALKI_EGRESS_SIGNING_KEY")
+	if err != nil {
+		return Config{}, err
+	}
+	keyInfo, err := os.Stat(keyPath)
+	if err != nil || !keyInfo.Mode().IsRegular() || keyInfo.Mode().Perm()&0077 != 0 {
+		return Config{}, errors.New("KALKI_EGRESS_SIGNING_KEY must be a regular host file with mode 0600")
+	}
+	if info, statErr := os.Stat(cniConfig); statErr != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0022 != 0 {
+		return Config{}, fmt.Errorf("CNI config is missing or group/world writable: %s", cniConfig)
+	}
+	if info, statErr := os.Stat(cniPlugins); statErr != nil || !info.IsDir() {
+		return Config{}, fmt.Errorf("CNI plugin directory is unavailable: %s", cniPlugins)
+	}
+	for _, plugin := range []string{"bridge", "loopback", "host-local"} {
+		info, statErr := os.Stat(filepath.Join(cniPlugins, plugin))
+		if statErr != nil || info.IsDir() || info.Mode().Perm()&0111 == 0 {
+			return Config{}, fmt.Errorf("required CNI plugin is unavailable or not executable: %s", plugin)
+		}
+	}
+	if info, statErr := os.Stat(ipPath); statErr != nil || info.IsDir() || info.Mode().Perm()&0111 == 0 {
+		return Config{}, fmt.Errorf("iproute2 binary is unavailable or not executable: %s", ipPath)
+	}
+	for _, p := range []string{
+		filepath.Join(rootfs, "usr/local/bin/kalki-connector"),
+		filepath.Join(rootfs, "usr/bin/python3"),
+		filepath.Join(rootfs, "usr/local/lib/kalki/fetch_client.py"),
+		filepath.Join(rootfs, "run/kalki/input.json"),
+		filepath.Join(rootfs, "run/kalki/out"),
+	} {
+		if _, statErr := os.Stat(p); statErr != nil {
+			return Config{}, fmt.Errorf("connector rootfs missing required path %s: %w", p, statErr)
+		}
+	}
+	return Config{
+		DatabaseURL: db,
+		NATSURL: natsURL,
+		Secret: []byte(secret),
+		HTTPAddr: envOr("HTTP_ADDR", "127.0.0.1:8080"),
+		RunscPath: envOr("RUNSC_PATH", "/usr/bin/runsc"),
+		RootFS: rootfs,
+		RunscRoot: envOr("RUNSC_STATE_ROOT", "/var/lib/kalki/runsc"),
+		JobRoot: envOr("JOB_ROOT", "/var/lib/kalki/jobs"),
+		CNIConfigPath: cniConfig,
+		CNIPluginDir: cniPlugins,
+		IPPath: ipPath,
+		NetNSDir: netnsDir,
+		EgressSigningKeyPath: keyPath,
+		EgressKeyID: envOr("KALKI_EGRESS_KID", "kalki-egress-01"),
+		EgressTokenTTL: 5 * time.Minute,
+	}, nil
+}
+
+func envOr(k, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(k)); v != "" { return v }
+	return fallback
+}
+
+func NewPlane(ctx context.Context, cfg Config) (*Plane, error) {
+	db, err := pgxpool.New(ctx, cfg.DatabaseURL)
+	if err != nil { return nil, fmt.Errorf("connect postgres: %w", err) }
+	if err = db.Ping(ctx); err != nil { db.Close(); return nil, fmt.Errorf("ping postgres: %w", err) }
+	nc, err := nats.Connect(cfg.NATSURL, nats.Name("KALKI ingress plane"), nats.Timeout(5*time.Second))
+	if err != nil { db.Close(); return nil, fmt.Errorf("connect NATS: %w", err) }
+	js, err := nc.JetStream()
+	if err != nil { nc.Close(); db.Close(); return nil, fmt.Errorf("open JetStream: %w", err) }
+	p := &Plane{cfg: cfg, db: db, nc: nc, js: js, log: slog.New(slog.NewJSONHandler(os.Stdout, nil))}
+	if err = p.ensureStream(); err != nil { p.Close(); return nil, err }
+	return p, nil
+}
+
+func (p *Plane) Close() {
+	if p.nc != nil { p.nc.Drain(); p.nc.Close() }
+	if p.db != nil { p.db.Close() }
+}
+
+func (p *Plane) ensureStream() error {
+	requiredSubjects := []string{
+		"egress.scrape.>",
+		"egress.webhook.>",
+		"egress.api.>",
+		"webhooks.inbound.>",
+	}
+	info, err := p.js.StreamInfo(streamName)
+	if errors.Is(err, nats.ErrStreamNotFound) {
+		if envOr("KALKI_ALLOW_DEV_STREAM_BOOTSTRAP", "false") != "true" {
+			return fmt.Errorf("required production stream %s is missing; provision it from infra/nats/egress-stream.json", streamName)
+		}
+		replicas, parseErr := strconv.Atoi(envOr("NATS_DEV_REPLICAS", "1"))
+		if parseErr != nil || replicas != 1 {
+			return errors.New("development stream bootstrap only supports one replica")
+		}
+		_, err = p.js.AddStream(&nats.StreamConfig{
+			Name: streamName,
+			Subjects: requiredSubjects,
+			Retention: nats.WorkQueuePolicy,
+			Storage: nats.FileStorage,
+			Replicas: replicas,
+			MaxAge: 7 * 24 * time.Hour,
+			MaxBytes: 10 << 30,
+			MaxMsgs: 1_200_000,
+			MaxMsgSize: 1 << 20,
+			Duplicates: 2 * time.Minute,
+			Discard: nats.DiscardNew,
+			DenyDelete: true,
+			DenyPurge: true,
+		})
+		if err != nil {
+			return fmt.Errorf("create development JetStream stream: %w", err)
+		}
+		info, err = p.js.StreamInfo(streamName)
+	}
+	if err != nil {
+		return fmt.Errorf("inspect JetStream stream: %w", err)
+	}
+
+	expectedReplicas, parseErr := strconv.Atoi(envOr("NATS_EXPECTED_REPLICAS", "3"))
+	if parseErr != nil || info.Config.Replicas != expectedReplicas {
+		return fmt.Errorf("JetStream stream replica mismatch: got %d, expected %s", info.Config.Replicas, envOr("NATS_EXPECTED_REPLICAS", "3"))
+	}
+	if info.Config.Retention != nats.WorkQueuePolicy || info.Config.Storage != nats.FileStorage {
+		return errors.New("JetStream stream must use file-backed work-queue retention")
+	}
+	if info.Config.MaxMsgSize < 1<<20 || info.Config.MaxBytes < 10<<30 {
+		return errors.New("JetStream stream limits are below the KALKI ingress contract")
+	}
+	for _, required := range requiredSubjects {
+		if !containsSubject(info.Config.Subjects, required) {
+			return fmt.Errorf("JetStream stream %s is missing subject %s", streamName, required)
+		}
+	}
+	return nil
+}
+
+func containsSubject(subjects []string, expected string) bool {
+	for _, subject := range subjects {
+		if subject == expected {
+			return true
+		}
+	}
+	return false
+}
+
+func signature(secret []byte, timestamp, tenant, key string, body []byte) string {
+	mac := hmac.New(sha256.New, secret)
+	mac.Write([]byte(timestamp)); mac.Write([]byte("."))
+	mac.Write([]byte(tenant)); mac.Write([]byte("."))
+	mac.Write([]byte(key)); mac.Write([]byte("."))
+	mac.Write(body)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+)
+var dnsLabelPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/x509"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/pem"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sync"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/nats-io/nats.go"
+)
+
+const (
+	maxPayloadBytes = (1 << 20) - 4096
+	maxResultBytes  = 1 << 20
+	signatureWindow = 5 * time.Minute
+	streamName      = "AI_EGRESS_SUBSTRATE"
+	subjectPrefix   = "webhooks.inbound."
+	consumerName    = "AI_WEBHOOK_INBOUND_V1"
+)
+
+type Config struct {
+	DatabaseURL string
+	NATSURL     string
+	Secret      []byte
+	HTTPAddr    string
+	RunscPath   string
+	RootFS      string
+	RunscRoot   string
+	JobRoot              string
+	CNIConfigPath        string
+	CNIPluginDir         string
+	IPPath               string
+	NetNSDir             string
+	EgressSigningKeyPath string
+	EgressKeyID          string
+	EgressTokenTTL       time.Duration
+}
+
+type Event struct {
+	ID             string          `json:"id"`
+	Tenant         string          `json:"tenant"`
+	IdempotencyKey string          `json:"idempotency_key"`
+	ReceivedAt     time.Time       `json:"received_at"`
+	ResourceUnits  int64           `json:"resource_units"`
+	Payload        json.RawMessage `json:"payload"`
+}
+
+type Plane struct {
+	cfg Config
+	db  *pgxpool.Pool
+	nc  *nats.Conn
+	js  nats.JetStreamContext
+	log *slog.Logger
+}
+
+func loadConfig() (Config, error) {
+	required := func(k string) (string, error) {
+		v := strings.TrimSpace(os.Getenv(k))
+		if v == "" {
+			return "", fmt.Errorf("%s is required", k)
+		}
+		return v, nil
+	}
+	db, err := required("DATABASE_URL")
+	if err != nil {
+		return Config{}, err
+	}
+	natsURL, err := required("NATS_URL")
+	if err != nil {
+		return Config{}, err
+	}
+	secret, err := required("WEBHOOK_HMAC_SECRET")
+	if err != nil {
+		return Config{}, err
+	}
+	if len(secret) < 32 {
+		return Config{}, errors.New("WEBHOOK_HMAC_SECRET must contain at least 32 bytes")
+	}
+
+	rootfs, err := required("KALKI_ROOTFS")
+	if err != nil {
+		return Config{}, err
+	}
+	for _, p := range []string{
+		rootfs,
+	} {
+		info, statErr := os.Stat(p)
+		if statErr != nil || !info.IsDir() {
+			return Config{}, fmt.Errorf("configured rootfs is not a directory: %s", p)
+		}
+	}
+
+	cniConfig := envOr("KALKI_CNI_CONFIG", "/etc/cni/net.d/10-kalki-egress.conflist")
+	cniPlugins := envOr("CNI_PLUGIN_DIR", "/opt/cni/bin")
+	ipPath := envOr("IP_PATH", "/usr/sbin/ip")
+	netnsDir := envOr("NETNS_DIR", "/var/run/netns")
+	keyPath, err := required("KALKI_EGRESS_SIGNING_KEY")
+	if err != nil {
+		return Config{}, err
+	}
+	keyInfo, err := os.Stat(keyPath)
+	if err != nil || !keyInfo.Mode().IsRegular() || keyInfo.Mode().Perm()&0077 != 0 {
+		return Config{}, errors.New("KALKI_EGRESS_SIGNING_KEY must be a regular host file with mode 0600")
+	}
+	if info, statErr := os.Stat(cniConfig); statErr != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0022 != 0 {
+		return Config{}, fmt.Errorf("CNI config is missing or group/world writable: %s", cniConfig)
+	}
+	if info, statErr := os.Stat(cniPlugins); statErr != nil || !info.IsDir() {
+		return Config{}, fmt.Errorf("CNI plugin directory is unavailable: %s", cniPlugins)
+	}
+	for _, plugin := range []string{"bridge", "loopback", "host-local"} {
+		info, statErr := os.Stat(filepath.Join(cniPlugins, plugin))
+		if statErr != nil || info.IsDir() || info.Mode().Perm()&0111 == 0 {
+			return Config{}, fmt.Errorf("required CNI plugin is unavailable or not executable: %s", plugin)
+		}
+	}
+	if info, statErr := os.Stat(ipPath); statErr != nil || info.IsDir() || info.Mode().Perm()&0111 == 0 {
+		return Config{}, fmt.Errorf("iproute2 binary is unavailable or not executable: %s", ipPath)
+	}
+	for _, p := range []string{
+		filepath.Join(rootfs, "usr/local/bin/kalki-connector"),
+		filepath.Join(rootfs, "usr/bin/python3"),
+		filepath.Join(rootfs, "usr/local/lib/kalki/fetch_client.py"),
+		filepath.Join(rootfs, "run/kalki/input.json"),
+		filepath.Join(rootfs, "run/kalki/out"),
+	} {
+		if _, statErr := os.Stat(p); statErr != nil {
+			return Config{}, fmt.Errorf("connector rootfs missing required path %s: %w", p, statErr)
+		}
+	}
+	return Config{
+		DatabaseURL: db,
+		NATSURL: natsURL,
+		Secret: []byte(secret),
+		HTTPAddr: envOr("HTTP_ADDR", "127.0.0.1:8080"),
+		RunscPath: envOr("RUNSC_PATH", "/usr/bin/runsc"),
+		RootFS: rootfs,
+		RunscRoot: envOr("RUNSC_STATE_ROOT", "/var/lib/kalki/runsc"),
+		JobRoot: envOr("JOB_ROOT", "/var/lib/kalki/jobs"),
+		CNIConfigPath: cniConfig,
+		CNIPluginDir: cniPlugins,
+		IPPath: ipPath,
+		NetNSDir: netnsDir,
+		EgressSigningKeyPath: keyPath,
+		EgressKeyID: envOr("KALKI_EGRESS_KID", "kalki-egress-01"),
+		EgressTokenTTL: 5 * time.Minute,
+	}, nil
+}
+
+func envOr(k, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(k)); v != "" { return v }
+	return fallback
+}
+
+func NewPlane(ctx context.Context, cfg Config) (*Plane, error) {
+	db, err := pgxpool.New(ctx, cfg.DatabaseURL)
+	if err != nil { return nil, fmt.Errorf("connect postgres: %w", err) }
+	if err = db.Ping(ctx); err != nil { db.Close(); return nil, fmt.Errorf("ping postgres: %w", err) }
+	nc, err := nats.Connect(cfg.NATSURL, nats.Name("KALKI ingress plane"), nats.Timeout(5*time.Second))
+	if err != nil { db.Close(); return nil, fmt.Errorf("connect NATS: %w", err) }
+	js, err := nc.JetStream()
+	if err != nil { nc.Close(); db.Close(); return nil, fmt.Errorf("open JetStream: %w", err) }
+	p := &Plane{cfg: cfg, db: db, nc: nc, js: js, log: slog.New(slog.NewJSONHandler(os.Stdout, nil))}
+	if err = p.ensureStream(); err != nil { p.Close(); return nil, err }
+	return p, nil
+}
+
+func (p *Plane) Close() {
+	if p.nc != nil { p.nc.Drain(); p.nc.Close() }
+	if p.db != nil { p.db.Close() }
+}
+
+func (p *Plane) ensureStream() error {
+	requiredSubjects := []string{
+		"egress.scrape.>",
+		"egress.webhook.>",
+		"egress.api.>",
+		"webhooks.inbound.>",
+	}
+	info, err := p.js.StreamInfo(streamName)
+	if errors.Is(err, nats.ErrStreamNotFound) {
+		if envOr("KALKI_ALLOW_DEV_STREAM_BOOTSTRAP", "false") != "true" {
+			return fmt.Errorf("required production stream %s is missing; provision it from infra/nats/egress-stream.json", streamName)
+		}
+		replicas, parseErr := strconv.Atoi(envOr("NATS_DEV_REPLICAS", "1"))
+		if parseErr != nil || replicas != 1 {
+			return errors.New("development stream bootstrap only supports one replica")
+		}
+		_, err = p.js.AddStream(&nats.StreamConfig{
+			Name: streamName,
+			Subjects: requiredSubjects,
+			Retention: nats.WorkQueuePolicy,
+			Storage: nats.FileStorage,
+			Replicas: replicas,
+			MaxAge: 7 * 24 * time.Hour,
+			MaxBytes: 10 << 30,
+			MaxMsgs: 1_200_000,
+			MaxMsgSize: 1 << 20,
+			Duplicates: 2 * time.Minute,
+			Discard: nats.DiscardNew,
+			DenyDelete: true,
+			DenyPurge: true,
+		})
+		if err != nil {
+			return fmt.Errorf("create development JetStream stream: %w", err)
+		}
+		info, err = p.js.StreamInfo(streamName)
+	}
+	if err != nil {
+		return fmt.Errorf("inspect JetStream stream: %w", err)
+	}
+
+	expectedReplicas, parseErr := strconv.Atoi(envOr("NATS_EXPECTED_REPLICAS", "3"))
+	if parseErr != nil || info.Config.Replicas != expectedReplicas {
+		return fmt.Errorf("JetStream stream replica mismatch: got %d, expected %s", info.Config.Replicas, envOr("NATS_EXPECTED_REPLICAS", "3"))
+	}
+	if info.Config.Retention != nats.WorkQueuePolicy || info.Config.Storage != nats.FileStorage {
+		return errors.New("JetStream stream must use file-backed work-queue retention")
+	}
+	if info.Config.MaxMsgSize < 1<<20 || info.Config.MaxBytes < 10<<30 {
+		return errors.New("JetStream stream limits are below the KALKI ingress contract")
+	}
+	for _, required := range requiredSubjects {
+		if !containsSubject(info.Config.Subjects, required) {
+			return fmt.Errorf("JetStream stream %s is missing subject %s", streamName, required)
+		}
+	}
+	return nil
+}
+
+func containsSubject(subjects []string, expected string) bool {
+	for _, subject := range subjects {
+		if subject == expected {
+			return true
+		}
+	}
+	return false
+}
+
+func signature(secret []byte, timestamp, tenant, key string, body []byte) string {
+	mac := hmac.New(sha256.New, secret)
+	mac.Write([]byte(timestamp)); mac.Write([]byte("."))
+	mac.Write([]byte(tenant)); mac.Write([]byte("."))
+	mac.Write([]byte(key)); mac.Write([]byte("."))
+	mac.Write(body)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+)
 
 func eventUUID(tenant, key string) string {
 	sum := sha256.Sum256([]byte(tenant + "\x00" + key))
