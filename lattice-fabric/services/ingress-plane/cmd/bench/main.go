@@ -22,16 +22,18 @@ type result struct { latency time.Duration; status int; err error }
 func main() {
 	target:=flag.String("url","http://127.0.0.1:8080/v1/events","ingress URL")
 	secret:=flag.String("secret","","HMAC secret")
-	tenant:=flag.String("tenant","benchmark","tenant identifier")
+	tenant:=flag.String("tenant","11111111-1111-4111-8111-111111111111","provisioned tenant UUID")
 	requests:=flag.Int("requests",10000,"total requests")
 	concurrency:=flag.Int("concurrency",32,"parallel workers")
 	bodyBytes:=flag.Int("body-bytes",128,"approximate JSON body size")
 	timeout:=flag.Duration("timeout",10*time.Second,"per-request timeout")
 	flag.Parse()
 	if *secret=="" || *requests<1 || *concurrency<1 || *bodyBytes<16 { panic("secret, positive requests/concurrency, and body-bytes >=16 are required") }
+	if len(*tenant)!=36 { panic("tenant must be a provisioned UUID") }
 	padding:=bytes.Repeat([]byte("x"),*bodyBytes)
 	body,_:=json.Marshal(map[string]string{"padding":string(padding)})
 	client:=&http.Client{Timeout:*timeout}
+	runID:=strconv.FormatInt(time.Now().UnixNano(),10)
 	jobs:=make(chan int)
 	results:=make(chan result,*requests)
 	var accepted atomic.Int64
@@ -41,7 +43,7 @@ func main() {
 		wg.Add(1)
 		go func(){ defer wg.Done(); for i:=range jobs {
 			ts:=strconv.FormatInt(time.Now().Unix(),10)
-			key:=fmt.Sprintf("bench-%d",i)
+			key:=fmt.Sprintf("bench-%s-%d",runID,i)
 			mac:=hmac.New(sha256.New,[]byte(*secret))
 			mac.Write([]byte(ts+"."+*tenant+"."+key+"."))
 			mac.Write(body)
