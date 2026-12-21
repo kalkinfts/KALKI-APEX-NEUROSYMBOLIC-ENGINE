@@ -87,12 +87,14 @@ type Event struct {
 }
 
 type Plane struct {
-	cfg      Config
-	db       *pgxpool.Pool
-	nc       *nats.Conn
-	js       nats.JetStreamContext
-	log      *slog.Logger
-	workerID string
+	cfg            Config
+	db             *pgxpool.Pool
+	nc             *nats.Conn
+	js             nats.JetStreamContext
+	log            *slog.Logger
+	workerID       string
+	ackFn          func(*nats.Msg) error
+	afterSandboxFn func(Event, []byte) error
 }
 
 var ErrExecutionLeased = errors.New("event execution is currently leased by another worker")
@@ -797,11 +799,11 @@ func (p *Plane) processEvent(ctx context.Context,sandbox Sandbox,msg *nats.Msg) 
 	}
 	switch status {
 	case "ACKED":
-		return msg.Ack()
+		return p.ackMessage(msg)
 	case "FAILED":
 		return msg.Term()
 	case "EXECUTED":
-		if err = msg.Ack(); err != nil {
+		if err = p.ackMessage(msg); err != nil {
 			return err
 		}
 		var marked bool
@@ -823,15 +825,27 @@ func (p *Plane) processEvent(ctx context.Context,sandbox Sandbox,msg *nats.Msg) 
 	execCtx,cancel:=context.WithTimeout(ctx,40*time.Second); defer cancel()
 	result,err:=sandbox.Execute(execCtx,e); if err!=nil { return err }
 	if len(result)>maxResultBytes || !json.Valid(result) { return errors.New("sandbox result is oversized or invalid JSON") }
+	if p.afterSandboxFn != nil {
+		if err := p.afterSandboxFn(e, result); err != nil {
+			return fmt.Errorf("post-execution checkpoint: %w", err)
+		}
+	}
 	hash:=sha256.Sum256(result)
 	var outcome string
 	err=p.db.QueryRow(ctx,"SELECT settle_execution($1::uuid,$2,$3,$4,$5::jsonb)",e.Tenant,e.IdempotencyKey,p.workerID,hash[:],string(result)).Scan(&outcome)
 	if err!=nil { return fmt.Errorf("persist settlement result: %w",err) }
 	if outcome!="SETTLED" && outcome!="DUPLICATE_NOOP" { return fmt.Errorf("unexpected settlement outcome %q",outcome) }
-	if err=msg.Ack(); err!=nil { return fmt.Errorf("JetStream ACK failed after durable settlement: %w",err) }
+	if err=p.ackMessage(msg); err!=nil { return fmt.Errorf("JetStream ACK failed after durable settlement: %w",err) }
 	var marked bool
 	if err=p.db.QueryRow(ctx,"SELECT mark_consumer_acked($1::uuid,$2)",e.Tenant,e.IdempotencyKey).Scan(&marked); err!=nil { p.log.Error("consumer ACK ledger update failed after broker ACK","event_id",e.ID,"error",err) }
 	return nil
+}
+
+func (p *Plane) ackMessage(msg *nats.Msg) error {
+	if p.ackFn != nil {
+		return p.ackFn(msg)
+	}
+	return msg.Ack()
 }
 
 func (p *Plane) runOutbox(ctx context.Context) {
