@@ -128,3 +128,99 @@ exit 0
 		if ns["type"] == "network" && ns["path"] != "/run/netns/kalki-test" { t.Fatalf("unexpected network namespace path: %#v", ns) }
 	}
 }
+
+
+func TestMintEgressTokenIsHostMethodAndTenantScoped(t *testing.T) {
+	pub, privateKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(privateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(t.TempDir(), "egress-private.pem")
+	if err = os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	event := Event{
+		ID: "11111111-1111-4111-8111-111111111111",
+		Tenant: "22222222-2222-4222-8222-222222222222",
+		IdempotencyKey: "egress-job-idempotency-0001",
+		Payload: json.RawMessage(\`{"target_url":"https://api.example.org/v1/items","method":"POST"}\`),
+	}
+	token, err := mintEgressToken(Config{
+		EgressSigningKeyPath: keyPath,
+		EgressKeyID: "unit-test-kid",
+		EgressTokenTTL: 5 * time.Minute,
+	}, event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		t.Fatalf("invalid JWT segments: %d", len(parts))
+	}
+	headerBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimsBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	signatureBytes, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ed25519.Verify(pub, []byte(parts[0]+"."+parts[1]), signatureBytes) {
+		t.Fatal("JWT signature did not verify")
+	}
+	var header map[string]string
+	if err = json.Unmarshal(headerBytes, &header); err != nil {
+		t.Fatal(err)
+	}
+	if header["alg"] != "EdDSA" || header["kid"] != "unit-test-kid" {
+		t.Fatalf("unexpected JWT header: %#v", header)
+	}
+	var claims struct {
+		Iss      string   `json:"iss"`
+		Aud      string   `json:"aud"`
+		Sub      string   `json:"sub"`
+		TenantID string   `json:"tenant_id"`
+		JTI      string   `json:"jti"`
+		Hosts    []string `json:"hosts"`
+		Methods  []string `json:"methods"`
+		Ports    []int    `json:"ports"`
+		Exp      int64    `json:"exp"`
+	}
+	if err = json.Unmarshal(claimsBytes, &claims); err != nil {
+		t.Fatal(err)
+	}
+	if claims.Iss != "kalki-execution" || claims.Aud != "kalki-egress" ||
+		claims.TenantID != event.Tenant || claims.Sub != event.IdempotencyKey ||
+		claims.JTI != event.ID || len(claims.Hosts) != 1 || claims.Hosts[0] != "api.example.org" ||
+		len(claims.Methods) != 1 || claims.Methods[0] != "POST" ||
+		len(claims.Ports) != 1 || claims.Ports[0] != 443 || claims.Exp <= time.Now().Unix() {
+		t.Fatalf("JWT claims are not least-privilege: %#v", claims)
+	}
+}
+
+func TestMintEgressTokenRejectsInternalAndNonHTTPSTargets(t *testing.T) {
+	for _, target := range []string{
+		"http://example.org/",
+		"https://127.0.0.1/",
+		"https://metadata.internal/",
+		"https://example.org:8443/",
+	} {
+		event := Event{
+			ID: "11111111-1111-4111-8111-111111111111",
+			Tenant: "22222222-2222-4222-8222-222222222222",
+			IdempotencyKey: "egress-job-idempotency-0002",
+			Payload: json.RawMessage(fmt.Sprintf(`{"target_url":%q}`, target)),
+		}
+		if _, err := mintEgressToken(Config{}, event); err == nil {
+			t.Fatalf("expected target rejection for %s", target)
+		}
+	}
+}
