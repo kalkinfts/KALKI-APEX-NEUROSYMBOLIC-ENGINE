@@ -82,6 +82,9 @@ BEGIN
        AND table_name = 'webhook_outbox'
        AND column_name = 'envelope';
     IF envelope_type = 'jsonb' THEN
+        IF EXISTS (SELECT 1 FROM webhook_outbox) THEN
+            RAISE EXCEPTION 'legacy JSONB outbox rows must be drained and reconciled before byte-exact envelope migration';
+        END IF;
         ALTER TABLE webhook_outbox
             ALTER COLUMN envelope TYPE BYTEA
             USING convert_to(envelope::text, 'UTF8');
