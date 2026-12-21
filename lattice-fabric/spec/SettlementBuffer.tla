@@ -90,6 +90,8 @@ RedeliverAfterCommit(r) ==
 Ack(r) ==
     /\ r \in executed
     /\ r \notin acked
+    /\ r \notin queued
+    /\ r \notin executing
     /\ acked' = acked \cup {r}
     /\ inflight' = inflight - 1
     /\ circuitOpen' = IF inflight - 1 <= LowWatermark THEN FALSE ELSE circuitOpen
