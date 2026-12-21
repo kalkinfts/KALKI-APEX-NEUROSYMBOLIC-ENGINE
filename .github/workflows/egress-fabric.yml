@@ -81,14 +81,21 @@ jobs:
           bash lattice-fabric/infra/egress/generate-ed25519-keypair.sh "$tmpdir/keys" "$tmpdir/data.json"
           token="$(python3 lattice-fabric/infra/egress/mint-egress-token.py --private-key "$tmpdir/keys/egress-signing-private.pem" --tenant 11111111-1111-4111-8111-111111111111 --subject ci-worker-idempotency-0001 --host example.org --method GET --port 443)"
           python3 - "$token" "$tmpdir/keys/egress-signing-public.pem" "$tmpdir/data.json" <<'PY'
-          import base64, json, subprocess, sys, tempfile
+          import base64, json, subprocess, sys, tempfile, time
           from pathlib import Path
           token, public_key, data_path = sys.argv[1:]
           header, payload, signature = token.split(".")
           decode = lambda value: base64.urlsafe_b64decode(value + "=" * ((4 - len(value) % 4) % 4))
           claims = json.loads(decode(payload))
+          assert json.loads(decode(header))["kid"] == "kalki-egress-01"
+          assert claims["iss"] == "kalki-execution" and claims["aud"] == "kalki-egress"
+          assert claims["sub"] == "ci-worker-idempotency-0001"
           assert claims["tenant_id"] == "11111111-1111-4111-8111-111111111111"
           assert claims["hosts"] == ["example.org"]
+          assert claims["methods"] == ["GET"]
+          assert claims["nbf"] <= int(time.time()) < claims["exp"]
+          assert 30 <= claims["exp"] - claims["nbf"] <= 905
+          assert claims["jti"]
           assert claims["ports"] == [443]
           data = json.loads(Path(data_path).read_text())
           assert len(data["jwt"]["jwks"]["keys"]) == 1
