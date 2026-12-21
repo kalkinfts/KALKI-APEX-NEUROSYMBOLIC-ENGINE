@@ -9,7 +9,7 @@ DECLARE
 BEGIN
     INSERT INTO tenant_capacity_shards (tenant_id, shard_no, capacity_units, reserved_units)
     SELECT tenant, shard_no, CASE WHEN shard_no = 0 THEN 1 ELSE 0 END, 0
-      FROM generate_series(0, 63) AS shard_no;
+      FROM generate_series(0, 63) AS gs(shard_no);
 
     outcome := admit_and_stage(
         tenant, 'idem-key-000000000001', event_one, payload_hash,
