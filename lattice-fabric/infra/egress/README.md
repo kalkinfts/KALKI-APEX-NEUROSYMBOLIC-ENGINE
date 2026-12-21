@@ -51,3 +51,12 @@ envoy --mode validate -c lattice-fabric/infra/egress/envoy.yaml
 \`\`\`
 
 Integration tests must cover authz deny, unknown hostname deny, private-IP/DNS-rebinding deny, rate-limit exceed, rate-limit service outage, authz outage, TLS hostname mismatch, oversized body, upstream timeout, redirect to a disallowed host, and \`Retry-After\` handling.
+
+
+## gVisor bridge integration
+
+The sandbox-facing listener is bound to 10.203.0.1:15001 on the dedicated CNI bridge, not loopback. OCI workers use HTTP_PROXY and HTTPS_PROXY pointing to this address. HTTPS CONNECT is routed to a separate raw dynamic-forward-proxy cluster; ordinary absolute-form HTTP requests use the TLS-validating upstream cluster.
+
+The host nftables policy must allow the sandbox bridge only to this listener and block sandbox forwarding to every other host/network destination. The Envoy process runs under the dedicated kalki-envoy UID; host output rules deny private, reserved, loopback, link-local, and metadata ranges after DNS resolution. The ext_authz service must still validate the canonical hostname and explicit allowlist; firewall rules are independent defense in depth.
+
+The ext_authz and gRPC rate-limit services are hard dependencies. They are not implemented by this YAML file. Do not enable the listener until those services and the dedicated network policy have passed integration tests.
