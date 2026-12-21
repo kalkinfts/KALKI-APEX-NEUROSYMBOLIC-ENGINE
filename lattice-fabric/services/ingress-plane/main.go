@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
@@ -73,12 +74,15 @@ type Event struct {
 }
 
 type Plane struct {
-	cfg Config
-	db  *pgxpool.Pool
-	nc  *nats.Conn
-	js  nats.JetStreamContext
-	log *slog.Logger
+	cfg      Config
+	db       *pgxpool.Pool
+	nc       *nats.Conn
+	js       nats.JetStreamContext
+	log      *slog.Logger
+	workerID string
 }
+
+var ErrExecutionLeased = errors.New("event execution is currently leased by another worker")
 
 func loadConfig() (Config, error) {
 	required := func(k string) (string, error) {
@@ -159,7 +163,17 @@ func NewPlane(ctx context.Context, cfg Config) (*Plane, error) {
 	if err != nil { db.Close(); return nil, fmt.Errorf("connect NATS: %w", err) }
 	js, err := nc.JetStream()
 	if err != nil { nc.Close(); db.Close(); return nil, fmt.Errorf("open JetStream: %w", err) }
-	p := &Plane{cfg: cfg, db: db, nc: nc, js: js, log: slog.New(slog.NewJSONHandler(os.Stdout, nil))}
+	var workerBytes [16]byte
+	if _, err = rand.Read(workerBytes[:]); err != nil {
+		nc.Close()
+		db.Close()
+		return nil, fmt.Errorf("generate worker identity: %w", err)
+	}
+	p := &Plane{
+		cfg: cfg, db: db, nc: nc, js: js,
+		log: slog.New(slog.NewJSONHandler(os.Stdout, nil)),
+		workerID: hex.EncodeToString(workerBytes[:]),
+	}
 	if err = p.ensureStream(); err != nil { p.Close(); return nil, err }
 	return p, nil
 }
@@ -559,22 +573,36 @@ func (p *Plane) processEvent(ctx context.Context,sandbox Sandbox,msg *nats.Msg) 
 	err:=p.db.QueryRow(ctx,"SELECT status FROM webhook_settlement WHERE tenant_id=$1::uuid AND idempotency_key=$2",e.Tenant,e.IdempotencyKey).Scan(&status)
 	if err!=nil { return fmt.Errorf("load settlement state: %w",err) }
 	switch status {
-	case "ACKED": return msg.Ack()
-	case "FAILED": return msg.Term()
+	case "ACKED":
+		return msg.Ack()
+	case "FAILED":
+		return msg.Term()
 	case "EXECUTED":
-		if err=msg.Ack(); err!=nil { return err }
+		if err = msg.Ack(); err != nil {
+			return err
+		}
 		var marked bool
-		if err=p.db.QueryRow(ctx,"SELECT mark_consumer_acked($1::uuid,$2)",e.Tenant,e.IdempotencyKey).Scan(&marked); err!=nil { p.log.Error("consumer ACK ledger update failed after broker ACK","event_id",e.ID,"error",err) }
+		if err = p.db.QueryRow(ctx, "SELECT mark_consumer_acked($1::uuid,$2)", e.Tenant, e.IdempotencyKey).Scan(&marked); err != nil {
+			p.log.Error("consumer ACK ledger update failed after broker ACK", "event_id", e.ID, "error", err)
+		}
 		return nil
-	case "PUBLISHED":
-	default: return fmt.Errorf("event is not executable in settlement state %q",status)
+	case "PUBLISHED", "EXECUTING":
+		var claimed bool
+		if err = p.db.QueryRow(ctx, "SELECT claim_execution($1::uuid,$2,$3,60)", e.Tenant, e.IdempotencyKey, p.workerID).Scan(&claimed); err != nil {
+			return fmt.Errorf("claim exclusive execution lease: %w", err)
+		}
+		if !claimed {
+			return ErrExecutionLeased
+		}
+	default:
+		return fmt.Errorf("event is not executable in settlement state %q", status)
 	}
 	execCtx,cancel:=context.WithTimeout(ctx,40*time.Second); defer cancel()
 	result,err:=sandbox.Execute(execCtx,e); if err!=nil { return err }
 	if len(result)>maxResultBytes || !json.Valid(result) { return errors.New("sandbox result is oversized or invalid JSON") }
 	hash:=sha256.Sum256(result)
 	var outcome string
-	err=p.db.QueryRow(ctx,"SELECT settle_execution($1::uuid,$2,$3,$4::jsonb)",e.Tenant,e.IdempotencyKey,hash[:],string(result)).Scan(&outcome)
+	err=p.db.QueryRow(ctx,"SELECT settle_execution($1::uuid,$2,$3,$4,$5::jsonb)",e.Tenant,e.IdempotencyKey,p.workerID,hash[:],string(result)).Scan(&outcome)
 	if err!=nil { return fmt.Errorf("persist settlement result: %w",err) }
 	if outcome!="SETTLED" && outcome!="DUPLICATE_NOOP" { return fmt.Errorf("unexpected settlement outcome %q",outcome) }
 	if err=msg.Ack(); err!=nil { return fmt.Errorf("JetStream ACK failed after durable settlement: %w",err) }
@@ -617,6 +645,10 @@ func (p *Plane) runWorker(ctx context.Context) error {
 				defer wg.Done()
 				workCtx,cancel:=context.WithTimeout(ctx,45*time.Second); defer cancel()
 				if processErr:=p.processEvent(workCtx,sandbox,message); processErr!=nil {
+					if errors.Is(processErr, ErrExecutionLeased) {
+						_ = message.NakWithDelay(15 * time.Second)
+						return
+					}
 					meta,metaErr:=message.Metadata()
 					if metaErr==nil && meta.NumDelivered>=8 {
 						var e Event
@@ -628,7 +660,7 @@ func (p *Plane) runWorker(ctx context.Context) error {
 						_=message.Term()
 					} else {
 						p.log.Error("sandbox job failed; scheduling retry","error",processErr)
-						_=message.NakWithDelay(5*time.Second)
+						_=message.NakWithDelay(15*time.Second)
 					}
 				}
 			}(msg)
