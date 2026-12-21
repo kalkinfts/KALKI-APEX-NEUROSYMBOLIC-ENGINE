@@ -120,6 +120,7 @@ def build_request(
         "Accept-Encoding: identity",
         "User-Agent: KALKI-EgressClient/1.0",
         f"X-Kalki-Egress-Token: {token}",
+        f"X-Request-Id: {uuid.uuid4()}",
     ]
     if body or method in {"POST", "PUT", "PATCH"}:
         lines.append(f"Content-Length: {len(body)}")
