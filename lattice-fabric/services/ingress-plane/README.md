@@ -45,6 +45,12 @@ The connector reads JSON from the input path and writes a JSON result no larger 
 
 The current RunscSandbox still creates an isolated network namespace without attaching the CNI egress bridge. It therefore has no outbound internet access. The separately implemented Envoy/OPA/Valkey egress plane and \`fetch_client.py\` are not yet wired into this worker's CNI lifecycle or token minting. Do not claim that sandbox scraping/API egress is live until that integration and target-host tests pass.
 
+## Governed sandbox egress deployment
+
+Install the reviewed CNI conflist at `/etc/cni/net.d/10-kalki-egress.conflist`, the CNI bridge/loopback/host-local binaries under `/opt/cni/bin`, and the `ip` binary at `/usr/sbin/ip`. Install the Ed25519 private key as `/etc/kalki/egress/egress-signing-private.pem` with owner root and mode 0600; install the matching public JWK in OPA. Install the Envoy resolver file at `/etc/kalki-envoy/resolv.conf` and the Envoy configuration at `/etc/kalki/envoy.yaml`. The ingress service requires `kalki-egress-bridge.service` and `kalki-envoy.service`; those units must be enabled and healthy before workers start.
+
+The CNI pool is one IPv4 /24 with 241 usable sandbox addresses. The worker currently fetches at most 16 jobs concurrently and the JetStream durable has 64 max pending acknowledgements. These are deliberate initial bounds, not a 1M-concurrent-sandbox design. A stream cap of 1.2M messages is a bounded backlog, not proof of 1M requests/second.
+
 ## Local infrastructure and CI
 
 Start PostgreSQL and NATS JetStream, apply the canonical migration, and configure the explicit one-replica development bootstrap:
@@ -80,7 +86,7 @@ Required headers: \`X-Kalki-Tenant\`, \`Idempotency-Key\`, \`X-Kalki-Timestamp\`
 - The TLA+ model proves finite-state safety properties for weighted reservations and modeled partitions; it does not prove code refinement, liveness, or production throughput.
 - The current service uses one shared HMAC secret; no per-tenant key registry or rotation API exists.
 - No TLS termination in this binary. Put it behind a TLS reverse proxy before exposing it beyond loopback.
-- No live CNI attachment or Envoy egress in RunscSandbox yet.
+- CNI, Envoy and scoped token wiring is implemented but still requires a Debian 13 target-host integration test; the repository CI uses mocked CNI plugins and cannot prove real kernel namespace, bridge, gVisor or firewall behavior.
 - No 1M-concurrency, zero-loss-under-disk-failure, cross-region HA, or production SLA claim. Benchmark on target hardware before changing limits.
 
 ## Load test
