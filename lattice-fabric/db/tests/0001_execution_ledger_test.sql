@@ -33,7 +33,7 @@ BEGIN
         PERFORM admit_and_stage(
             tenant, 'idem-key-000000000001', event_one,
             decode(repeat('ee', 32), 'hex'), '{"task":"tampered"}'::jsonb,
-            1, 0, 'egress.api.test', '{"schema_version":"1.0.0"}'::jsonb
+            1::bigint, 0::smallint, 'egress.api.test', '{"schema_version":"1.0.0"}'::jsonb
         );
         RAISE EXCEPTION 'expected idempotency payload mismatch' USING ERRCODE = 'P0003';
     EXCEPTION WHEN SQLSTATE '22000' THEN
@@ -44,7 +44,7 @@ BEGIN
         PERFORM admit_and_stage(
             tenant, 'idem-key-000000000002', event_two,
             decode(repeat('ff', 32), 'hex'), '{"task":"over-capacity"}'::jsonb,
-            1, 0, 'egress.api.test', '{"schema_version":"1.0.0"}'::jsonb
+            1::bigint, 0::smallint, 'egress.api.test', '{"schema_version":"1.0.0"}'::jsonb
         );
         RAISE EXCEPTION 'expected capacity rejection' USING ERRCODE = 'P0003';
     EXCEPTION WHEN SQLSTATE 'P0001' THEN
