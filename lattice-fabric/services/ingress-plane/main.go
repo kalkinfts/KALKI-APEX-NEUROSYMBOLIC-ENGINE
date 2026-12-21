@@ -192,7 +192,7 @@ func signature(secret []byte, timestamp, tenant, key string, body []byte) string
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-var tenantUUIDPattern = regexp.MustCompile(\`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$\`)
+var tenantUUIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 func eventUUID(tenant, key string) string {
 	sum := sha256.Sum256([]byte(tenant + "\x00" + key))
@@ -294,9 +294,9 @@ func (p *Plane) webhook(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback(ctx)
 
 	var outcome string
-	err = tx.QueryRow(ctx, \`SELECT admit_and_stage(
+	err = tx.QueryRow(ctx, `SELECT admit_and_stage(
 		$1::uuid, $2, $3::uuid, $4, $5::jsonb, $6, $7, $8, $9::jsonb
-	)\`,
+	)`,
 		tenant, key, eventID, payloadHash[:], string(body), units, shard,
 		subject, string(envelope),
 	).Scan(&outcome)
@@ -350,14 +350,14 @@ func (p *Plane) publishOutbox(ctx context.Context) error {
 		Subject        string
 		Envelope       []byte
 	}
-	rows, err := tx.Query(ctx, \`
+	rows, err := tx.Query(ctx, `
 		SELECT tenant_id::text, event_id::text, idempotency_key, subject, envelope
 		FROM webhook_outbox
 		WHERE published_at IS NULL AND next_attempt_at <= now()
 		ORDER BY next_attempt_at, created_at
 		LIMIT 100
 		FOR UPDATE SKIP LOCKED
-	\`)
+	`)
 	if err != nil {
 		return err
 	}
@@ -379,7 +379,7 @@ func (p *Plane) publishOutbox(ctx context.Context) error {
 	for _, item := range items {
 		_, publishErr := p.js.Publish(item.Subject, item.Envelope, nats.MsgId(item.EventID), nats.Context(ctx))
 		if publishErr != nil {
-			_, updateErr := tx.Exec(ctx, \`
+			_, updateErr := tx.Exec(ctx, `
 				UPDATE webhook_outbox
 				SET attempts = attempts + 1,
 				    next_attempt_at = now() + LEAST(
@@ -387,7 +387,7 @@ func (p *Plane) publishOutbox(ctx context.Context) error {
 				        interval '1 second' * power(2, LEAST(attempts, 6))
 				    )
 				WHERE tenant_id = $1::uuid AND event_id = $2::uuid AND published_at IS NULL
-			\`, item.Tenant, item.EventID)
+			`, item.Tenant, item.EventID)
 			if updateErr != nil {
 				return updateErr
 			}
@@ -524,10 +524,10 @@ func (p *Plane) processEvent(ctx context.Context, sandbox Sandbox, msg *nats.Msg
 	}
 
 	var status string
-	err := p.db.QueryRow(ctx, \`
+	err := p.db.QueryRow(ctx, `
 		SELECT status FROM webhook_settlement
 		WHERE tenant_id = $1::uuid AND idempotency_key = $2
-	\`, e.Tenant, e.IdempotencyKey).Scan(&status)
+	`, e.Tenant, e.IdempotencyKey).Scan(&status)
 	if err != nil {
 		return fmt.Errorf("load settlement state: %w", err)
 	}
@@ -562,9 +562,9 @@ func (p *Plane) processEvent(ctx context.Context, sandbox Sandbox, msg *nats.Msg
 	}
 	resultHash := sha256.Sum256(result)
 	var outcome string
-	err = p.db.QueryRow(ctx, \`
+	err = p.db.QueryRow(ctx, `
 		SELECT settle_execution($1::uuid, $2, $3, $4::jsonb)
-	\`, e.Tenant, e.IdempotencyKey, resultHash[:], string(result)).Scan(&outcome)
+	`, e.Tenant, e.IdempotencyKey, resultHash[:], string(result)).Scan(&outcome)
 	if err != nil {
 		return fmt.Errorf("persist settlement result: %w", err)
 	}
