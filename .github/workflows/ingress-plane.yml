@@ -51,6 +51,8 @@ jobs:
             sleep 1
           done
           echo "PostgreSQL or NATS did not become healthy" >&2
+          docker ps -a >&2
+          docker logs ingress-test-nats >&2 || true
           exit 1
       - name: Apply canonical execution ledger migration
         run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f ../../db/migrations/0001_execution_ledger.sql
