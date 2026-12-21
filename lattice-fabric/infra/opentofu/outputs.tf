@@ -9,7 +9,7 @@ output "global_accelerator_ip_sets" {
 output "cloudflare_records" {
   value = var.routing_mode == "aws_global_accelerator" ? {
     for key, record in cloudflare_record.accelerator : key => record.hostname
-  } : {
+    } : {
     for key, record in cloudflare_record.customer_anycast : key => record.hostname
   }
 }
@@ -17,7 +17,7 @@ output "cloudflare_records" {
 output "route53_records" {
   value = var.routing_mode == "aws_global_accelerator" ? {
     for key, record in aws_route53_record.accelerator : key => record.fqdn
-  } : {
+    } : {
     for key, record in aws_route53_record.customer_anycast : key => record.fqdn
   }
 }
