@@ -18,7 +18,7 @@ BLOCKED_HEADERS = {
     "host", "content-length", "transfer-encoding", "connection",
     "proxy-connection", "proxy-authorization", "upgrade", "te", "trailer",
     "keep-alive", "accept-encoding", "expect", "forwarded", "x-forwarded-host",
-    "x-forwarded-proto", "x-kalki-egress-token", "x-kalki-tenant",
+    "x-forwarded-proto", "x-forwarded-for", "x-real-ip", "x-kalki-egress-token", "x-kalki-tenant",
     "x-kalki-destination", "x-kalki-policy-id"
 }
 
@@ -76,7 +76,11 @@ def build_request(
     safe_headers: dict[str, str] = {}
     for name, value in headers.items():
         lower = name.lower()
-        if not HEADER_NAME.fullmatch(name) or lower in BLOCKED_HEADERS:
+        if (
+            not HEADER_NAME.fullmatch(name)
+            or lower in BLOCKED_HEADERS
+            or lower.startswith(("x-envoy-", "x-forwarded-", "x-kalki-", "proxy-"))
+        ):
             raise ValueError(f"caller may not set header: {name}")
         if "\r" in value or "\n" in value:
             raise ValueError(f"invalid newline in header: {name}")
