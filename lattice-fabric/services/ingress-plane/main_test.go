@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/hmac"
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -288,18 +289,12 @@ func TestCNIProvisionerAttachAndCleanupOrder(t *testing.T) {
 }
 
 
-func TestCanonicalizePayloadAndSignedEnvelope(t *testing.T) {
+func TestSignedEnvelopePreservesExactPayloadBytes(t *testing.T) {
 	secret := []byte("0123456789abcdef0123456789abcdef")
-	payload, err := canonicalizePayload([]byte("{\"z\":1,\"a\":9007199254740993}"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(payload) != "{\"a\":9007199254740993,\"z\":1}" {
-		t.Fatalf("payload was not deterministically canonicalized: %s", payload)
-	}
+	payload := []byte("{\"z\":1, \"a\":9007199254740993}")
+	hash := sha256.Sum256(payload)
 	tenant := "11111111-1111-4111-8111-111111111111"
 	key := "canonical-envelope-idem-0001"
-	hash := sha256.Sum256(payload)
 	event := Event{
 		SchemaVersion: "1.0.0",
 		ID: eventUUID(tenant, key),
@@ -313,29 +308,38 @@ func TestCanonicalizePayloadAndSignedEnvelope(t *testing.T) {
 		Auth: EventAuth{Algorithm: "HMAC-SHA256", KeyID: "unit-test-key"},
 	}
 	event.Auth.Signature = eventEnvelopeSignature(secret, event)
-	if _, err = validateEventEnvelope(secret, "unit-test-key", event); err != nil {
-		t.Fatalf("valid canonical envelope rejected: %v", err)
+	encoded, err := json.Marshal(event)
+	if err != nil {
+		t.Fatal(err)
 	}
-	tampered := event
-	tampered.Payload = json.RawMessage("{\"a\":9007199254740993,\"z\":2}")
-	if _, err = validateEventEnvelope(secret, "unit-test-key", tampered); err == nil {
+	if !bytes.Contains(encoded, payload) {
+		t.Fatal("event marshaler did not preserve exact payload bytes")
+	}
+	var decoded Event
+	if err = json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(decoded.Payload, payload) {
+		t.Fatalf("payload bytes changed during envelope round trip: %q", decoded.Payload)
+	}
+	if err = validateEventEnvelope(secret, "unit-test-key", decoded); err != nil {
+		t.Fatalf("valid signed envelope rejected: %v", err)
+	}
+	tampered := decoded
+	tampered.Payload = []byte("{\"z\":2, \"a\":9007199254740993}")
+	if err = validateEventEnvelope(secret, "unit-test-key", tampered); err == nil {
 		t.Fatal("payload tampering was not detected")
 	}
-	wrongTenant := event
+	wrongTenant := decoded
 	wrongTenant.Tenant = "22222222-2222-4222-8222-222222222222"
-	if _, err = validateEventEnvelope(secret, "unit-test-key", wrongTenant); err == nil {
+	if err = validateEventEnvelope(secret, "unit-test-key", wrongTenant); err == nil {
 		t.Fatal("tenant substitution was not detected")
 	}
 }
 
-func TestCanonicalizePayloadRejectsNonObjectAndTrailingData(t *testing.T) {
-	for _, raw := range [][]byte{
-		[]byte("[]"),
-		[]byte("null"),
-		[]byte("{} {}"),
-	} {
-		if _, err := canonicalizePayload(raw); err == nil {
-			t.Fatalf("expected payload rejection for %s", raw)
-		}
+func TestEventMarshalRejectsOuterPayloadWhitespace(t *testing.T) {
+	event := Event{Payload: []byte(" {\"ok\":true} ")}
+	if _, err := json.Marshal(event); err == nil {
+		t.Fatal("outer payload whitespace must be trimmed before signing")
 	}
 }
