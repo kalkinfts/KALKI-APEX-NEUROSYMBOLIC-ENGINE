@@ -1,0 +1,146 @@
+static_resources:
+  listeners:
+    - name: kalki_egress_listener
+      address:
+        socket_address: { address: 127.0.0.1, port_value: 10000 }
+      filter_chains:
+        - filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: kalki_egress
+                codec_type: AUTO
+                use_remote_address: false
+                common_http_protocol_options:
+                  idle_timeout: 60s
+                  max_headers_count: 64
+                request_timeout: 30s
+                route_config:
+                  name: kalki_egress_routes
+                  virtual_hosts:
+                    - name: outbound_allowlist_gate
+                      domains: ["*"]
+                      rate_limits:
+                        - actions:
+                            - request_headers:
+                                header_name: x-kalki-tenant
+                                descriptor_key: tenant
+                            - request_headers:
+                                header_name: ":authority"
+                                descriptor_key: destination
+                      routes:
+                        - match: { prefix: "/" }
+                          route:
+                            cluster: egress_dynamic_forward_proxy
+                            timeout: 30s
+                            retry_policy:
+                              retry_on: "connect-failure,reset"
+                              num_retries: 1
+                              per_try_timeout: 10s
+                http_filters:
+                  - name: envoy.filters.http.ext_authz
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz
+                      failure_mode_allow: false
+                      clear_route_cache: true
+                      include_peer_certificate: false
+                      http_service:
+                        server_uri:
+                          uri: http://127.0.0.1:8081
+                          cluster: kalki_authz
+                          timeout: 2s
+                        path_prefix: /authorize
+                        authorization_request:
+                          allowed_headers:
+                            patterns:
+                              - exact: ":method"
+                              - exact: ":path"
+                              - exact: ":authority"
+                              - exact: "authorization"
+                              - exact: "x-kalki-tenant"
+                              - exact: "x-kalki-request-id"
+                        authorization_response:
+                          allowed_upstream_headers:
+                            patterns:
+                              - exact: "x-kalki-tenant"
+                              - exact: "x-kalki-policy-id"
+                  - name: envoy.filters.http.ratelimit
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.ratelimit.v3.RateLimit
+                      domain: kalki-egress
+                      request_type: internal
+                      stage: 0
+                      failure_mode_deny: true
+                      rate_limit_service:
+                        grpc_service:
+                          envoy_grpc:
+                            cluster_name: kalki_ratelimit
+                          timeout: 1s
+                        transport_api_version: V3
+                  - name: envoy.filters.http.dynamic_forward_proxy
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.dynamic_forward_proxy.v3.FilterConfig
+                      dns_cache_config:
+                        name: kalki_egress_dns_cache
+                        dns_lookup_family: V4_PREFERRED
+                        dns_refresh_rate: 60s
+                        host_ttl: 300s
+                        max_hosts: 256
+                        dns_failure_refresh_rate:
+                          base_interval: 1s
+                          max_interval: 30s
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+                access_log:
+                  - name: envoy.access_loggers.stdout
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog
+                      log_format:
+                        text_format_source:
+                          inline_string: "%START_TIME% %REQ(X-KALKI-TENANT)% %REQ(:METHOD)% %REQ(:AUTHORITY)% %RESPONSE_CODE% %DURATION%ms\n"
+  clusters:
+    - name: kalki_authz
+      type: STATIC
+      connect_timeout: 1s
+      load_assignment:
+        cluster_name: kalki_authz
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: { address: 127.0.0.1, port_value: 8081 }
+    - name: kalki_ratelimit
+      type: STATIC
+      connect_timeout: 1s
+      http2_protocol_options: {}
+      load_assignment:
+        cluster_name: kalki_ratelimit
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: { address: 127.0.0.1, port_value: 8082 }
+    - name: egress_dynamic_forward_proxy
+      connect_timeout: 5s
+      lb_policy: CLUSTER_PROVIDED
+      cluster_type:
+        name: envoy.clusters.dynamic_forward_proxy
+        typed_config:
+          "@type": type.googleapis.com/envoy.extensions.clusters.dynamic_forward_proxy.v3.ClusterConfig
+          dns_cache_config:
+            name: kalki_egress_dns_cache
+            dns_lookup_family: V4_PREFERRED
+            dns_refresh_rate: 60s
+            host_ttl: 300s
+            max_hosts: 256
+      transport_socket:
+        name: envoy.transport_sockets.tls
+        typed_config:
+          "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+          auto_host_sni: true
+          auto_sni_san_validation: true
+admin:
+  access_log_path: /dev/null
+  address:
+    socket_address: { address: 127.0.0.1, port_value: 9901 }
