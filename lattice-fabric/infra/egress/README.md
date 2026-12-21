@@ -3,14 +3,29 @@
 ## Security contract
 
 - Envoy binds to \`127.0.0.1:10000\`; do not expose it publicly.
-- Every request passes through mandatory external authorization (\`127.0.0.1:8081\`). The authz service validates credentials, derives the tenant, validates destination hostname/method/path, and rejects destinations outside an explicit allowlist. It must replace any client-supplied tenant header with a trusted \`x-kalki-tenant\`.
-- Every request passes through mandatory global rate limiting (\`127.0.0.1:8082\`). Failure is closed if authz or rate limiting is unavailable.
-- Rate-limit descriptors are tenant + destination. The sample is 60 requests/minute per descriptor; production quotas must come from the tenant policy store.
-- Dynamic DNS forwarding is not an open proxy: authz is the hostname allowlist boundary. Canonicalize IDNA hostnames, reject IP-literal destinations unless explicitly allowed, block private/link-local/loopback/reserved ranges after DNS resolution, and defend against DNS rebinding by validating the resolved address at connection time.
-- Keep API keys in the calling worker's secret store; never log authorization headers or request bodies.
-- Envoy originates TLS and validates upstream certificates. The worker-to-Envoy hop is loopback HTTP only.
-- Enforce per-tenant request, byte, concurrency, and daily-cost budgets in policy services. The example descriptor is only a request-rate cap, not a spend cap.
+- Every request passes mandatory external authorization (\`127.0.0.1:8081\`). Authz validates credentials, derives tenant identity, canonicalizes the destination, checks the explicit hostname allowlist, validates method/path, and replaces client-supplied identity headers with trusted \`x-kalki-tenant\` and \`x-kalki-destination\` headers.
+- Every request passes mandatory global rate limiting (\`127.0.0.1:8082\`). Failure is closed. Descriptors are tenant + canonical destination.
+- The request buffer caps bodies at 1 MiB. The dynamic DNS cache is capped at 256 hosts and 128 pending resolutions; upstream concurrency is bounded by cluster circuit breakers.
+- Envoy originates TLS using the system CA bundle and validates upstream certificates/SANs. No upstream retry is configured: replaying an AI POST or scraper action can duplicate side effects.
+- The sample descriptor policy is 60 requests/minute per tenant/destination pair. Production quotas must come from the tenant policy store and include request, byte, concurrency, and daily-cost budgets.
 - Scraping workers must honor site terms, robots directives where applicable, published API limits, \`Retry-After\`, and applicable law. Do not bypass access controls or anti-bot controls.
+
+## Mandatory network isolation
+
+Envoy's dynamic forward proxy can become a confused deputy if untrusted clients control destinations. Envoy explicitly warns about localhost, link-local, cloud metadata, private networks, and DNS answers that resolve into those ranges. The firewall file is therefore part of the security boundary, not an optional optimization.
+
+Run Envoy, authz, and rate-limit services inside a dedicated \`kalki-egress\` network namespace. Apply \`nftables-egress.nft\` inside that namespace before starting any service:
+
+\`\`\`sh
+sudo ip netns add kalki-egress
+sudo ip netns exec kalki-egress nft -f lattice-fabric/infra/egress/nftables-egress.nft
+\`\`\`
+
+The file permits loopback service calls, DNS only to Cloudflare's public IPv4 resolvers (1.1.1.1 and 1.0.0.1), and outbound TCP/443 to public IPv4 addresses. It drops IPv4 private/reserved/link-local/metadata ranges and all non-loopback IPv6. Change the resolver set deliberately if your environment uses a different trusted resolver.
+
+Do not apply this ruleset in the host's main network namespace. Configure worker access to Envoy through an explicit namespace/veth design; do not publish the listener. All local authz/rate-limit services must be in the same namespace or the loopback policy must be deliberately redesigned and reviewed.
+
+The firewall is defense-in-depth, not a replacement for the hostname allowlist. Authz must reject unapproved domains, IP-literal destinations, unexpected ports, malformed/IDNA-confusable names, and redirects outside policy. Re-authorize redirect destinations or disable automatic redirects in workers. Monitor firewall counters and test DNS rebinding.
 
 ## Required services
 
@@ -21,18 +36,18 @@
 | 127.0.0.1:10000 | Envoy egress |
 | 127.0.0.1:9901 | Envoy admin; loopback only |
 
-The authorization and rate-limit services are integration contracts, not included implementations. Do not deploy this as a production egress control plane until both services are implemented and failure-tested.
+Authz and rate-limit services are integration contracts, not included implementations. Do not expose this as a production egress control plane until both services are implemented and failure-tested.
 
 ## Request contract
 
-Workers send the intended destination in \`:authority\`, a tenant credential, and a request ID. Authz derives the tenant and injects its trusted header. The rate-limit service evaluates \`(tenant, destination)\`. Envoy's dynamic forward proxy resolves and connects to the authorized destination over validated TLS.
+Workers send the intended destination in \`:authority\`, a tenant credential, and a request ID. Authz derives the tenant and canonical destination and injects trusted headers. The rate-limit service evaluates \`(tenant, destination)\`. Envoy's dynamic forward proxy resolves and connects to the authorized destination over validated TLS.
 
 ## Validation
 
-Validate against the exact pinned Envoy image before deployment:
+Validate against the pinned Envoy image:
 
 \`\`\`sh
 envoy --mode validate -c lattice-fabric/infra/egress/envoy.yaml
 \`\`\`
 
-Integration tests must cover authz deny, unknown hostname deny, private-IP/DNS-rebinding deny, rate-limit exceed, rate-limit service outage, authz outage, TLS hostname mismatch, upstream timeout, and \`Retry-After\` handling.
+Integration tests must cover authz deny, unknown hostname deny, private-IP/DNS-rebinding deny, rate-limit exceed, rate-limit service outage, authz outage, TLS hostname mismatch, oversized body, upstream timeout, redirect to a disallowed host, and \`Retry-After\` handling.
