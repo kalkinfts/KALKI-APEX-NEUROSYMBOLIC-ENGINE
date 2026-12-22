@@ -38,3 +38,35 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Release CLI build
         run: cargo build -p kalki --release
+
+  lean-kernel:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: digital-megaknowledge/payment-rail/lean
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Lean toolchain
+        shell: bash
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.14.0
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Check statutory kernel
+        run: lean KalkiLegalKernel.lean
+      - name: Evaluate example witness
+        run: lean Demo.lean
+
+  z3-counterexamples:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: digital-megaknowledge/payment-rail/verification
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Z3 Python bindings
+        run: python -m pip install --disable-pip-version-check z3-solver==4.13.4.0
+      - name: Run deterministic counterexample corpus
+        run: python z3_counterexample_harness.py
