@@ -17,6 +17,7 @@ def demoPolicy : Policy := {
 def validDemo : PaymentIR := {
   txId := "demo-001",
   senderDomain := "treasury.example",
+  destinationRef := "beneficiary-token-01",
   dkimDmarcPass := true,
   nonce := 1,
   createdAtMs := 1000,
