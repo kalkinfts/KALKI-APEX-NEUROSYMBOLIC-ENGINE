@@ -27,7 +27,9 @@ pub fn q15_step(a_q15: i16, b_q15: i16, state_q15: i32, input_q15: i16) -> i32 {
 }
 
 /// Stable scalar ABI for WASM hosts and embedded callers.
-#[no_mangle]
+// SAFETY: This function has a fixed C ABI and no pointer arguments; the symbol is unique.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
 pub extern "C" fn kalki_q15_step(
     a_q15: i16,
     b_q15: i16,
