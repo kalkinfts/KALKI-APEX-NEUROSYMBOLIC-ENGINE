@@ -122,19 +122,45 @@ def _is_digest(value: Any) -> bool:
     )
 
 
-def _merkle_root(digests: Iterable[str]) -> str:
+def _merkle_levels(digests: Iterable[str]) -> tuple[list[str], list[list[str]]]:
     leaves = sorted(digests)
     if not leaves:
-        return _hash(DOMAIN + b"EMPTY:", b"")
+        return leaves, []
     level = [_hash(DOMAIN + b"LEAF:", bytes.fromhex(item)) for item in leaves]
+    levels = [level]
     while len(level) > 1:
-        if len(level) % 2:
-            level.append(level[-1])
+        padded = level + ([level[-1]] if len(level) % 2 else [])
         level = [
-            _hash(DOMAIN + b"NODE:", bytes.fromhex(level[index]) + bytes.fromhex(level[index + 1]))
-            for index in range(0, len(level), 2)
+            _hash(
+                DOMAIN + b"NODE:",
+                bytes.fromhex(padded[index]) + bytes.fromhex(padded[index + 1]),
+            )
+            for index in range(0, len(padded), 2)
         ]
-    return level[0]
+        levels.append(level)
+    return leaves, levels
+
+
+def _merkle_root(digests: Iterable[str]) -> str:
+    _, levels = _merkle_levels(digests)
+    return levels[-1][0] if levels else _hash(DOMAIN + b"EMPTY:", b"")
+
+
+def verify_merkle_inclusion(
+    event_digest: str, proof: list[dict[str, Any]], expected_root: str
+) -> bool:
+    if not _is_digest(event_digest) or not _is_digest(expected_root):
+        return False
+    current = _hash(DOMAIN + b"LEAF:", bytes.fromhex(event_digest))
+    for item in proof:
+        if not isinstance(item, dict) or not _is_digest(item.get("sibling")):
+            return False
+        sibling = bytes.fromhex(item["sibling"])
+        if not isinstance(item.get("sibling_is_left"), bool):
+            return False
+        pair = sibling + bytes.fromhex(current) if item["sibling_is_left"] else bytes.fromhex(current) + sibling
+        current = _hash(DOMAIN + b"NODE:", pair)
+    return current == expected_root
 
 
 class AntiEntropyPeer:
@@ -168,6 +194,23 @@ class AntiEntropyPeer:
         event = Event.create(actor, last_sequence + 1, last_digest, payload)
         self.apply_batch([event])
         return event
+
+    def inclusion_proof(self, event_digest: str) -> list[dict[str, Any]]:
+        if event_digest not in self._events:
+            raise ProtocolError("EVENT_NOT_IN_SNAPSHOT")
+        leaves, levels = _merkle_levels(self._events)
+        index = leaves.index(event_digest)
+        proof: list[dict[str, Any]] = []
+        for level in levels[:-1]:
+            sibling_index = index ^ 1
+            if sibling_index >= len(level):
+                sibling_index = index
+            proof.append({
+                "sibling": level[sibling_index],
+                "sibling_is_left": sibling_index < index,
+            })
+            index //= 2
+        return proof
 
     def inventory(self) -> dict[str, dict[str, Any]]:
         return {
