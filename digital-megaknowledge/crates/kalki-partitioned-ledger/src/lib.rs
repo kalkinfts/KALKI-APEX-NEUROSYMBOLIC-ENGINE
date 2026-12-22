@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
 
-const FRAME_DOMAIN: &[u8] = b"KALKI-01101983-PARTITIONED-EVENT-V1\\0";
-const ROOT_DOMAIN: &[u8] = b"KALKI-01101983-PARTITIONED-ROOT-V1\\0";
+pub const PROTOCOL_ID: u64 = 1_101_983;\n\nconst FRAME_DOMAIN: &[u8] = b"KALKI-01101983-PARTITIONED-EVENT-V1\0";
+const ROOT_DOMAIN: &[u8] = b"KALKI-01101983-PARTITIONED-ROOT-V1\0";
 const MAX_ACTOR_BYTES: usize = 256;
 const MAX_PAYLOAD_BYTES: usize = 1024 * 1024;
 const MAX_REPLAY_EVENTS: u64 = 100_000;
@@ -71,7 +71,7 @@ impl ActorEvent {
     }
 
     pub fn verify(&self, expected_epoch: u32, expected_sequence: u64, expected_previous: &[u8; 32]) -> Result<()> {
-        ensure!(self.protocol == 11_101_983, "protocol namespace mismatch");
+        ensure!(self.protocol == PROTOCOL_ID, "protocol namespace mismatch");
         ensure!(self.epoch == expected_epoch, "event epoch mismatch");
         ensure!(self.sequence == expected_sequence, "actor sequence discontinuity");
         ensure!(&self.previous_hash == expected_previous, "actor predecessor mismatch");
@@ -120,7 +120,7 @@ impl PartitionedLedger {
         };
         let sequence = current.sequence.checked_add(1).context("actor sequence exhausted")?;
         let mut event = ActorEvent {
-            protocol: 11_101_983,
+            protocol: PROTOCOL_ID,
             epoch: self.epoch,
             actor: actor.to_owned(),
             sequence,
