@@ -370,4 +370,16 @@ mod tests {
         assert!(ledger.append(" actor", b"x").is_err());
         assert!(ledger.append("actor", &vec![0; MAX_PAYLOAD_BYTES + 1]).is_err());
     }
+    #[test]
+    fn global_root_is_independent_of_actor_arrival_order() {
+        let dir = tempdir().unwrap();
+        let left = PartitionedLedger::open(dir.path().join("left.redb"), 3).unwrap();
+        let right = PartitionedLedger::open(dir.path().join("right.redb"), 3).unwrap();
+        left.append("actor-a", b"same-a").unwrap();
+        left.append("actor-b", b"same-b").unwrap();
+        right.append("actor-b", b"same-b").unwrap();
+        right.append("actor-a", b"same-a").unwrap();
+        assert_eq!(left.verify_all().unwrap(), right.verify_all().unwrap());
+    }
+
 }
