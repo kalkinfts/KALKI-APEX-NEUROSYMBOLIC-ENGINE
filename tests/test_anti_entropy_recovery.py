@@ -106,7 +106,7 @@ def test_merkle_inclusion_proof_binds_event_to_snapshot_root() -> None:
     assert verify_merkle_inclusion(target.digest, proof, peer.state_root) is True
     assert verify_merkle_inclusion(events[0].digest, proof, peer.state_root) is False
     assert verify_merkle_inclusion(target.digest, proof, "0" * 64) is False
-    altered = {**proof, "leaf_index": 0}
+    altered = {**proof, "leaf_index": (proof["leaf_index"] + 1) % proof["leaf_count"]}
     assert verify_merkle_inclusion(target.digest, altered, peer.state_root) is False
 
 def test_wire_frame_round_trip_and_noncanonical_encoding_rejection() -> None:
