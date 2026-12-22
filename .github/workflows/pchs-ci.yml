@@ -105,6 +105,13 @@ jobs:
           psql -h 127.0.0.1 -U kalki_test -d kalki_test -v ON_ERROR_STOP=1 -f digital-megaknowledge/payment-rail/migrations/0001_payment_outbox.sql
           psql -h 127.0.0.1 -U kalki_test -d kalki_test -v ON_ERROR_STOP=1 -f digital-megaknowledge/payment-rail/migrations/0002_stateful_velocity.sql
           psql -h 127.0.0.1 -U kalki_test -d kalki_test -v ON_ERROR_STOP=1 -f digital-megaknowledge/payment-rail/migrations/0003_pcse_receipts.sql
+      - name: Run Rust PostgreSQL admission race test
+        working-directory: digital-megaknowledge
+        env:
+          DATABASE_URL: postgres://kalki_test:ci-only-password@127.0.0.1:5432/kalki_test
+        run: |
+          rustup toolchain install stable
+          cargo test -p kalki-payment-core --test stateful_admission -- --nocapture
       - name: Test transition guard and velocity lock
         env:
           PGPASSWORD: ci-only-password
