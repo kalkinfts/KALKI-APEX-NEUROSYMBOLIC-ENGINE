@@ -69,6 +69,18 @@ mod tests {
     }
 
     #[test]
+    fn rejects_module_whose_initial_memory_exceeds_limit() {
+        let wasm = wat::parse_str(r#"(module (memory (export "memory") 2) (func (export "verify") (result i32) i32.const 1))"#).unwrap();
+        assert!(execute_bounded_wasm(&wasm, 65_536, 10_000).is_err());
+    }
+
+    #[test]
+    fn fuel_exhaustion_stops_non_terminating_module() {
+        let wasm = wat::parse_str(r#"(module (func (export "verify") (result i32) (loop $again br $again) i32.const 0))"#).unwrap();
+        assert!(execute_bounded_wasm(&wasm, 1024 * 1024, 100).is_err());
+    }
+
+    #[test]
     fn rejects_too_small_memory_limit() {
         assert!(execute_bounded_wasm(&[], 1024, 100).is_err());
     }
