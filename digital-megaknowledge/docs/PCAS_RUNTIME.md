@@ -4,13 +4,14 @@
 
 ## Write protocol
 
-1. Serialize the typed `ObservationInput`.
-2. Append the input as an immutable ledger frame.
-3. Evaluate the configured observer invariants.
-4. Append either a typed verdict or a typed rejection linked to the input frame sequence.
-5. Return the persisted outcome.
+1. Bind the immutable `InvariantSpec` in the first ledger frame; reopening with a different spec fails closed.
+2. Serialize the typed `ObservationInput` with bincode.
+3. Append the input as an immutable ledger frame.
+4. Evaluate the configured observer invariants.
+5. Append either a typed verdict or a typed rejection linked to the input frame sequence.
+6. Return the persisted outcome.
 
-The input is durable before observer memory changes. A process crash after input persistence but before verdict persistence is repaired during the next open.
+The input is durable before observer memory changes. A process crash after input persistence but before verdict persistence is repaired during the next open. If verdict persistence fails while the process is still alive, the runtime becomes poisoned and refuses further writes until reopened and recovered.
 
 ## Recovery and determinism
 
