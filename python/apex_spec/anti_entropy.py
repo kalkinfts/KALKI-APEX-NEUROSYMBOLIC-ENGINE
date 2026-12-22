@@ -23,7 +23,28 @@ class ProtocolError(ValueError):
     """A malformed, unauthorized-by-policy, or causally invalid protocol message."""
 
 
+def _validate_json_value(value: Any) -> None:
+    if value is None or isinstance(value, (str, bool)):
+        return
+    if isinstance(value, int) and not isinstance(value, bool):
+        if abs(value) > (2**53 - 1):
+            raise ProtocolError("INTEGER_OUT_OF_CANONICAL_RANGE")
+        return
+    if isinstance(value, list):
+        for item in value:
+            _validate_json_value(item)
+        return
+    if isinstance(value, dict):
+        if not all(isinstance(key, str) for key in value):
+            raise ProtocolError("NON_STRING_OBJECT_KEY")
+        for item in value.values():
+            _validate_json_value(item)
+        return
+    raise ProtocolError("UNSUPPORTED_CANONICAL_VALUE")
+
+
 def _canonical(value: Any) -> bytes:
+    _validate_json_value(value)
     try:
         return json.dumps(
             value,
@@ -96,7 +117,10 @@ class Event:
             value = json.loads(raw)
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise ProtocolError("INVALID_FRAME_JSON") from exc
-        if not isinstance(value, dict) or value.get("proto") != PROTOCOL:
+        expected_fields = {"proto", "actor", "seq", "prev", "payload", "digest"}
+        if not isinstance(value, dict) or set(value) != expected_fields:
+            raise ProtocolError("EVENT_SCHEMA")
+        if value.get("proto") != PROTOCOL:
             raise ProtocolError("BAD_PROTOCOL_TAG")
         event = cls.create(
             value.get("actor"),
