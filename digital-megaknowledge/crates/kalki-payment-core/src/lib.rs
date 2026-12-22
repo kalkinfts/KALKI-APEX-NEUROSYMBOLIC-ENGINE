@@ -64,22 +64,31 @@ pub enum RejectReason {
     ArithmeticOverflow,
 }
 
+fn valid_dns_domain(domain: &str) -> bool {
+    if domain.is_empty() || domain.len() > 253 || !domain.is_ascii() || domain != domain.to_ascii_lowercase() {
+        return false;
+    }
+    domain.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && label.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+            && label.as_bytes().last().is_some_and(u8::is_ascii_alphanumeric)
+            && label.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    })
+}
+
 impl PaymentIntent {
     pub fn validate(&self, policy: &Policy, now_ms: u64) -> Result<(), RejectReason> {
         if self.tx_id.is_empty() || self.tx_id.len() > MAX_TX_ID_BYTES {
             return Err(RejectReason::InvalidTransactionId);
         }
-        if self.sender_domain.is_empty()
-            || self.sender_domain.len() > 253
-            || !self.sender_domain.is_ascii()
-            || self.sender_domain.bytes().any(|b| b.is_ascii_whitespace())
-        {
+        if !valid_dns_domain(&self.sender_domain) {
             return Err(RejectReason::InvalidSenderDomain);
         }
         if !self.authentication_passed {
             return Err(RejectReason::AuthenticationFailed);
         }
-        if !policy.trusted_sender_domains.iter().any(|d| d.eq_ignore_ascii_case(&self.sender_domain)) {
+        if !policy.trusted_sender_domains.iter().any(|d| d == &self.sender_domain) {
             return Err(RejectReason::InvalidSenderDomain);
         }
         if self.nonce == 0 {
