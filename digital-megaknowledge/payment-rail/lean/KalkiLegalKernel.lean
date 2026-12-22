@@ -8,6 +8,7 @@ abbrev CountryCode := Nat
 structure PaymentIR where
   txId : String
   senderDomain : String
+  destinationRef : String
   dkimDmarcPass : Bool
   nonce : Nat
   createdAtMs : Nat
@@ -33,14 +34,23 @@ structure Policy where
 
 def validEnvelope (p : PaymentIR) (policy : Policy) (nowMs : Nat) : Prop :=
   p.txId.length > 0 ∧
+  p.txId.length ≤ 128 ∧
   p.senderDomain.length > 0 ∧
+  p.senderDomain.length ≤ 253 ∧
+  p.destinationRef.length > 0 ∧
+  p.destinationRef.length ≤ 128 ∧
   p.dkimDmarcPass = true ∧
   p.senderDomain ∈ policy.trustedSenderDomains ∧
   p.nonce > 0 ∧
+  p.nonce ≤ 18446744073709551615 ∧
+  p.createdAtMs ≤ 18446744073709551615 ∧
+  p.expiresAtMs ≤ 18446744073709551615 ∧
   p.createdAtMs ≤ nowMs ∧
   nowMs ≤ p.expiresAtMs ∧
+  p.createdAtMs < p.expiresAtMs ∧
   p.expiresAtMs - p.createdAtMs ≤ policy.maxTtlMs ∧
   p.amountMinor > 0 ∧
+  p.amountMinor ≤ 340282366920938463463374607431768211455 ∧
   p.amountMinor ≤ policy.maxAmountMinor
 
 def validGeofence (p : PaymentIR) (policy : Policy) : Prop :=
