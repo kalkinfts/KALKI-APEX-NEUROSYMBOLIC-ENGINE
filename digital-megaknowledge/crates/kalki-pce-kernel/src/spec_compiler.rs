@@ -240,14 +240,14 @@ mod tests {
           "assumptions": [],
           "postcondition": {"kind":"ge","value":[{"kind":"var","value":"x"},{"kind":"const","value":0}]}
         }"#;
-        assert_eq!(
+        assert!(matches!(
             compile_invariant_spec_json(input, [1; 32]),
             Err(SpecCompileError::TooManyAssumptions)
-        );
-        assert_eq!(
+        ));
+        assert!(matches!(
             compile_invariant_spec_json(&vec![b' '; MAX_SPEC_BYTES + 1], [1; 32]),
             Err(SpecCompileError::InputTooLarge)
-        );
+        ));
     }
 
     #[test]
@@ -259,9 +259,9 @@ mod tests {
         let input = format!(
             r#"{{"variables":["x"],"assumptions":[{{"kind":"ge","value":[{expression},{{"kind":"const","value":0}}]}}],"postcondition":{{"kind":"ge","value":[{{"kind":"var","value":"x"}},{{"kind":"const","value":0}}]}}}}"#
         );
-        assert_eq!(
+        assert!(matches!(
             compile_invariant_spec_json(input.as_bytes(), [1; 32]),
             Err(SpecCompileError::ExpressionTooDeep)
-        );
+        ));
     }
 }
