@@ -28,6 +28,7 @@ pub enum MeshError {
     ClockSkew,
     Replay,
     InvalidPublicKey,
+    Storage(String),
 }
 
 impl PeerHello {
@@ -254,5 +255,54 @@ mod tests {
         assert_eq!(receipt.verify(&public), Ok(()));
         receipt.output_digest = [9; 32];
         assert_eq!(receipt.verify(&public), Err(MeshError::InvalidSignature));
+    }
+}
+
+
+/// Durable, process-restart-safe monotonic nonce fence backed by redb.
+///
+/// The database transaction serializes concurrent updates. A nonce is accepted
+/// only after its authenticated hello is verified and the durable write commits.
+pub struct DurableReplayWindow {
+    database: redb::Database,
+}
+
+const REPLAY_TABLE: redb::TableDefinition<&str, u64> =
+    redb::TableDefinition::new("kalki_mesh_peer_replay_v1");
+
+impl DurableReplayWindow {
+    pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self, MeshError> {
+        let database = redb::Database::create(path)
+            .map_err(|error| MeshError::Storage(error.to_string()))?;
+        Ok(Self { database })
+    }
+
+    pub fn accept(
+        &mut self,
+        hello: &PeerHello,
+        public_key: &[u8; 32],
+        now_ms: u64,
+        max_clock_skew_ms: u64,
+    ) -> Result<(), MeshError> {
+        hello.verify(public_key, now_ms, max_clock_skew_ms)?;
+
+        let write_txn = self.database.begin_write()
+            .map_err(|error| MeshError::Storage(error.to_string()))?;
+        {
+            let mut table = write_txn.open_table(REPLAY_TABLE)
+                .map_err(|error| MeshError::Storage(error.to_string()))?;
+            let previous = table.get(hello.node_id.as_str())
+                .map_err(|error| MeshError::Storage(error.to_string()))?
+                .map(|value| value.value());
+
+            if previous.is_some_and(|last| hello.nonce <= last) {
+                return Err(MeshError::Replay);
+            }
+
+            table.insert(hello.node_id.as_str(), hello.nonce)
+                .map_err(|error| MeshError::Storage(error.to_string()))?;
+        }
+        write_txn.commit().map_err(|error| MeshError::Storage(error.to_string()))?;
+        Ok(())
     }
 }
