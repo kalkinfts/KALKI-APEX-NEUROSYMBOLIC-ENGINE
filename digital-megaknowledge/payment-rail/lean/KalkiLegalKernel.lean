@@ -75,7 +75,7 @@ def decideCompliance (p : PaymentIR) (policy : Policy) (nowMs : Nat) : Bool :=
 
 theorem compliance_soundness (p : PaymentIR) (policy : Policy) (nowMs : Nat) :
     decideCompliance p policy nowMs = true → LegalInvariant p policy nowMs := by
-  exact of_decide_eq_true
+  exact decide_eq_true_eq.mpr h_eq.mp h
 
 theorem compliance_completeness (p : PaymentIR) (policy : Policy) (nowMs : Nat) :
     LegalInvariant p policy nowMs → decideCompliance p policy nowMs = true := by
