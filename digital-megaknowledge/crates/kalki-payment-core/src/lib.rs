@@ -263,20 +263,20 @@ mod tests {
 
     #[test]
     fn rejects_expired_or_future_intents() {
-        assert_eq!(intent().validate(&policy(), 70_000), Err(RejectReason::Expired));
+        assert_eq!(intent().validate(&policy(), 70_000, 1), Err(RejectReason::Expired));
         let mut future = intent();
         future.created_at_ms = 3_000;
-        assert_eq!(future.validate(&policy(), 2_000), Err(RejectReason::FutureTimestamp));
+        assert_eq!(future.validate(&policy(), 2_000, 1), Err(RejectReason::FutureTimestamp));
     }
 
     #[test]
     fn rejects_unapproved_country_and_amount() {
         let mut p = intent();
         p.payee_country_numeric = 999;
-        assert_eq!(p.validate(&policy(), 2_000), Err(RejectReason::CountryNotAllowed));
+        assert_eq!(p.validate(&policy(), 2_000, 1), Err(RejectReason::CountryNotAllowed));
         let mut p = intent();
         p.amount_minor = 50_000_001;
-        assert_eq!(p.validate(&policy(), 2_000), Err(RejectReason::AmountOverPolicyLimit));
+        assert_eq!(p.validate(&policy(), 2_000, 1), Err(RejectReason::AmountOverPolicyLimit));
     }
 
     #[test]
@@ -284,24 +284,24 @@ mod tests {
         let mut p = intent();
         p.amount_minor = 10_000;
         p.tax_withheld_minor = 2_001;
-        assert_eq!(p.validate(&policy(), 2_000), Err(RejectReason::TaxMismatch));
+        assert_eq!(p.validate(&policy(), 2_000, 1), Err(RejectReason::TaxMismatch));
     }
 
     #[test]
     fn rejects_tax_equal_to_or_greater_than_gross_amount() {
         let mut p = intent();
         p.tax_withheld_minor = p.amount_minor;
-        assert_eq!(p.validate(&policy(), 2_000), Err(RejectReason::TaxExceedsAmount));
+        assert_eq!(p.validate(&policy(), 2_000, 1), Err(RejectReason::TaxExceedsAmount));
     }
 
     #[test]
     fn rejects_untrusted_sender_and_failed_mta_authentication() {
         let mut p = intent();
         p.sender_domain = "attacker.example".into();
-        assert_eq!(p.validate(&policy(), 2_000), Err(RejectReason::InvalidSenderDomain));
+        assert_eq!(p.validate(&policy(), 2_000, 1), Err(RejectReason::InvalidSenderDomain));
         let mut p = intent();
         p.authentication_passed = false;
-        assert_eq!(p.validate(&policy(), 2_000), Err(RejectReason::AuthenticationFailed));
+        assert_eq!(p.validate(&policy(), 2_000, 1), Err(RejectReason::AuthenticationFailed));
     }
 
     #[test]
@@ -318,11 +318,11 @@ mod tests {
         let mut p = intent();
         p.payer_country_numeric = p.payee_country_numeric;
         p.tax_withheld_minor = 0;
-        assert_eq!(p.validate(&policy(), 2_000), Ok(()));
+        assert_eq!(p.validate(&policy(), 2_000, 1), Ok(()));
         let mut p = intent();
         p.vat_exempt = true;
         p.tax_withheld_minor = 0;
-        assert_eq!(p.validate(&policy(), 2_000), Ok(()));
+        assert_eq!(p.validate(&policy(), 2_000, 1), Ok(()));
     }
 
     #[test]
