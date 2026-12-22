@@ -16,7 +16,7 @@ pub struct Literal { pub atom: Atom, pub negated: bool }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rule { pub id: String, pub head: Atom, pub body: Vec<Literal>, pub stratum: usize }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Fact { pub predicate: String, pub terms: Vec<String> }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
