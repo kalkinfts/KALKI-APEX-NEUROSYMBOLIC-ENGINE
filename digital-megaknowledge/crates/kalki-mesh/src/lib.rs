@@ -4,6 +4,7 @@
 //! or zero-knowledge proof verification. It provides a small signed handshake
 //! primitive for those separately reviewed adapters.
 
+use redb::ReadableTable;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use std::collections::HashMap;
 
@@ -304,5 +305,38 @@ impl DurableReplayWindow {
         }
         write_txn.commit().map_err(|error| MeshError::Storage(error.to_string()))?;
         Ok(())
+    }
+}
+
+
+#[cfg(test)]
+mod durable_replay_tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn durable_replay_fence_survives_process_restart() {
+        let key = SigningKey::from_bytes(&[19_u8; 32]);
+        let public = key.verifying_key().to_bytes();
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "kalki-replay-{}-{nonce}.redb",
+            std::process::id()
+        ));
+        let first = PeerHello::sign(&key, 41, 50_000, [8_u8; 32]);
+        {
+            let mut store = DurableReplayWindow::open(&path).unwrap();
+            assert_eq!(store.accept(&first, &public, 50_000, 0), Ok(()));
+        }
+        {
+            let mut reopened = DurableReplayWindow::open(&path).unwrap();
+            assert_eq!(
+                reopened.accept(&first, &public, 50_000, 0),
+                Err(MeshError::Replay)
+            );
+            let next = PeerHello::sign(&key, 42, 50_001, [8_u8; 32]);
+            assert_eq!(reopened.accept(&next, &public, 50_001, 0), Ok(()));
+        }
+        let _ = std::fs::remove_file(path);
     }
 }
