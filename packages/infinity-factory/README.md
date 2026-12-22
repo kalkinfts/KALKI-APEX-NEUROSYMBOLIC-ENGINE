@@ -10,7 +10,7 @@ Cloudflare Worker + Durable Object (SQLite-backed storage) is the managed edge a
 
 ## Protocol
 - Canonical JSON recursively sorts object keys and rejects unsupported values.
-- Ed25519 signatures are verified against an explicit trusted-node-key map.
+- Clients create signatures locally with the exported signEnvelope helper and operator-held Ed25519 private keys; only public keys are configured in the Worker trusted-node map.
 - SHA-256 event IDs bind canonical unsigned envelope content.
 - HLC order is numeric tuple order (wall time, counter, node ID), not string comparison.
 - LWW conflict resolution is deterministic; tombstones are represented by `value: null`.
