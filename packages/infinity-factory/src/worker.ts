@@ -20,15 +20,24 @@ export class PillarState implements DurableObject {
     if (!Array.isArray(body.events) || body.events.length < 1 || body.events.length > MAX_BATCH_EVENTS)
       return Response.json({ error: "invalid batch size" }, { status: 400 });
     const accepted: string[] = [];
-    for (const event of body.events) {
-      const id = `state:${event.cctld}:${event.key}`;
-      const current = await this.state.storage.get<PillarEnvelope>(id);
-      const next = current ? mergeEnvelope(current, event) : event;
-      await this.state.storage.put(id, next);
-      await this.state.storage.put(`event:${event.eventId}`, event);
-      accepted.push(event.eventId);
-    }
-    return Response.json({ accepted, count: accepted.length });
+    const duplicates: string[] = [];
+    await this.state.storage.transaction(async tx => {
+      for (const event of body.events!) {
+        const eventKey = `event:${event.eventId}`;
+        const priorEvent = await tx.get<PillarEnvelope>(eventKey);
+        if (priorEvent) {
+          duplicates.push(event.eventId);
+          continue;
+        }
+        const stateKey = `state:${event.cctld}:${event.key}`;
+        const current = await tx.get<PillarEnvelope>(stateKey);
+        const next = current ? mergeEnvelope(current, event) : event;
+        await tx.put(stateKey, next);
+        await tx.put(eventKey, event);
+        accepted.push(event.eventId);
+      }
+    });
+    return Response.json({ accepted, duplicates, count: accepted.length });
   }
 }
 export default {
