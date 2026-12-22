@@ -333,8 +333,118 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
+
+    fn signed_test_approval(key: &SigningKey, head: &LedgerHead) -> Approval {
+        let policy_digest = [5_u8; 32];
+        let public_inputs = transition_public_inputs_digest(
+            1, &head.root, &[9_u8; 32], &[7_u8; 32], &policy_digest, "test-proof-system",
+        );
+        let mut message = Vec::new();
+        message.extend_from_slice(DOMAIN);
+        message.extend_from_slice(&1_u64.to_be_bytes());
+        message.extend_from_slice(&head.root);
+        message.extend_from_slice(&[9_u8; 32]);
+        message.extend_from_slice(&[7_u8; 32]);
+        message.extend_from_slice(&public_inputs);
+        message.extend_from_slice(&policy_digest);
+        message.extend_from_slice(blake3::hash(b"test-proof").as_bytes());
+        Approval {
+            public_key: key.verifying_key().to_bytes(),
+            signature: key.sign(&message).to_bytes().to_vec(),
+        }
+    }
+
+    fn rejection_test_path(label: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "kalki-ledger-{label}-{}-{}.redb",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ))
+    }
+
     #[test]
-    fn rejects_invalid_proof_and_duplicate_signer() {
+    fn rejects_duplicate_signer_with_valid_proof_and_signatures() {
+        let keys: Vec<_> = (1_u8..=3).map(|v| SigningKey::from_bytes(&[v; 32])).collect();
+        let trusted = keys.iter().map(|k| k.verifying_key().to_bytes()).collect();
+        let path = rejection_test_path("duplicate");
+        let ledger = SovereignLedger::open(&path).unwrap();
+        let before = ledger.head().unwrap();
+        let approvals = vec![
+            signed_test_approval(&keys[0], &before),
+            signed_test_approval(&keys[0], &before),
+            signed_test_approval(&keys[1], &before),
+        ];
+        let public_inputs = transition_public_inputs_digest(
+            1, &before.root, &[9; 32], &[7; 32], &[5; 32], "test-proof-system",
+        );
+        assert_eq!(
+            ledger.append_transition(
+                1, [9; 32], "test-proof-system", [7; 32], public_inputs, [5; 32],
+                b"test-proof", &approvals, &trusted, 3, &AcceptProof,
+            ),
+            Err(LedgerError::DuplicateSigner)
+        );
+        assert_eq!(ledger.head().unwrap(), before);
+        drop(ledger);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn rejects_untrusted_signer_even_with_valid_signature() {
+        let keys: Vec<_> = (1_u8..=3).map(|v| SigningKey::from_bytes(&[v; 32])).collect();
+        let outsider = SigningKey::from_bytes(&[99; 32]);
+        let trusted = keys.iter().map(|k| k.verifying_key().to_bytes()).collect();
+        let path = rejection_test_path("untrusted");
+        let ledger = SovereignLedger::open(&path).unwrap();
+        let before = ledger.head().unwrap();
+        let approvals = vec![
+            signed_test_approval(&keys[0], &before),
+            signed_test_approval(&keys[1], &before),
+            signed_test_approval(&outsider, &before),
+        ];
+        let public_inputs = transition_public_inputs_digest(
+            1, &before.root, &[9; 32], &[7; 32], &[5; 32], "test-proof-system",
+        );
+        assert_eq!(
+            ledger.append_transition(
+                1, [9; 32], "test-proof-system", [7; 32], public_inputs, [5; 32],
+                b"test-proof", &approvals, &trusted, 3, &AcceptProof,
+            ),
+            Err(LedgerError::UntrustedSigner)
+        );
+        assert_eq!(ledger.head().unwrap(), before);
+        drop(ledger);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn rejects_tampered_ed25519_signature() {
+        let keys: Vec<_> = (1_u8..=3).map(|v| SigningKey::from_bytes(&[v; 32])).collect();
+        let trusted = keys.iter().map(|k| k.verifying_key().to_bytes()).collect();
+        let path = rejection_test_path("tampered");
+        let ledger = SovereignLedger::open(&path).unwrap();
+        let before = ledger.head().unwrap();
+        let mut approvals: Vec<_> = keys.iter()
+            .map(|key| signed_test_approval(key, &before))
+            .collect();
+        approvals[0].signature[0] ^= 0x80;
+        let public_inputs = transition_public_inputs_digest(
+            1, &before.root, &[9; 32], &[7; 32], &[5; 32], "test-proof-system",
+        );
+        assert_eq!(
+            ledger.append_transition(
+                1, [9; 32], "test-proof-system", [7; 32], public_inputs, [5; 32],
+                b"test-proof", &approvals, &trusted, 3, &AcceptProof,
+            ),
+            Err(LedgerError::InvalidSignature)
+        );
+        assert_eq!(ledger.head().unwrap(), before);
+        drop(ledger);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn rejects_invalid_proof_without_mutating_durable_state() {
         let key = SigningKey::from_bytes(&[4;32]);
         let public = key.verifying_key().to_bytes();
         let trusted = BTreeSet::from([public]);
