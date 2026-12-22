@@ -40,7 +40,7 @@ The wire format must be versioned and canonical. Minimum fields:
 - `proof_system_id`, `proof_verification_key_digest`, `proof_bytes` (only for proof-bearing messages)
 - `signature`
 
-Node ID is derived from a pinned public key, not accepted as a self-asserted name. Verify signature, protocol version, expiry, key status, policy digest, and replay window before parsing or dispatching expensive work. Persist replay fences across restarts. The initial `kalki-mesh` crate implements a signed hello and an in-memory monotonic nonce fence only; it does not implement discovery, encrypted transport, durable replay state, quorum, or ZK verification.
+Node ID is derived from a pinned public key, not accepted as a self-asserted name. Verify signature, protocol version, expiry, key status, policy digest, and replay window before parsing or dispatching expensive work. Persist replay fences across restarts. The initial `kalki-mesh` crate implements a signed hello, task-bound signed compute receipt, an injected `ProofVerifier` interface, and an in-memory monotonic nonce fence; it does not implement discovery, encrypted transport, durable replay state, quorum, or a concrete ZK verifier.
 
 ## 5. ZK compute verification
 
