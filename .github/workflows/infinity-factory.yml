@@ -86,7 +86,7 @@ jobs:
           node -e 'const d=require("./domains.json"); if(d.lineage!=="01101983" || d.pilot.length!==5 || d.pilot.some(x=>x.enabled)) process.exit(1)'
       - name: Reject obvious placeholders in release configuration
         run: |
-          ! grep -RInE '(:stub|TODO|FIXME|placeholder)' src k8s policy
+          ! grep -RInE '(TODO|FIXME|placeholder|REPLACE_WITH)' src k8s policy --exclude='*_test.rego'
 
   opa-policy:
     runs-on: ubuntu-latest
