@@ -84,7 +84,7 @@ def test_restore_rejects_tampered_snapshot() -> None:
     snapshot = json.loads(peer.snapshot())
     snapshot["events"][0]["payload"]["n"] = 99
 
-    with pytest.raises(ProtocolError, match="SNAPSHOT_INTEGRITY"):
+    with pytest.raises(ProtocolError, match="EVENT_INTEGRITY"):
         AntiEntropyPeer.restore(json.dumps(snapshot))
 
 
