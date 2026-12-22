@@ -5,6 +5,8 @@
 //! paths for arbitrary topologies. Such bounds require a graph-generation
 //! model and embedding-quality assumptions that must be measured separately.
 
+pub mod fallback;
+
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 const DISK_EPSILON: f64 = 1.0e-12;
