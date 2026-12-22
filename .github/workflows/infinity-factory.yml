@@ -45,6 +45,13 @@ jobs:
         run: npm test
       - name: Build edge worker bundle without deployment
         run: npm run build
+      - name: Verify byte-identical Worker rebuild
+        run: |
+          find dist -type f -print0 | sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/worker-build-1.sha256"
+          rm -rf dist
+          npm run build
+          find dist -type f -print0 | sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/worker-build-2.sha256"
+          diff -u "$RUNNER_TEMP/worker-build-1.sha256" "$RUNNER_TEMP/worker-build-2.sha256"
       - name: Generate CycloneDX dependency SBOM
         run: npm sbom --sbom-format cyclonedx > sbom.cdx.json
       - name: Attest built Worker bundle provenance
@@ -94,5 +101,7 @@ jobs:
         run: nix flake check --no-update-lock-file --print-build-logs
       - name: Build lineage-stamped source bundle
         run: nix build .#default --no-update-lock-file --print-build-logs
+      - name: Verify Nix rebuild reproducibility
+        run: nix build .#default --no-update-lock-file --rebuild --print-build-logs
       - name: Ensure the lockfile remained unchanged
         run: git diff --exit-code -- flake.lock
