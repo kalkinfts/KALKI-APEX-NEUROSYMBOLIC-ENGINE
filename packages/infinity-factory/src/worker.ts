@@ -1,4 +1,5 @@
 import { MAX_BATCH_EVENTS, LINEAGE, mergeEnvelope, verifyEnvelope, type PillarEnvelope } from "./protocol";
+import { buildMerkleCommitment, verifyMerkleInclusion, type MerkleStep } from "./merkle";
 
 export interface Env {
   PILLAR_STATE: DurableObjectNamespace<PillarState>;
@@ -16,9 +17,16 @@ export class PillarState implements DurableObject {
       return Response.json({ items: [...rows.values()] });
     }
     if (request.method !== "POST") return new Response("Method Not Allowed", { status: 405 });
-    const body = await request.json() as { events?: PillarEnvelope[] };
-    if (!Array.isArray(body.events) || body.events.length < 1 || body.events.length > MAX_BATCH_EVENTS)
-      return Response.json({ error: "invalid batch size" }, { status: 400 });
+    const body = await request.json() as { events?: PillarEnvelope[]; merkleRoot?: string; inclusionProofs?: Record<string, MerkleStep[]> };
+    if (!Array.isArray(body.events) || body.events.length < 1 || body.events.length > MAX_BATCH_EVENTS ||
+        typeof body.merkleRoot !== "string" || !/^[0-9a-f]{64}$/.test(body.merkleRoot) ||
+        !body.inclusionProofs || typeof body.inclusionProofs !== "object")
+      return Response.json({ error: "invalid batch commitment" }, { status: 400 });
+    for (const event of body.events) {
+      const proof = body.inclusionProofs[event.eventId];
+      if (!Array.isArray(proof) || !await verifyMerkleInclusion(event.eventId, proof, body.merkleRoot))
+        return Response.json({ error: "invalid Merkle inclusion proof" }, { status: 400 });
+    }
     const accepted: string[] = [];
     const duplicates: string[] = [];
     await this.state.storage.transaction(async tx => {
@@ -36,8 +44,14 @@ export class PillarState implements DurableObject {
         await tx.put(eventKey, event);
         accepted.push(event.eventId);
       }
+      await tx.put("checkpoint:" + body.merkleRoot, {
+        rootHex: body.merkleRoot,
+        eventIds: body.events!.map(event => event.eventId).sort(),
+        createdAtMs: Date.now(),
+        scope: "single-key-request-batch"
+      });
     });
-    return Response.json({ accepted, duplicates, count: accepted.length });
+    return Response.json({ accepted, duplicates, count: accepted.length, merkleRoot: body.merkleRoot, inclusionProofs: body.inclusionProofs });
   }
 }
 export default {
@@ -68,8 +82,13 @@ export default {
       }
       const scopes = [...new Set(body.events.map(e => `state:${e.cctld}:${e.key}`))];
       if (scopes.length !== 1) return Response.json({ error: "one key scope per merge batch" }, { status: 400 });
+      const commitment = await buildMerkleCommitment(body.events.map(event => event.eventId));
       const id = env.PILLAR_STATE.idFromName(scopes[0]);
-      return env.PILLAR_STATE.get(id).fetch("https://pillar/merge", { method: "POST", headers: { "content-type": "application/json" }, body: raw });
+      return env.PILLAR_STATE.get(id).fetch("https://pillar/merge", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ events: body.events, merkleRoot: commitment.rootHex, inclusionProofs: commitment.proofs })
+      });
     }
     return new Response("Not Found", { status: 404 });
   }
