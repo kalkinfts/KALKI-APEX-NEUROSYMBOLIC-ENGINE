@@ -60,3 +60,13 @@ The host must install and pin these tools. CI compiles and unit-tests the integr
 4. Bind TLA+ model parameters to the actual rollout manifest and migration plan, then run Apalache in CI with pinned tool versions.
 5. Add Wasmtime Store/Memory integration tests, quiescence, active-call draining, resource limits, migration staging, and rollback under concurrent readers.
 6. Add signed, independently replayable proof artifacts before production hot-swap.
+
+Run the restricted proof-gate demonstration after installing the verifier CLIs:
+
+```bash
+cargo run -p kalki -- pchs-demo-verify \
+  --z3 z3 --apalache apalache-mc \
+  --z3-timeout-secs 10 --apalache-timeout-secs 120 --model-length 12
+```
+
+The command proves a sample balance-transfer postcondition over mathematical integers and checks the abstract rollout TLA+ model. It is a verifier wiring test, not a proof of arbitrary generated code.
