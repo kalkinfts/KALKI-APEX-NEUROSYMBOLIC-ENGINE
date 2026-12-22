@@ -6,7 +6,7 @@
 //! This is a deterministic observer, not a claim of universal invariant
 //! inference: invariant classes and thresholds are explicitly configured.
 
-use blake3::Hasher;
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, VecDeque};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -244,7 +244,7 @@ impl ObserverEngine {
             .filter(|event| sequences.contains(&event.sequence))
             .cloned()
             .collect();
-        let mut hasher = Hasher::new();
+        let mut hasher = Sha256::new();
         hasher.update(b"KALKI-PCAS-OBSERVATION-TRACE-V1\0");
         for event in &counterexample {
             hasher.update(&event.sequence.to_be_bytes());
@@ -259,7 +259,7 @@ impl ObserverEngine {
         InvariantViolation {
             kind,
             event_sequences: sequences,
-            trace_digest: *hasher.finalize().as_bytes(),
+            trace_digest: hasher.finalize().into(),
             counterexample,
         }
     }
