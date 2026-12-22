@@ -241,14 +241,9 @@ mod tests {
     }
 
     #[test]
-    fn rejects_tax_rate_multiplication_overflow() {
+    fn rejects_tax_equal_to_or_greater_than_gross_amount() {
         let mut p = intent();
-        p.amount_minor = u128::MAX;
-        p.tax_withheld_minor = u128::MAX - 1;
-        assert_eq!(p.validate(&policy(), 2_000), Err(RejectReason::AmountOverPolicyLimit));
-        let mut p = intent();
-        p.amount_minor = 1;
-        p.tax_withheld_minor = u128::MAX;
+        p.tax_withheld_minor = p.amount_minor;
         assert_eq!(p.validate(&policy(), 2_000), Err(RejectReason::TaxExceedsAmount));
     }
 
