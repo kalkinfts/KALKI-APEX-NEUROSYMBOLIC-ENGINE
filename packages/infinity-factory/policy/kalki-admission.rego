@@ -30,3 +30,22 @@ deny contains msg if {
   not contains(container.image, "@sha256:")
   msg := sprintf("image must be digest-pinned: %s", [container.name])
 }
+
+deny contains msg if {
+  input.kind == "Deployment"
+  not is_array(input.spec.template.spec.containers)
+  msg := "deployment must declare a container list"
+}
+
+deny contains msg if {
+  input.kind == "Deployment"
+  count(input.spec.template.spec.containers) == 0
+  msg := "deployment container list must not be empty"
+}
+
+deny contains msg if {
+  input.kind == "Deployment"
+  some container in input.spec.template.spec.containers
+  not is_string(container.image)
+  msg := sprintf("container image must be a string: %s", [container.name])
+}
