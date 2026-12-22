@@ -1,0 +1,189 @@
+//! Application-layer Ed25519 identity, epoch rotation and replay protection.
+//! Private keys are supplied by the caller (TPM/HSM/OS keystore integration is external).
+use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+pub const PROTOCOL_DOMAIN: &[u8] = b"KALKI-01101983-AUTH-FRAME-V1\0";
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FrameBody {
+    pub protocol: u64,
+    pub peer_id: u64,
+    pub key_epoch: u64,
+    pub nonce: u64,
+    pub previous_digest: [u8; 32],
+    pub payload: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SignedFrame {
+    pub body: FrameBody,
+    pub signature: [u8; 64],
+}
+
+impl SignedFrame {
+    pub fn sign(body: FrameBody, key: &SigningKey) -> Result<Self, postcard::Error> {
+        let bytes = postcard::to_allocvec(&body)?;
+        let mut message = Vec::with_capacity(PROTOCOL_DOMAIN.len() + bytes.len());
+        message.extend_from_slice(PROTOCOL_DOMAIN);
+        message.extend_from_slice(&bytes);
+        Ok(Self { body, signature: key.sign(&message).to_bytes() })
+    }
+
+    pub fn verify_signature(&self, key: &VerifyingKey) -> Result<(), IdentityError> {
+        if self.body.protocol != crate::PROTOCOL_ID { return Err(IdentityError::WrongProtocol); }
+        if self.body.payload.len() > 256 * 1024 { return Err(IdentityError::PayloadTooLarge); }
+        let bytes = postcard::to_allocvec(&self.body).map_err(|_| IdentityError::Encoding)?;
+        let mut message = Vec::with_capacity(PROTOCOL_DOMAIN.len() + bytes.len());
+        message.extend_from_slice(PROTOCOL_DOMAIN);
+        message.extend_from_slice(&bytes);
+        key.verify(&message, &Signature::from_bytes(&self.signature))
+            .map_err(|_| IdentityError::BadSignature)
+    }
+
+    pub fn digest(&self) -> Result<[u8; 32], IdentityError> {
+        let bytes = postcard::to_allocvec(self).map_err(|_| IdentityError::Encoding)?;
+        let mut h = blake3::Hasher::new();
+        h.update(b"KALKI-01101983-SIGNED-FRAME-DIGEST-V1\0");
+        h.update(&bytes);
+        Ok(*h.finalize().as_bytes())
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct KeyRotationBody {
+    pub protocol: u64,
+    pub peer_id: u64,
+    pub old_epoch: u64,
+    pub new_epoch: u64,
+    pub activation_nonce: u64,
+    pub new_public_key: [u8; 32],
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SignedKeyRotation {
+    pub body: KeyRotationBody,
+    pub signature: [u8; 64],
+}
+impl SignedKeyRotation {
+    pub fn sign(body: KeyRotationBody, old_key: &SigningKey) -> Result<Self, postcard::Error> {
+        let mut bytes = b"KALKI-01101983-KEY-ROTATION-V1\0".to_vec();
+        bytes.extend_from_slice(&postcard::to_allocvec(&body)?);
+        Ok(Self { body, signature: old_key.sign(&bytes).to_bytes() })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IdentityError {
+    UnknownPeer, WrongProtocol, WrongEpoch, BadSignature, Replay, InvalidRotation,
+    PayloadTooLarge, Encoding,
+}
+impl std::fmt::Display for IdentityError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "{self:?}") }
+}
+impl std::error::Error for IdentityError {}
+
+struct PeerKeys {
+    active_epoch: u64,
+    keys: BTreeMap<u64, VerifyingKey>,
+    last_nonce: u64,
+}
+
+#[derive(Default)]
+pub struct PeerKeyring { peers: BTreeMap<u64, PeerKeys> }
+
+impl PeerKeyring {
+    pub fn register_peer(&mut self, peer_id: u64, epoch: u64, key: VerifyingKey) {
+        self.peers.insert(peer_id, PeerKeys {
+            active_epoch: epoch, keys: BTreeMap::from([(epoch, key)]), last_nonce: 0,
+        });
+    }
+
+    /// Authenticate, authorize by registered peer key, then atomically advance
+    /// the peer's monotonic nonce watermark. Call before WAL deserialization/append.
+    pub fn authenticate_frame(&mut self, frame: &SignedFrame) -> Result<[u8; 32], IdentityError> {
+        let peer = self.peers.get_mut(&frame.body.peer_id).ok_or(IdentityError::UnknownPeer)?;
+        if frame.body.protocol != crate::PROTOCOL_ID { return Err(IdentityError::WrongProtocol); }
+        if frame.body.key_epoch != peer.active_epoch { return Err(IdentityError::WrongEpoch); }
+        if frame.body.nonce <= peer.last_nonce { return Err(IdentityError::Replay); }
+        let key = peer.keys.get(&peer.active_epoch).ok_or(IdentityError::WrongEpoch)?;
+        frame.verify_signature(key)?;
+        let digest = frame.digest()?;
+        peer.last_nonce = frame.body.nonce;
+        Ok(digest)
+    }
+
+    /// A rotation must be authorized by the currently active key, advance the
+    /// epoch and nonce, and bind the replacement public key into the signature.
+    pub fn rotate(&mut self, rotation: &SignedKeyRotation) -> Result<(), IdentityError> {
+        let b = &rotation.body;
+        if b.protocol != crate::PROTOCOL_ID { return Err(IdentityError::WrongProtocol); }
+        let peer = self.peers.get_mut(&b.peer_id).ok_or(IdentityError::UnknownPeer)?;
+        if b.old_epoch != peer.active_epoch || b.new_epoch <= b.old_epoch
+            || b.activation_nonce <= peer.last_nonce { return Err(IdentityError::InvalidRotation); }
+        let old_key = peer.keys.get(&peer.active_epoch).ok_or(IdentityError::WrongEpoch)?;
+        let mut bytes = b"KALKI-01101983-KEY-ROTATION-V1\0".to_vec();
+        bytes.extend_from_slice(&postcard::to_allocvec(b).map_err(|_| IdentityError::Encoding)?);
+        old_key.verify(&bytes, &Signature::from_bytes(&rotation.signature))
+            .map_err(|_| IdentityError::BadSignature)?;
+        let new_key = VerifyingKey::from_bytes(&b.new_public_key).map_err(|_| IdentityError::InvalidRotation)?;
+        peer.keys.insert(b.new_epoch, new_key);
+        peer.active_epoch = b.new_epoch;
+        peer.last_nonce = b.activation_nonce;
+        Ok(())
+    }
+
+    pub fn peer_epoch(&self, peer_id: u64) -> Option<u64> {
+        self.peers.get(&peer_id).map(|p| p.active_epoch)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn key(n: u8) -> SigningKey { SigningKey::from_bytes(&[n; 32]) }
+    fn body(epoch:u64, nonce:u64) -> FrameBody {
+        FrameBody { protocol:crate::PROTOCOL_ID, peer_id:42, key_epoch:epoch, nonce,
+            previous_digest:[0;32], payload:b"fact".to_vec() }
+    }
+
+    #[test]
+    fn authenticates_frame_and_rejects_replay() {
+        let signing=key(1);
+        let mut ring=PeerKeyring::default();
+        ring.register_peer(42,1,signing.verifying_key());
+        let frame=SignedFrame::sign(body(1,1),&signing).unwrap();
+        assert!(ring.authenticate_frame(&frame).is_ok());
+        assert_eq!(ring.authenticate_frame(&frame),Err(IdentityError::Replay));
+    }
+
+    #[test]
+    fn rotates_epoch_only_with_old_key_authorization() {
+        let old=key(1); let new=key(2);
+        let mut ring=PeerKeyring::default();
+        ring.register_peer(42,1,old.verifying_key());
+        let rotation=SignedKeyRotation::sign(KeyRotationBody {
+            protocol:crate::PROTOCOL_ID, peer_id:42, old_epoch:1, new_epoch:2,
+            activation_nonce:5, new_public_key:new.verifying_key().to_bytes(),
+        },&old).unwrap();
+        ring.rotate(&rotation).unwrap();
+        assert_eq!(ring.peer_epoch(42),Some(2));
+        let fresh=SignedFrame::sign(body(2,6),&new).unwrap();
+        assert!(ring.authenticate_frame(&fresh).is_ok());
+        let stale=SignedFrame::sign(body(1,7),&old).unwrap();
+        assert_eq!(ring.authenticate_frame(&stale),Err(IdentityError::WrongEpoch));
+    }
+
+    #[test]
+    fn rejects_invalid_rotation_signature() {
+        let old=key(1); let attacker=key(3); let new=key(2);
+        let mut ring=PeerKeyring::default();
+        ring.register_peer(42,1,old.verifying_key());
+        let rotation=SignedKeyRotation::sign(KeyRotationBody {
+            protocol:crate::PROTOCOL_ID, peer_id:42, old_epoch:1, new_epoch:2,
+            activation_nonce:5, new_public_key:new.verifying_key().to_bytes(),
+        },&attacker).unwrap();
+        assert_eq!(ring.rotate(&rotation),Err(IdentityError::BadSignature));
+    }
+}
