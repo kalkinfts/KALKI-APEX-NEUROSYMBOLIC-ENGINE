@@ -18,7 +18,7 @@ spec:
     spec:
       containers:
         - name: pillar
-          image: ghcr.io/kalkinfts/kalki-pillar:REPLACE_WITH_SIGNED_DIGEST
+          image: ghcr.io/kalkinfts/kalki-pillar:0.1.0
           ports:
             - name: http
               containerPort: 8787
