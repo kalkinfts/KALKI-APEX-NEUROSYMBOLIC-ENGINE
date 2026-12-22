@@ -78,6 +78,12 @@ def StatefulLegalInvariant (p : PaymentEnvelope) (s : LedgerSnapshot) (nowMs : N
   validVelocityAndApprovals p s ∧
   validTax p s
 
+instance (p : PaymentEnvelope) (s : LedgerSnapshot) (nowMs : Nat) :
+    Decidable (StatefulLegalInvariant p s nowMs) := by
+  unfold StatefulLegalInvariant validEnvelope validGeofence
+    validVelocityAndApprovals projectedVolume validTax expectedTax
+  infer_instance
+
 def decideStateful (p : PaymentEnvelope) (s : LedgerSnapshot) (nowMs : Nat) : Bool :=
   decide (StatefulLegalInvariant p s nowMs)
 
@@ -102,6 +108,14 @@ theorem threshold_requires_configured_multisig
     (h : StatefulLegalInvariant p s nowMs)
     (hthreshold : projectedVolume p s ≥ s.multisigThresholdMinor) :
     p.verifiedSignerCount ≥ s.signaturesAtThreshold := by
-  simpa [validVelocityAndApprovals, projectedVolume, hthreshold] using h.2.2.1.2
+  have hvel := h.2.2.1
+  change
+    (s.rolling24hVolumeMinor + p.amountMinor ≤ s.rollingCapMinor) ∧
+    (if s.rolling24hVolumeMinor + p.amountMinor ≥ s.multisigThresholdMinor
+      then p.verifiedSignerCount ≥ s.signaturesAtThreshold
+      else p.verifiedSignerCount ≥ s.signaturesBelowThreshold) at hvel
+  change s.rolling24hVolumeMinor + p.amountMinor ≥ s.multisigThresholdMinor at hthreshold
+  rw [if_pos hthreshold] at hvel
+  exact hvel.2
 
 end Kalki.StatefulKernel
