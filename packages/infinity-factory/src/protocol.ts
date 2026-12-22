@@ -55,7 +55,8 @@ export async function sha256Hex(bytes: Uint8Array): Promise<string> {
   return [...new Uint8Array(digest)].map(x => x.toString(16).padStart(2, "0")).join("");
 }
 export async function eventDigest(event: UnsignedEnvelope): Promise<string> {
-  return sha256Hex(encoder.encode(canonicalJson(event)));
+  const { eventId: _eventId, ...content } = event;
+  return sha256Hex(encoder.encode(canonicalJson(content)));
 }
 export function isHex(value: string, bytes: number): boolean {
   return value.length === bytes * 2 && HEX.test(value);
