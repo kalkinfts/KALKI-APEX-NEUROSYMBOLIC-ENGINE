@@ -109,6 +109,100 @@ impl ReplayWindow {
     }
 }
 
+/// A signed claim about one exact computation. This is an integrity receipt,
+/// not proof that the node executed honestly or correctly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComputeReceipt {
+    pub protocol_version: u16,
+    pub node_id: String,
+    pub sequence: u64,
+    pub issued_at_ms: u64,
+    pub task_digest: [u8; 32],
+    pub code_digest: [u8; 32],
+    pub input_digest: [u8; 32],
+    pub output_digest: [u8; 32],
+    pub policy_digest: [u8; 32],
+    pub signature: Vec<u8>,
+}
+
+impl ComputeReceipt {
+    #[allow(clippy::too_many_arguments)]
+    pub fn sign(
+        key: &SigningKey,
+        sequence: u64,
+        issued_at_ms: u64,
+        task_digest: [u8; 32],
+        code_digest: [u8; 32],
+        input_digest: [u8; 32],
+        output_digest: [u8; 32],
+        policy_digest: [u8; 32],
+    ) -> Self {
+        let public_key = key.verifying_key().to_bytes();
+        let mut receipt = Self {
+            protocol_version: PROTOCOL_VERSION,
+            node_id: blake3::hash(&public_key).to_hex().to_string(),
+            sequence,
+            issued_at_ms,
+            task_digest,
+            code_digest,
+            input_digest,
+            output_digest,
+            policy_digest,
+            signature: Vec::new(),
+        };
+        receipt.signature = key.sign(&receipt.signing_bytes()).to_bytes().to_vec();
+        receipt
+    }
+
+    fn signing_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(256);
+        out.extend_from_slice(b"KALKI-COMPUTE-RECEIPT-V1\0");
+        out.extend_from_slice(&self.protocol_version.to_be_bytes());
+        out.extend_from_slice(&(self.node_id.len() as u16).to_be_bytes());
+        out.extend_from_slice(self.node_id.as_bytes());
+        out.extend_from_slice(&self.sequence.to_be_bytes());
+        out.extend_from_slice(&self.issued_at_ms.to_be_bytes());
+        out.extend_from_slice(&self.task_digest);
+        out.extend_from_slice(&self.code_digest);
+        out.extend_from_slice(&self.input_digest);
+        out.extend_from_slice(&self.output_digest);
+        out.extend_from_slice(&self.policy_digest);
+        out
+    }
+
+    pub fn verify(&self, public_key: &[u8; 32]) -> Result<(), MeshError> {
+        if self.protocol_version != PROTOCOL_VERSION {
+            return Err(MeshError::UnsupportedVersion);
+        }
+        let key = VerifyingKey::from_bytes(public_key).map_err(|_| MeshError::InvalidPublicKey)?;
+        if self.node_id != blake3::hash(public_key).to_hex().to_string() {
+            return Err(MeshError::InvalidNodeId);
+        }
+        let signature = Signature::from_slice(&self.signature).map_err(|_| MeshError::InvalidSignature)?;
+        key.verify(&self.signing_bytes(), &signature).map_err(|_| MeshError::InvalidSignature)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProofVerificationError {
+    UnsupportedProofSystem,
+    InvalidVerificationKey,
+    InvalidProof,
+    VerifierUnavailable,
+}
+
+/// Plug in a pinned, audited proof verifier. A success means only that the
+/// selected verifier accepted the exact public-input statement it was given.
+pub trait ProofVerifier {
+    fn verify(
+        &self,
+        proof_system_id: &str,
+        verification_key_digest: &[u8; 32],
+        public_inputs_digest: &[u8; 32],
+        proof_bytes: &[u8],
+    ) -> Result<(), ProofVerificationError>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
