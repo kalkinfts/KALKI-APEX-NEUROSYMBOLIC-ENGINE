@@ -7,6 +7,7 @@
 
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use std::collections::{BTreeMap, BTreeSet};
+use sha2::{Digest, Sha256};
 
 const MANIFEST_DOMAIN: &[u8] = b"KALKI-ARTIFACT-MANIFEST-V1\0";
 const ATTESTATION_DOMAIN: &[u8] = b"KALKI-BUILD-ATTESTATION-V1\0";
@@ -77,7 +78,8 @@ impl ArtifactManifest {
     }
 
     pub fn verify_artifact_bytes(&self, bytes: &[u8]) -> Result<(), ProvenanceError> {
-        if blake3::hash(bytes).as_bytes() != &self.artifact_digest {
+        let digest: [u8; 32] = Sha256::digest(bytes).into();
+        if digest != self.artifact_digest {
             return Err(ProvenanceError::ArtifactDigestMismatch);
         }
         Ok(())
@@ -216,7 +218,7 @@ mod tests {
             version: "2026.12.22".into(),
             kind: ArtifactKind::WasmModule,
             source_revision: "0123456789abcdef".into(),
-            artifact_digest: *blake3::hash(bytes).as_bytes(),
+            artifact_digest: Sha256::digest(bytes).into(),
             toolchain_digest: [2; 32],
             build_recipe_digest: [3; 32],
             oci_digest: Some(format!("sha256:{}", "a".repeat(64))),
