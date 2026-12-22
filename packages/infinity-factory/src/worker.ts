@@ -2,7 +2,7 @@ import { MAX_BATCH_EVENTS, LINEAGE, canonicalJson, mergeEnvelope, verifyEnvelope
 import { buildMerkleCommitment, verifyMerkleInclusion, type MerkleStep } from "./merkle";
 
 export interface Env {
-  PILLAR_STATE: DurableObjectNamespace<PillarState>;
+  PILLAR_STATE: DurableObjectNamespace<any>;
   LINEAGE: string;
   PILOT_CCTLD: string;
   MAX_BATCH_EVENTS: string;
