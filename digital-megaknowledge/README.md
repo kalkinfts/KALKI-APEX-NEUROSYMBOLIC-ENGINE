@@ -70,3 +70,14 @@ cargo run -p kalki -- pchs-demo-verify \
 ```
 
 The command proves a sample balance-transfer postcondition over mathematical integers and checks the abstract rollout TLA+ model. It is a verifier wiring test, not a proof of arbitrary generated code.
+
+## Payment intake / proof-carrying outbox
+
+The non-custodial payment-intake foundation is in [payment-rail/README.md](payment-rail/README.md).
+It contains the fixed-point Rust domain core, Lean 4 policy model, Z3 counterexample harness,
+PostgreSQL outbox migration, Postfix integration templates, PKCS#11 signing contract and
+offline pain.001.001.09 preview serializer.
+
+This is not a live payment product. The Milter daemon, receiving-MTA authentication adapter,
+Lean C-FFI bridge, PKCS#11 client, provider-specific schema validation and bank/Stripe worker
+remain separate implementation and approval gates. No live funds are accessed.
