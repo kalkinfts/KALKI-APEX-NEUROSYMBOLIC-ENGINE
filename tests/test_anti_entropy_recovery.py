@@ -110,9 +110,8 @@ def test_merkle_inclusion_proof_binds_event_to_snapshot_root() -> None:
     assert verify_merkle_inclusion(target.digest, altered, peer.state_root) is False
 
 def test_wire_frame_round_trip_and_noncanonical_encoding_rejection() -> None:
-    event = Event.create("actor-a", 1, Event.create(
-        "actor-a", 1, "0" * 64, {"seed": True}
-    ).previous_digest, {"value": "canonical"})
+    source = AntiEntropyPeer("SOURCE")
+    event = source.append("actor-a", {"value": "canonical"})
     assert Event.from_wire(event.wire_bytes()) == event
 
     noncanonical = json.dumps(event.body() | {"digest": event.digest}).encode("utf-8")
