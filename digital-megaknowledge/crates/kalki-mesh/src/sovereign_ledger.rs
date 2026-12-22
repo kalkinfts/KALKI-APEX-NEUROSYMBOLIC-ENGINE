@@ -191,7 +191,8 @@ impl SovereignLedger {
             message.extend_from_slice(&previous_root);
             message.extend_from_slice(&new_state_root);
             message.extend_from_slice(&verification_key_digest);
-            message.extend_from_slice(&public_inputs_digest);
+            message.extend_from_slice(&expected_public_inputs);
+            message.extend_from_slice(&policy_digest);
             message.extend_from_slice(blake3::hash(proof).as_bytes());
 
             let mut seen = BTreeSet::new();
@@ -298,20 +299,25 @@ mod tests {
         ));
         let ledger = SovereignLedger::open(&path).unwrap();
         let head = ledger.head().unwrap();
+        let policy_digest = [5_u8; 32];
+        let public_inputs = transition_public_inputs_digest(
+            1, &head.root, &[9_u8; 32], &[7_u8; 32], &policy_digest, "test-proof-system",
+        );
         let mut message = Vec::new();
         message.extend_from_slice(DOMAIN);
         message.extend_from_slice(&1_u64.to_be_bytes());
         message.extend_from_slice(&head.root);
         message.extend_from_slice(&[9_u8;32]);
         message.extend_from_slice(&[7_u8;32]);
-        message.extend_from_slice(&[6_u8;32]);
+        message.extend_from_slice(&public_inputs);
+        message.extend_from_slice(&policy_digest);
         message.extend_from_slice(blake3::hash(b"test-proof").as_bytes());
         let approvals: Vec<_> = keys.iter().map(|k| Approval {
             public_key: k.verifying_key().to_bytes(),
             signature: k.sign(&message).to_bytes().to_vec(),
         }).collect();
         let next = ledger.append_transition(
-            1, [9;32], "test-proof-system", [7;32], [6;32], b"test-proof",
+            1, [9;32], "test-proof-system", [7;32], public_inputs, policy_digest, b"test-proof",
             &approvals, &trusted, 3, &AcceptProof,
         ).unwrap();
         assert_eq!(next.sequence, 1);
@@ -329,7 +335,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("kalki-ledger-reject-{}.redb", std::process::id()));
         let ledger = SovereignLedger::open(&path).unwrap();
         let approval = Approval { public_key: public, signature: vec![0;64] };
-        assert_eq!(ledger.append_transition(1, [1;32], "x", [2;32], [3;32], b"bad",
+        assert_eq!(ledger.append_transition(1, [1;32], "x", [2;32], [3;32], [4;32], b"bad",
             &[approval.clone(), approval], &trusted, 3, &AcceptProof), Err(LedgerError::InvalidProof));
         let _ = std::fs::remove_file(path);
     }
