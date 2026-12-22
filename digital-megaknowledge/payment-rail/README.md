@@ -89,3 +89,42 @@ bank-permitted remittance/addenda fields only where the bank explicitly supports
 - ISO 20022 schema and bank usage-guideline validation using provider sandbox.
 - Threat model, penetration test, privacy review, data retention and legal/regulatory
   sign-off before any live-funds feature is enabled.
+
+
+## Stateful Proof-Carrying Envelopes (PCSE) prototype
+
+The next layer is staged separately from the original v0 core:
+
+- `migrations/0002_stateful_velocity.sql` adds per-entity policy rows and timestamped
+  velocity reservations. The reservation function locks the entity policy row, checks
+  the exact preceding 24-hour sum, enforces monotonic nonce progression, applies the
+  projected-volume approval threshold, and records the reservation in the same
+  transaction.
+- `lean/KalkiStatefulKernel.lean` expresses the same state snapshot and admission
+  invariant using Lean `Nat` arithmetic. Its theorem proves the executable decision
+  procedure implies the stated proposition for that supplied snapshot.
+- `verification/pcse_bounded_model.py` searches bounded sequences for policy
+  counterexamples. An UNSAT result applies only to its configured sequence bound and
+  assumptions; it is not an unbounded proof of the service or database.
+- `verification/stateful_velocity_test.sql` exercises threshold crossing, replay /
+  nonce rejection, and expiry of a reservation outside the rolling window.
+
+### Important integration boundary
+
+The database reservation function is the serialization authority. The Lean kernel
+receives a snapshot computed while the database lock is held; it does not itself prove
+that PostgreSQL returned a truthful or current snapshot. The Rust intake adapter must
+call the reservation function and insert the outbox row in the same transaction.
+That adapter is not implemented by this migration.
+
+No raw Lean C ABI is enabled in this change. In particular, no Rust code may construct
+Lean heap objects by guessing constructor tags, scalar offsets, or ownership rules.
+A future FFI must be generated from a version-pinned Lean build, expose narrow wrapper
+functions using generated declarations, validate the loaded library build identity,
+and test allocation/refcount behavior under sanitizers before use.
+
+The rolling threshold in this prototype applies to the transaction whose projected
+rolling total reaches the configured threshold. It does not retroactively add approvals
+to earlier transactions. A regulated policy may instead require a pending aggregate
+batch / hold-and-release protocol; that requires separate product and legal policy
+decisions and must not be implied by this prototype.
