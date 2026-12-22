@@ -1,6 +1,5 @@
 import { sha256Hex } from "./protocol";
 
-const encoder = new TextEncoder();
 export interface MerkleStep { siblingHex: string; siblingOnLeft: boolean }
 export interface MerkleCommitment { rootHex: string; proofs: Record<string, MerkleStep[]> }
 
