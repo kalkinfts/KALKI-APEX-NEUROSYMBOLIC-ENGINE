@@ -72,12 +72,19 @@ pub fn select_local_first(
         }
     }
 
-    eligible.sort_by_key(|candidate| (
-        candidate.locality,
-        candidate.priority,
-        candidate.observed_p95_latency_ms,
-        candidate.id.as_str(),
-    ));
+    eligible.sort_by(|left, right| {
+        (
+            left.locality,
+            left.priority,
+            left.observed_p95_latency_ms,
+            left.id.as_str(),
+        ).cmp(&(
+            right.locality,
+            right.priority,
+            right.observed_p95_latency_ms,
+            right.id.as_str(),
+        ))
+    });
     let selected = eligible.first().ok_or(FallbackError::NoEligibleEndpoint)?;
     Ok(RouteDecision {
         selected_id: selected.id.clone(),
