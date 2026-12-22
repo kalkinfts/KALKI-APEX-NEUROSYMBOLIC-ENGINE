@@ -20,7 +20,7 @@
           });
         } ''
           mkdir -p "$out"
-          cp -R ${./packages/infinity-factory}/. "$out/"
+          cp -R ${./.}/. "$out/"
           cp "$buildInfo" "$out/build-info.json"
           chmod -R u=rwX,go=rX "$out"
         '';
