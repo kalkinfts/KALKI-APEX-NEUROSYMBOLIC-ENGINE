@@ -234,8 +234,12 @@ mod tests {
         runtime.ingest("edge-mu", input(10, 1, 60, false)).unwrap();
         let result = runtime.ingest("edge-mu", input(11, 2, -20, true)).unwrap();
         match result {
-            RuntimeOutcome::Accepted { .. } => panic!("non-conserving flow should be rejected"),
-            RuntimeOutcome::Invalid { .. } => {}
+            RuntimeOutcome::Admitted { .. } => panic!("non-conserving flow should be denied"),
+            RuntimeOutcome::Denied { report, .. } => {
+                assert!(!report.accepted);
+                assert_eq!(report.violations[0].counterexample.len(), 2);
+            }
+            RuntimeOutcome::Invalid { error, .. } => panic!("unexpected invalid input: {error}"),
         }
         let frames = runtime.ledger.replay_range(1, 5).unwrap();
         let verdict: VerdictRecord = bincode::deserialize(&frames[4].payload).unwrap();
