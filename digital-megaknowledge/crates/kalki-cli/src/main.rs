@@ -2,6 +2,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use kalki_ast_wit::{parse_markdown_to_nodes, synthesize_wit};
 use kalki_merkle_db::{DagArtifact, MerkleGraphStore};
+use kalki_pchs::{ApalacheRunner, BoolExpr, FieldMapping, IntExpr, MemoryLens, SsaObligation, VerificationPipeline, Z3Runner};
 use std::{fs, io::Read, path::{Path, PathBuf}};
 
 const MAX_MARKDOWN_BYTES: usize = 16 * 1024 * 1024;
@@ -26,6 +27,7 @@ enum Command {
         #[arg(long, default_value_t = 16 * 1024 * 1024)] max_memory: usize,
         #[arg(long, default_value_t = 1_000_000)] fuel: u64 },
     GraphSync { #[command(subcommand)] action: SyncAction },
+    PchsDemoVerify { #[arg(long, default_value = "z3")] z3: PathBuf, #[arg(long, default_value = "apalache-mc")] apalache: PathBuf, #[arg(long, default_value_t = 10)] z3_timeout_secs: u64, #[arg(long, default_value_t = 120)] apalache_timeout_secs: u64, #[arg(long, default_value_t = 12)] model_length: u32 },
 }
 #[derive(Subcommand)]
 enum SyncAction {
@@ -69,6 +71,20 @@ fn main() -> Result<()> {
             })?;
             match found { Some(code) => println!("verified; module returned {code}"),
                 None => anyhow::bail!("artifact hash not found") }
+        }
+        Command::PchsDemoVerify { z3, apalache, z3_timeout_secs, apalache_timeout_secs, model_length } => {
+            let balance = IntExpr::Var("balance".into());
+            let amount = IntExpr::Var("amount".into());
+            let obligation = SsaObligation::new(vec!["balance".into(), "amount".into()],
+                vec![BoolExpr::Ge(balance.clone(), amount.clone()), BoolExpr::Gt(amount.clone(), IntExpr::Const(0))],
+                BoolExpr::Ge(IntExpr::Sub(Box::new(balance), Box::new(amount)), IntExpr::Const(0)))?;
+            let lens = MemoryLens::new(8, 8, vec![FieldMapping { source_offset: 0, target_offset: 0, length: 8 }])?;
+            let pipeline = VerificationPipeline::new(
+                Z3Runner::new(z3, std::time::Duration::from_secs(z3_timeout_secs)),
+                ApalacheRunner::new(apalache, std::time::Duration::from_secs(apalache_timeout_secs), model_length)?);
+            let evidence = pipeline.verify(b"kalki-demo-old", b"kalki-demo-new", &obligation, &lens)?;
+            println!("PCHS demo checks passed; new artifact hash: {}", hex(&evidence.new_hash()));
+            println!("This verifies the demo integer obligation and abstract rollout model, not arbitrary Rust MIR.");
         }
         Command::GraphSync { action } => match action {
             SyncAction::Export { hash, output, db } => {
