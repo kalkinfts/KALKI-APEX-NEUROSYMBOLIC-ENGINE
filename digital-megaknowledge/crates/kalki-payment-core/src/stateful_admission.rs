@@ -5,7 +5,9 @@
 //! Production callers must supply independently verified implementations.
 
 use crate::PaymentIntent;
+use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use sqlx::{PgPool, Row};
 use std::fmt;
 
@@ -23,6 +25,7 @@ pub enum AdmissionError {
     ArithmeticOverflow,
     SerializationFailure,
     ReservationRejected,
+    InvalidApprovalSignature,
 }
 
 impl fmt::Display for AdmissionError {
@@ -62,11 +65,18 @@ pub trait StatefulKernel: Send + Sync {
         &self,
         intent: &PaymentIntent,
         snapshot: &AdmissionSnapshot,
+        verified_signer_count: u32,
     ) -> Result<KernelDecision, String>;
 }
 
 /// Implement with a PKCS#11/HSM-backed signing key in production.
 /// Test-only signers must never be configured in a live deployment.
+#[derive(Debug, Clone)]
+pub struct ApprovalSignature {
+    pub signer_id: String,
+    pub signature: Vec<u8>,
+}
+
 pub trait ReceiptSigner: Send + Sync {
     fn key_id(&self) -> &str;
     fn sign_digest(&self, digest: &[u8; 32]) -> Result<Vec<u8>, String>;
@@ -91,6 +101,7 @@ pub struct AdmissionReceipt {
     pub nonce_after: u64,
     pub decision_time_ms: u64,
     pub decision: String,
+    pub verified_signer_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -106,6 +117,7 @@ pub struct StatefulAdmissionService<K, S> {
     pub kernel: K,
     pub signer: S,
     pub expected_policy_hash: [u8; 32],
+    pub trusted_signers: HashMap<String, VerifyingKey>,
     pub canary_mode: bool,
 }
 
@@ -136,6 +148,7 @@ impl<K: StatefulKernel, S: ReceiptSigner> StatefulAdmissionService<K, S> {
         &self,
         entity_id: &str,
         intent: &PaymentIntent,
+        approvals: &[ApprovalSignature],
     ) -> Result<AdmissionResult, AdmissionError> {
         if entity_id.is_empty() || entity_id.len() > 128 {
             return Err(AdmissionError::InvalidInput("invalid entity id"));
@@ -146,6 +159,28 @@ impl<K: StatefulKernel, S: ReceiptSigner> StatefulAdmissionService<K, S> {
         if intent.tx_id.is_empty() || intent.tx_id.len() > 128 {
             return Err(AdmissionError::InvalidInput("invalid transaction id"));
         }
+
+        // Verify unique Ed25519 identities over the canonical envelope before
+        // entering the serialized DB critical section. Never trust a count in email IR.
+        let envelope_bytes = intent.canonical_bytes(&self.expected_policy_hash);
+        let envelope_digest = *blake3::hash(&envelope_bytes).as_bytes();
+        let mut seen_signers = HashSet::new();
+        let mut verified_signer_ids = Vec::new();
+        for approval in approvals {
+            if !seen_signers.insert(approval.signer_id.clone()) {
+                return Err(AdmissionError::InvalidApprovalSignature);
+            }
+            let key = self.trusted_signers.get(&approval.signer_id)
+                .ok_or(AdmissionError::InvalidApprovalSignature)?;
+            let signature = Signature::from_slice(&approval.signature)
+                .map_err(|_| AdmissionError::InvalidApprovalSignature)?;
+            key.verify(&envelope_digest, &signature)
+                .map_err(|_| AdmissionError::InvalidApprovalSignature)?;
+            verified_signer_ids.push(approval.signer_id.clone());
+        }
+        verified_signer_ids.sort();
+        let verified_signer_count = u32::try_from(verified_signer_ids.len())
+            .map_err(|_| AdmissionError::InvalidInput("too many approvals"))?;
 
         let mut tx = self.db.begin().await?;
 
@@ -219,7 +254,7 @@ impl<K: StatefulKernel, S: ReceiptSigner> StatefulAdmissionService<K, S> {
             current_time_ms,
         };
 
-        let decision = self.kernel.evaluate(intent, &snapshot)
+        let decision = self.kernel.evaluate(intent, &snapshot, verified_signer_count)
             .map_err(AdmissionError::KernelFailure)?;
         if !decision.admitted { return Err(AdmissionError::KernelRejected); }
 
@@ -230,12 +265,10 @@ impl<K: StatefulKernel, S: ReceiptSigner> StatefulAdmissionService<K, S> {
         } else {
             snapshot.signatures_below_threshold
         };
-        if projected > cap || intent.verified_signer_count < required {
+        if projected > cap || verified_signer_count < required {
             return Err(AdmissionError::KernelRejected);
         }
 
-        let envelope_bytes = intent.canonical_bytes(&self.expected_policy_hash);
-        let envelope_digest = *blake3::hash(&envelope_bytes).as_bytes();
         let idempotency_digest = envelope_digest;
         let before_digest = state_digest(entity_id, rolling, last_nonce, &self.expected_policy_hash);
         let after_digest = state_digest(entity_id, projected, intent.nonce, &self.expected_policy_hash);
@@ -258,6 +291,7 @@ impl<K: StatefulKernel, S: ReceiptSigner> StatefulAdmissionService<K, S> {
             nonce_after: intent.nonce,
             decision_time_ms: current_time_ms,
             decision: "ADMITTED".to_owned(),
+            verified_signer_ids: verified_signer_ids.clone(),
         };
         let receipt_payload = serde_json::to_value(&receipt)
             .map_err(|_| AdmissionError::SerializationFailure)?;
@@ -267,6 +301,7 @@ impl<K: StatefulKernel, S: ReceiptSigner> StatefulAdmissionService<K, S> {
         let receipt_signature = self.signer.sign_digest(&receipt_digest)
             .map_err(AdmissionError::ReceiptSigningFailure)?;
         let signer_key_id = self.signer.key_id().to_owned();
+        let verified_key_ids = verified_signer_ids.join(",");
 
         let reserved: bool = sqlx::query_scalar(
             "SELECT kalki_reserve_stateful_velocity($1, $2, $3::numeric, $4::numeric, $5, $6::timestamptz)",
@@ -275,7 +310,7 @@ impl<K: StatefulKernel, S: ReceiptSigner> StatefulAdmissionService<K, S> {
         .bind(&intent.tx_id)
         .bind(intent.nonce.to_string())
         .bind(intent.amount_minor.to_string())
-        .bind(i32::try_from(intent.verified_signer_count)
+        .bind(i32::try_from(verified_signer_count)
             .map_err(|_| AdmissionError::InvalidInput("signer count exceeds database integer"))?)
         .bind(&admission_time)
         .fetch_one(&mut *tx)
@@ -310,7 +345,7 @@ impl<K: StatefulKernel, S: ReceiptSigner> StatefulAdmissionService<K, S> {
         .bind(envelope_digest.as_slice())
         .bind(self.expected_policy_hash.as_slice())
         .bind(receipt_digest.as_slice())
-        .bind(&signer_key_id)
+        .bind(&verified_key_ids)
         .bind(intent.amount_minor.to_string())
         .bind(intent.tax_withheld_minor.to_string())
         .bind(&intent.destination_ref)
