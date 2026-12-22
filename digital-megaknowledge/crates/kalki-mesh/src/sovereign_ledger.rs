@@ -213,6 +213,15 @@ impl SovereignLedger {
                 .map_err(|e| LedgerError::Storage(e.to_string()))?
                 .ok_or(LedgerError::CorruptRecord)?;
             let bytes = hex::decode(encoded.value()).map_err(|_| LedgerError::CorruptRecord)?;
+            let prev_offset = DOMAIN.len() + 8;
+            if bytes.len() < prev_offset + 32
+                || &bytes[..DOMAIN.len()] != DOMAIN
+                || u64::from_be_bytes(bytes[DOMAIN.len()..prev_offset].try_into()
+                    .map_err(|_| LedgerError::CorruptRecord)?) != index
+                || bytes[prev_offset..prev_offset + 32] != root
+            {
+                return Err(LedgerError::CorruptRecord);
+            }
             root = *blake3::hash(&bytes).as_bytes();
         }
         let stored = meta.get("root")
