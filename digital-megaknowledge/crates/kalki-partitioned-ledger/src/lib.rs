@@ -13,7 +13,9 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
 
-pub const PROTOCOL_ID: u64 = 1_101_983;\n\nconst FRAME_DOMAIN: &[u8] = b"KALKI-01101983-PARTITIONED-EVENT-V1\0";
+pub const PROTOCOL_ID: u64 = 1_101_983;
+
+const FRAME_DOMAIN: &[u8] = b"KALKI-01101983-PARTITIONED-EVENT-V1\0";
 const ROOT_DOMAIN: &[u8] = b"KALKI-01101983-PARTITIONED-ROOT-V1\0";
 const MAX_ACTOR_BYTES: usize = 256;
 const MAX_PAYLOAD_BYTES: usize = 1024 * 1024;
