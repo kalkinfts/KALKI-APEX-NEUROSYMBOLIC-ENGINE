@@ -66,6 +66,12 @@ jobs:
           npm run build
           find dist -type f -print0 | sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/worker-build-2.sha256"
           diff -u "$RUNNER_TEMP/worker-build-1.sha256" "$RUNNER_TEMP/worker-build-2.sha256"
+      - name: Upload built Worker bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: infinity-factory-worker-bundle
+          path: packages/infinity-factory/dist/*
+          if-no-files-found: error
       - name: Generate CycloneDX dependency SBOM
         run: npm sbom --sbom-format cyclonedx > sbom.cdx.json
       - name: Attest built Worker bundle provenance
