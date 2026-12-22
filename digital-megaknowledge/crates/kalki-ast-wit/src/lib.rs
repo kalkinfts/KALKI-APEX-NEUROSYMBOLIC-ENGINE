@@ -92,7 +92,7 @@ mod tests {
 
     #[test]
     fn extracts_fenced_code_with_heading_context() {
-        let md = "# Build HTTP Client\n\n\u0060\u0060\u0060rust\nfn main() {}\n\u0060\u0060\u0060\n";
+        let md = "# Build HTTP Client\n\n```rust\nfn main() {}\n```\n";
         let nodes = parse_markdown_to_nodes(md).unwrap();
         assert_eq!(nodes.len(), 1);
         assert_eq!(nodes[0].title, "build-http-client");
