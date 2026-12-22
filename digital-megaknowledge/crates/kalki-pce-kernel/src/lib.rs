@@ -1,3 +1,5 @@
+pub mod spec_compiler;
+
 //! KALKI Proof-Carrying Execution Kernel (PCEK).
 //!
 //! This crate implements a deliberately small, straight-line bytecode machine.
