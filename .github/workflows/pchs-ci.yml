@@ -11,7 +11,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: pchs-\${{ github.event.pull_request.number || github.ref }}
+  group: pchs-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 jobs:
   rust:
@@ -19,7 +19,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-    runs-on: \${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
     defaults:
       run:
         working-directory: digital-megaknowledge
