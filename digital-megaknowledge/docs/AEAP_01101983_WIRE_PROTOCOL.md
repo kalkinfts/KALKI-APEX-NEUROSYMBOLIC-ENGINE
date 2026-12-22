@@ -52,7 +52,10 @@ password, HKDF key, signing key, or authority token.
 The production binary encoding is deterministic CBOR (RFC 8949, preferred
 serialization). The current Python harness uses strict canonical JSON only to
 keep its simulation dependency-free; its digests are model digests, not
-wire-compatible production event hashes. It models one active epoch per actor;
+wire-compatible production event hashes. The simulator rejects floating-point
+payload values and limits integers to the interoperable JSON safe-integer range;
+production CBOR payload schemas must define exact integer widths. It models one
+active epoch per actor;
 production event identity includes (actor, epoch, sequence), with a separately
 authorized key for each epoch.
 
