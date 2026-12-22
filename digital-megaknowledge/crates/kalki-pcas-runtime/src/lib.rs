@@ -17,6 +17,7 @@ pub const INPUT_KIND: u16 = 0x1001;
 pub const VERDICT_KIND: u16 = 0x1002;
 pub const REJECTION_KIND: u16 = 0x1003;
 const REPLAY_CHUNK: u64 = 100_000;
+type PendingOutcome = Option<(u64, std::result::Result<ObservationReport, String>)>;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ObservationInput {
@@ -63,12 +64,12 @@ impl PcasRuntime {
             ledger.append("pcas-runtime", SPEC_KIND, &bincode::serialize(&spec)?)?;
             head = ledger.head()?;
         } else {
-            let frame = ledger.replay_range(1, 1)?.remove(0);
+            let frame = ledger.replay_range(1, 1)?.into_iter().next().context("missing PCAS spec frame")?;
             ensure!(frame.kind == SPEC_KIND, "PCAS ledger is missing its initial invariant-spec frame");
             let stored_spec: InvariantSpec = bincode::deserialize(&frame.payload)?;
             ensure!(stored_spec == spec, "active invariant specification differs from the durable ledger contract");
         }
-        let mut pending: Option<(u64, std::result::Result<ObservationReport, String>)> = None;
+        let mut pending: PendingOutcome = None;
         let mut first = 2_u64;
         while first <= head.sequence {
             let last = head.sequence.min(first.saturating_add(REPLAY_CHUNK - 1));
@@ -133,7 +134,7 @@ impl PcasRuntime {
 
     fn replay_frame(
         observer: &mut ObserverEngine,
-        pending: &mut Option<(u64, std::result::Result<ObservationReport, String>)>,
+        pending: &mut PendingOutcome,
         frame: CausalFrame,
     ) -> Result<()> {
         match frame.kind {
