@@ -47,6 +47,7 @@ export class PillarState implements DurableObject {
       await tx.put("checkpoint:" + body.merkleRoot, {
         rootHex: body.merkleRoot,
         eventIds: body.events!.map(event => event.eventId).sort(),
+        inclusionProofs: body.inclusionProofs,
         createdAtMs: Date.now(),
         scope: "single-key-request-batch"
       });
@@ -60,6 +61,15 @@ export default {
     if (env.LINEAGE !== LINEAGE) return Response.json({ error: "lineage mismatch" }, { status: 503 });
     if (request.method === "GET" && url.pathname === "/health")
       return Response.json({ status: "ok", lineage: LINEAGE, cohort: env.PILOT_CCTLD.split(",") });
+    if (request.method === "GET" && url.pathname === "/v1/checkpoint") {
+      const cctld = url.searchParams.get("cctld") ?? "";
+      const key = url.searchParams.get("key") ?? "";
+      const root = url.searchParams.get("root") ?? "";
+      if (!/^[a-z]{2,3}$/.test(cctld) || !key || key.length > 256 || !/^[0-9a-f]{64}$/.test(root))
+        return Response.json({ error: "invalid query" }, { status: 400 });
+      const id = env.PILLAR_STATE.idFromName("state:" + cctld + ":" + key);
+      return env.PILLAR_STATE.get(id).fetch("https://pillar/state?key=" + encodeURIComponent("checkpoint:" + root));
+    }
     if (request.method === "GET" && url.pathname === "/v1/state") {
       const cctld = url.searchParams.get("cctld") ?? "";
       const key = url.searchParams.get("key") ?? "";
