@@ -46,3 +46,69 @@ CREATE TABLE IF NOT EXISTS payment_velocity_bucket (
 -- A worker MUST persist DISPATCHING and its stable provider idempotency key before
 -- network I/O. A timeout transitions to UNKNOWN_NEEDS_RECONCILIATION; never blindly
 -- re-dispatch until provider status is queried using the same idempotency key.
+
+CREATE OR REPLACE FUNCTION kalki_enforce_outbox_transition()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.state = OLD.state THEN
+        NEW.updated_at := now();
+        RETURN NEW;
+    END IF;
+    IF NOT (
+        (OLD.state = 'RECEIVED' AND NEW.state IN ('VERIFIED','REJECTED','QUARANTINED')) OR
+        (OLD.state = 'VERIFIED' AND NEW.state IN ('CANARY_SHADOW','READY_FOR_DISPATCH','REJECTED','QUARANTINED')) OR
+        (OLD.state = 'CANARY_SHADOW' AND NEW.state IN ('READY_FOR_DISPATCH','REJECTED','QUARANTINED')) OR
+        (OLD.state = 'READY_FOR_DISPATCH' AND NEW.state IN ('DISPATCHING','REJECTED','QUARANTINED')) OR
+        (OLD.state = 'DISPATCHING' AND NEW.state IN ('DISPATCHED','UNKNOWN_NEEDS_RECONCILIATION','REJECTED')) OR
+        (OLD.state = 'DISPATCHED' AND NEW.state IN ('SETTLED','UNKNOWN_NEEDS_RECONCILIATION')) OR
+        (OLD.state = 'UNKNOWN_NEEDS_RECONCILIATION' AND NEW.state IN ('SETTLED','REJECTED','QUARANTINED'))
+    ) THEN
+        RAISE EXCEPTION 'illegal payment_outbox transition: % -> %', OLD.state, NEW.state
+            USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.updated_at := now();
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS payment_outbox_transition_guard ON payment_outbox;
+CREATE TRIGGER payment_outbox_transition_guard
+BEFORE UPDATE OF state ON payment_outbox
+FOR EACH ROW EXECUTE FUNCTION kalki_enforce_outbox_transition();
+
+-- Reserve velocity in the caller's transaction. A false result means the
+-- policy limit would be exceeded; caller must roll back the surrounding tx.
+CREATE OR REPLACE FUNCTION kalki_reserve_velocity(
+    p_scope text,
+    p_window_start timestamptz,
+    p_window_end timestamptz,
+    p_amount numeric,
+    p_limit numeric
+) RETURNS boolean LANGUAGE plpgsql AS $$
+DECLARE
+    v_used numeric;
+BEGIN
+    IF p_amount <= 0 OR p_limit < 0 OR p_window_end <= p_window_start THEN
+        RETURN false;
+    END IF;
+    INSERT INTO payment_velocity_bucket (
+        account_scope, window_start, window_end, amount_minor_used, policy_limit_minor
+    ) VALUES (p_scope, p_window_start, p_window_end, 0, p_limit)
+    ON CONFLICT (account_scope, window_start) DO NOTHING;
+
+    SELECT amount_minor_used INTO v_used
+    FROM payment_velocity_bucket
+    WHERE account_scope = p_scope AND window_start = p_window_start
+    FOR UPDATE;
+
+    IF v_used + p_amount > p_limit THEN
+        RETURN false;
+    END IF;
+
+    UPDATE payment_velocity_bucket
+    SET amount_minor_used = amount_minor_used + p_amount,
+        policy_limit_minor = p_limit
+    WHERE account_scope = p_scope AND window_start = p_window_start;
+    RETURN true;
+END;
+$$;
