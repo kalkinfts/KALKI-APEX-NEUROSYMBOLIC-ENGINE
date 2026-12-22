@@ -340,9 +340,14 @@ mod tests {
         let trusted = BTreeSet::from([public]);
         let path = std::env::temp_dir().join(format!("kalki-ledger-reject-{}.redb", std::process::id()));
         let ledger = SovereignLedger::open(&path).unwrap();
+        let before = ledger.head().unwrap();
         let approval = Approval { public_key: public, signature: vec![0;64] };
         assert_eq!(ledger.append_transition(1, [1;32], "x", [2;32], [3;32], [4;32], b"bad",
             &[approval.clone(), approval], &trusted, 3, &AcceptProof), Err(LedgerError::InvalidProof));
+        let after = ledger.head().unwrap();
+        assert_eq!(after, before, "a rejected proof must not mutate the durable head");
+        assert_eq!(ledger.verify_chain().unwrap(), before);
+        drop(ledger);
         let _ = std::fs::remove_file(path);
     }
 }
