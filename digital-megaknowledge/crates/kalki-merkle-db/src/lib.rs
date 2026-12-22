@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 const NODES: TableDefinition<&[u8; 32], &[u8]> = TableDefinition::new("kalki_nodes");
+const MAX_ARTIFACT_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DagArtifact {
@@ -26,7 +27,14 @@ impl MerkleGraphStore {
     }
 
     pub fn insert_artifact(&self, artifact: &DagArtifact) -> Result<[u8; 32]> {
+        let estimated = artifact.wit_spec.len().checked_add(artifact.source_reference.len())
+            .and_then(|n| n.checked_add(artifact.source_code.len()))
+            .and_then(|n| n.checked_add(artifact.wasm_bytes.len()))
+            .and_then(|n| n.checked_add(artifact.dependencies.len().saturating_mul(32)))
+            .ok_or_else(|| anyhow::anyhow!("artifact size overflow"))?;
+        anyhow::ensure!(estimated <= MAX_ARTIFACT_BYTES, "artifact exceeds 32 MiB limit");
         let bytes = bincode::serialize(artifact)?;
+        anyhow::ensure!(bytes.len() <= MAX_ARTIFACT_BYTES, "serialized artifact exceeds 32 MiB limit");
         let hash = *blake3::hash(&bytes).as_bytes();
         let tx = self.db.begin_write()?;
         {
