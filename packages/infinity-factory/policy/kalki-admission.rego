@@ -33,19 +33,23 @@ deny contains msg if {
 
 deny contains msg if {
   input.kind == "Deployment"
-  not is_array(input.spec.template.spec.containers)
+  containers := object.get(object.get(object.get(object.get(input, "spec", {}), "template", {}), "spec", {}), "containers", null)
+  not is_array(containers)
   msg := "deployment must declare a container list"
 }
 
 deny contains msg if {
   input.kind == "Deployment"
-  count(input.spec.template.spec.containers) == 0
+  containers := object.get(object.get(object.get(object.get(input, "spec", {}), "template", {}), "spec", {}), "containers", [])
+  is_array(containers)
+  count(containers) == 0
   msg := "deployment container list must not be empty"
 }
 
 deny contains msg if {
   input.kind == "Deployment"
   some container in input.spec.template.spec.containers
-  not is_string(container.image)
-  msg := sprintf("container image must be a string: %s", [container.name])
+  image := object.get(container, "image", null)
+  not is_string(image)
+  msg := sprintf("container image must be a string: %s", [object.get(container, "name", "unknown")])
 }
