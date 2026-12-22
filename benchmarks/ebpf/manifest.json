@@ -1,0 +1,41 @@
+{
+  "schema_version": "1.0.0",
+  "project": "KALKI APEX 64-bit eBPF semantics",
+  "status": "design_gate",
+  "authority": {
+    "primary": "pinned Linux kernel verifier and runtime behavior",
+    "secondary": ["versioned eBPF ISA specification", "independent proof checker"],
+    "model_role": "candidate generation and analysis only; never correctness authority"
+  },
+  "current_crate": {
+    "path": "crates/apex-bpf-ir",
+    "scope": "custom straight-line 64-bit bit-vector IR",
+    "linux_ebpf_compatible": false,
+    "limitations": [
+      "no Linux struct bpf_insn decoder",
+      "no ALU32 semantics",
+      "no r10 frame pointer",
+      "no branches or CFG",
+      "no memory or pointer provenance",
+      "no helper or kfunc ABI",
+      "no kernel verifier integration",
+      "SMT-LIB emission only; no proof certificate or independent replay"
+    ]
+  },
+  "gates": [
+    {"id":"G0","name":"ISA decode and scalar semantics","status":"not_started","required_evidence":["roundtrip fixtures","ALU32/ALU64 vectors","signedness vectors","branch target tests","fuzz report"]},
+    {"id":"G1","name":"Abstract verifier state","status":"not_started","required_evidence":["r10 read-only tests","stack bounds tests","pointer provenance tests","helper ABI tests","CFG join tests"]},
+    {"id":"G2","name":"SMT differential and proof replay","status":"not_started","required_evidence":["SAT counterexample fixtures","UNSAT equivalence fixtures","proof transcript","independent replay result"]},
+    {"id":"G3","name":"Pinned Linux verifier integration","status":"not_started","required_evidence":["kernel release/config","BTF/helper metadata","BPF_PROG_LOAD result","verifier logs","runtime differential results"]},
+    {"id":"G4","name":"Deployment and rollback","status":"not_started","required_evidence":["artifact identity","signed approval","canary evidence","link update test","rollback test"]}
+  ],
+  "benchmark_policy": {
+    "no_placeholder_results": true,
+    "required_fields": ["commit_sha","workload_hash","compiler_versions","kernel_release","hardware","warmups","iterations","raw_samples","p50_ms","p95_ms","p99_ms","correctness","artifact_sha256"]
+  },
+  "merge_policy": {
+    "draft_until_all_gates_pass": true,
+    "human_approval_required": true,
+    "approval_binds_exact_commit_sha": true
+  }
+}

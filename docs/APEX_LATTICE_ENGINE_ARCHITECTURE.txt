@@ -1,0 +1,49 @@
+APEX LATTICE ENGINE — ARCHITECTURE / STATUS VIEW
+
+[IMPLEMENTED + CI-VERIFIED]
+  Rust Q16.48 core
+    - checked i128/u128 arithmetic
+    - scalar LayerNorm reference
+    - deterministic rounding contract
+             |
+             v
+[HARDWARE-GATED: NOT YET VERIFIED]
+  CUDA kernels (block reductions + attention)
+             |
+             v
+  NCCL collectives (explicit integer-sum contract)
+             |
+             v
+  UCX transport (async progress + registration + lifetimes)
+             |
+             v
+  Multi-GPU / multi-node cluster
+
+  Rust/PyO3 tensor boundary
+    - DLPack or validated tensor API
+    - device / shape / stream / lifetime checks
+
+  Rust cluster scheduler
+    - admission / topology / cancellation
+    - no lock-free claim before measurement
+
+[SECURITY-GATED SERVICE]
+  Secure MCP / HTTPS bridge
+    - TLS / authentication / authorization
+    - quotas / audit / idempotency
+             |
+             v
+  ChatGPT remote tool client
+    - submits bounded jobs to user-controlled cluster
+
+[VALIDATION]
+  CPU reference tests  --->  GPU/cluster benchmarks
+  rounding/overflow          same workload, independent buffers,
+  shape/edge cases           CUDA events, warmups, synchronization
+
+IMPORTANT:
+- ChatGPT does not execute CUDA binaries in its own container.
+- No real GPU, NCCL, UCX, GPUDirect, or cross-node benchmark has been
+  validated by this repository change.
+- A passed GPU pointer does not prove zero-copy GPUDirect RDMA.
+- Wrapping addition is associative modulo 2^64, not unbounded signed sum.

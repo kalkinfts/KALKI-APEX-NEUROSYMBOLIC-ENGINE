@@ -1,0 +1,12 @@
+[package]
+name = "apex-q16"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Deterministic Q16.16 arithmetic and reference matrix kernel for KALKI APEX"
+
+[lib]
+path = "src/lib.rs"
+
+[lints]
+workspace = true

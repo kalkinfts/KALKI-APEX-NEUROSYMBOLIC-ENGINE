@@ -1,0 +1,51 @@
+name: eBPF Semantic Gate
+
+on:
+  pull_request:
+    paths:
+      - "crates/apex-bpf-ir/**"
+      - "docs/APEX_EBPF_64BIT_*"
+      - "benchmarks/ebpf/**"
+      - ".github/workflows/ebpf-semantic-gate.yml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ebpf-semantic-gate-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static-semantics:
+    name: eBPF static semantics (not kernel verification)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Format workspace
+        run: cargo fmt --all -- --check
+      - name: Test current eBPF IR subset
+        run: cargo test -p apex-bpf-ir --locked
+      - name: Lint current eBPF IR subset
+        run: cargo clippy -p apex-bpf-ir --all-targets --locked -- -D warnings
+      - name: Record scope boundary
+        run: |
+          echo "PASS means the custom straight-line bit-vector subset passed."
+          echo "PASS does not mean Linux eBPF verifier acceptance or kernel runtime equivalence."
+
+  human-review:
+    name: eBPF proof design human approval
+    needs: static-semantics
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    environment:
+      name: ebpf-proof-review
+      url: ${{ github.event.pull_request.html_url }}
+    steps:
+      - name: Record protected-environment approval
+        run: echo "Protected environment approval was granted for this pull request."

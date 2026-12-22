@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="860" viewBox="0 0 1200 860">
+<title>KALKI APEX 64-bit eBPF correctness architecture</title>
+<defs><linearGradient id="bg" x2="1" y2="1"><stop stop-color="#090d18"/><stop offset="1" stop-color="#1c1930"/></linearGradient><style>
+text{font-family:Inter,Arial,sans-serif;fill:#f4f6fb}.title{font-size:30px;font-weight:800}.sub{font-size:15px;fill:#b8c2d3}.h{font-size:17px;font-weight:700}.b{font-size:13px;fill:#d5dceb}.s{font-size:12px;fill:#aeb8ca}.box{stroke-width:2;rx:13}.gold{fill:#2a2518;stroke:#e6bd59}.blue{fill:#172c40;stroke:#60b9ef}.purple{fill:#28213b;stroke:#aa8bf5;stroke-dasharray:7 5}.green{fill:#123b33;stroke:#4dd6a8}.line{stroke:#e6bd59;stroke-width:3;fill:none;marker-end:url(#arr)}.dash{stroke:#8e9bb1;stroke-width:2;stroke-dasharray:6 5;fill:none;marker-end:url(#arr2)}
+</style><marker id="arr" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0 0 L0 6 L9 3z" fill="#e6bd59"/></marker><marker id="arr2" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0 0 L0 6 L9 3z" fill="#8e9bb1"/></marker></defs>
+<rect width="1200" height="860" fill="url(#bg)"/>
+<text x="55" y="62" class="title">KALKI APEX — 64-BIT eBPF CORRECTNESS</text>
+<text x="57" y="91" class="sub">Model proposes • formal semantics checks • Linux verifier decides kernel admissibility</text>
+<rect x="60" y="125" width="1080" height="90" class="box purple"/>
+<text x="85" y="160" class="h">LLM / heuristic optimizer</text><text x="85" y="188" class="b">Generates candidate rewrites only — never the correctness authority</text>
+<path d="M600 215 V250" class="line"/>
+<rect x="60" y="252" width="1080" height="105" class="box blue"/>
+<text x="85" y="288" class="h">Exact Linux eBPF ISA decoder</text><text x="85" y="316" class="b">8-byte bpf_insn • ALU32 / ALU64 • JMP32 / JMP64 • LD_IMM64 • immediate sign-extension</text><text x="85" y="338" class="s">Reject malformed encodings, invalid register fields and invalid branch targets</text>
+<path d="M600 357 V392" class="line"/>
+<rect x="60" y="394" width="1080" height="110" class="box blue"/>
+<text x="85" y="430" class="h">Typed abstract machine and verifier-state model</text><text x="85" y="458" class="b">r0–r9 + read-only r10 • stack • maps • packet/context pointers • provenance • helper/kfunc effects</text><text x="85" y="482" class="s">Path-sensitive CFG, bounds, alignment, initialization, lifetimes and side effects</text>
+<path d="M600 504 V540 H320 V568" class="dash"/><path d="M600 540 H880 V568" class="dash"/>
+<rect x="60" y="570" width="500" height="112" class="box green"/>
+<text x="85" y="608" class="h">Reference interpreter</text><text x="85" y="636" class="b">Known-answer and differential execution</text><text x="85" y="660" class="s">No ambient state; deterministic test vectors</text>
+<rect x="640" y="570" width="500" height="112" class="box purple"/>
+<text x="665" y="608" class="h">SMT / proof evidence</text><text x="665" y="636" class="b">Counterexamples • proof transcript • independent replay</text><text x="665" y="660" class="s">Solver output text alone is not a proof</text>
+<path d="M310 682 V713 H600 V735" class="line"/><path d="M890 682 V713 H600 V735" class="line"/>
+<rect x="60" y="737" width="1080" height="92" class="box gold"/>
+<text x="85" y="774" class="h">Pinned Linux kernel verifier + runtime gate</text><text x="85" y="802" class="b">BPF_PROG_LOAD + verifier logs → differential tests → signed human approval → canary → link update / rollback</text>
+</svg>
