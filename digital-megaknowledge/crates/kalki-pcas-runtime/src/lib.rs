@@ -75,7 +75,7 @@ impl PcasRuntime {
     /// Persist the input first, then evaluate, then persist the exact verdict.
     pub fn ingest(&self, actor: &str, input: ObservationInput) -> Result<RuntimeOutcome> {
         let mut observer = self.observer.lock().map_err(|_| anyhow::anyhow!("observer mutex poisoned"))?;
-        let payload = serde_json::to_vec(&input)?;
+        let payload = bincode::serialize(&input)?;
         let input_frame = self.ledger.append(actor, INPUT_KIND, &payload)?;
         let outcome = Self::evaluate(&mut observer, &input);
         Self::append_outcome(&self.ledger, input_frame.sequence, outcome.clone())?;
@@ -124,7 +124,7 @@ impl PcasRuntime {
         match frame.kind {
             INPUT_KIND => {
                 ensure!(pending.is_none(), "input frame {} appeared before prior verdict", frame.sequence);
-                let input: ObservationInput = serde_json::from_slice(&frame.payload)
+                let input: ObservationInput = bincode::deserialize(&frame.payload)
                     .with_context(|| format!("decode observation input frame {}", frame.sequence))?;
                 *pending = Some((frame.sequence, Self::evaluate(observer, &input)));
             }
