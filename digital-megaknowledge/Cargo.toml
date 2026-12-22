@@ -25,7 +25,7 @@ url = "2.5"
 wasmtime = { version = "27.0", features = ["cranelift"] }
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+unsafe_code = "deny"
 
 [workspace.lints.clippy]
 all = "warn"
