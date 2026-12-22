@@ -43,8 +43,9 @@ pub struct RejectionRecord {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuntimeOutcome {
-    Accepted { input_frame_sequence: u64, report: ObservationReport },
-    Rejected { input_frame_sequence: u64, error: String },
+    Admitted { input_frame_sequence: u64, report: ObservationReport },
+    Denied { input_frame_sequence: u64, report: ObservationReport },
+    Invalid { input_frame_sequence: u64, error: String },
 }
 
 pub struct PcasRuntime {
@@ -96,8 +97,9 @@ impl PcasRuntime {
             return Err(error).context("persist verdict; runtime marked poisoned until recovery");
         }
         Ok(match outcome {
-            Ok(report) => RuntimeOutcome::Accepted { input_frame_sequence: input_frame.sequence, report },
-            Err(error) => RuntimeOutcome::Rejected { input_frame_sequence: input_frame.sequence, error },
+            Ok(report) if report.accepted => RuntimeOutcome::Admitted { input_frame_sequence: input_frame.sequence, report },
+            Ok(report) => RuntimeOutcome::Denied { input_frame_sequence: input_frame.sequence, report },
+            Err(error) => RuntimeOutcome::Invalid { input_frame_sequence: input_frame.sequence, error },
         })
     }
 
@@ -199,7 +201,7 @@ mod tests {
         let path = dir.path().join("pcas.redb");
         let runtime = PcasRuntime::open(&path, 1983, spec()).unwrap();
         let result = runtime.ingest("edge-mu", input(10, 1, 40, false)).unwrap();
-        assert!(matches!(result, RuntimeOutcome::Accepted { .. }));
+        assert!(matches!(result, RuntimeOutcome::Admitted { .. }));
         assert_eq!(runtime.head().unwrap().sequence, 3);
         runtime.verify().unwrap();
         drop(runtime);
@@ -233,7 +235,7 @@ mod tests {
         let result = runtime.ingest("edge-mu", input(11, 2, -20, true)).unwrap();
         match result {
             RuntimeOutcome::Accepted { .. } => panic!("non-conserving flow should be rejected"),
-            RuntimeOutcome::Rejected { .. } => {}
+            RuntimeOutcome::Invalid { .. } => {}
         }
         let frames = runtime.ledger.replay_range(1, 5).unwrap();
         let verdict: VerdictRecord = bincode::deserialize(&frames[4].payload).unwrap();
