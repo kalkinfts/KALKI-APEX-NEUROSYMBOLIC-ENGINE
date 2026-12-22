@@ -26,6 +26,7 @@ pub struct Proof {
     /// Ordered according to the rule's body, not sorted: order and multiplicity matter.
     pub parents: Vec<[u8; 32]>,
     pub negation_barrier: Option<[u8; 32]>,
+    pub source_digest: Option<[u8; 32]>,
     pub hash: [u8; 32],
 }
 
@@ -189,7 +190,7 @@ impl PcasEngine {
         let hash = source_hash(&fact, &authenticated_source_digest);
         self.facts.entry(fact.clone()).or_default().insert(hash);
         self.proofs.entry(hash).or_insert(Proof { fact, rule_id: None, parents: vec![],
-            negation_barrier: None, hash });
+            negation_barrier: None, source_digest: Some(authenticated_source_digest), hash });
         hash
     }
 
@@ -199,9 +200,7 @@ impl PcasEngine {
         for stratum in 0..=max_stratum {
             let selected: Vec<&Rule> = rules.iter().filter(|r| r.stratum == stratum).collect();
             let barrier = self.state_digest_below(stratum);
-            let mut delta: BTreeSet<Fact> = self.facts.keys().filter(|f|
-                self.proofs_for_fact(f).iter().any(|p| p.rule_id.is_none() || p.rule_id.as_ref().is_some_and(|_| true))
-            ).cloned().collect();
+            let mut delta: BTreeSet<Fact> = self.facts.keys().cloned().collect();
             // A per-stratum delta starts with all facts available to positive joins.
             let mut round = 0;
             while !delta.is_empty() && round < max_rounds_per_stratum {
@@ -220,7 +219,7 @@ impl PcasEngine {
                             let hash = derived_hash(&rule.id, &fact, &parents, &barrier);
                             if self.facts.entry(fact.clone()).or_default().insert(hash) {
                                 self.proofs.insert(hash, Proof { fact: fact.clone(), rule_id: Some(rule.id.clone()),
-                                    parents, negation_barrier: Some(barrier), hash });
+                                    parents, negation_barrier: Some(barrier), source_digest: None, hash });
                                 next.insert(fact); derived += 1;
                             }
                         }
@@ -261,7 +260,7 @@ impl PcasEngine {
         h.update(b"KALKI-01101983-NEGATION-BARRIER-V1\0");
         for (fact, hashes) in &self.facts {
             for hash in hashes {
-                if self.proofs.get(hash).is_some_and(|p| p.rule_id.is_none() || p.rule_id.as_ref().is_some()) {
+                if self.proofs.contains_key(hash) {
                     h.update(&fact_digest(fact)); h.update(hash);
                 }
             }
@@ -269,18 +268,23 @@ impl PcasEngine {
         h.update(&(stratum as u64).to_be_bytes());
         *h.finalize().as_bytes()
     }
-    fn proofs_for_fact(&self, fact: &Fact) -> Vec<&Proof> {
-        self.facts.get(fact).into_iter().flatten().filter_map(|h| self.proofs.get(h)).collect()
-    }
     pub fn facts(&self) -> Vec<Fact> { self.facts.keys().cloned().collect() }
     pub fn proofs(&self) -> Vec<Proof> { self.proofs.values().cloned().collect() }
     pub fn verify_proof(&self, hash: &[u8;32]) -> bool {
+        self.verify_proof_inner(hash, &mut BTreeSet::new())
+    }
+    fn verify_proof_inner(&self, hash: &[u8;32], visiting: &mut BTreeSet<[u8;32]>) -> bool {
+        if !visiting.insert(*hash) { return false; }
         let Some(p) = self.proofs.get(hash) else { return false };
-        match &p.rule_id {
-            None => p.parents.is_empty() && source_hash(&p.fact, hash) == *hash,
-            Some(rule) => p.negation_barrier.is_some_and(|b| derived_hash(rule,&p.fact,&p.parents,&b)==*hash)
-                && p.parents.iter().all(|h| self.proofs.contains_key(h)),
-        }
+        let valid = match &p.rule_id {
+            None => p.parents.is_empty() && p.negation_barrier.is_none()
+                && p.source_digest.is_some_and(|source| source_hash(&p.fact, &source) == *hash),
+            Some(rule) => p.source_digest.is_none()
+                && p.negation_barrier.is_some_and(|b| derived_hash(rule,&p.fact,&p.parents,&b)==*hash)
+                && p.parents.iter().all(|parent| self.verify_proof_inner(parent, visiting)),
+        };
+        visiting.remove(hash);
+        valid
     }
 }
 
