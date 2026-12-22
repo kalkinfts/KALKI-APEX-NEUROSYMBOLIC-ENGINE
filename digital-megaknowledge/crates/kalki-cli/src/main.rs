@@ -2,7 +2,18 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use kalki_ast_wit::{parse_markdown_to_nodes, synthesize_wit};
 use kalki_merkle_db::{DagArtifact, MerkleGraphStore};
-use std::{fs, path::PathBuf};
+use std::{fs, io::Read, path::{Path, PathBuf}};
+
+const MAX_MARKDOWN_BYTES: usize = 16 * 1024 * 1024;
+const MAX_BUNDLE_BYTES: usize = 32 * 1024 * 1024;
+
+fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>> {
+    let file = fs::File::open(path)?;
+    let mut bytes = Vec::with_capacity(64 * 1024);
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    anyhow::ensure!(bytes.len() <= limit, "input exceeds configured {limit}-byte limit");
+    Ok(bytes)
+}
 
 #[derive(Parser)]
 #[command(name = "kalki", version, about = "KALKI Digital Megaknowledge content-addressed knowledge engine")]
@@ -33,12 +44,13 @@ fn parse_hash(s: &str) -> Result<[u8; 32]> {
 fn main() -> Result<()> {
     match Args::parse().command {
         Command::Ingest { markdown, db } => {
-            let source = fs::read_to_string(&markdown).with_context(|| format!("reading {}", markdown.display()))?;
+            let source_bytes = read_bounded(&markdown, MAX_MARKDOWN_BYTES)?;
+            let source = String::from_utf8(source_bytes).context("Markdown input is not UTF-8")?;
             let nodes = parse_markdown_to_nodes(&source)?;
             let store = MerkleGraphStore::open(db)?;
             for node in nodes {
                 let artifact = DagArtifact { wit_spec: synthesize_wit(&node),
-                    source_markdown: markdown.display().to_string(), source_code: node.source_code,
+                    source_reference: markdown.display().to_string(), source_code: node.source_code,
                     wasm_bytes: Vec::new(), dependencies: Vec::new() };
                 let hash = store.insert_artifact(&artifact)?;
                 println!("{}  {} ({})", hex(&hash), node.title, node.language);
@@ -68,7 +80,7 @@ fn main() -> Result<()> {
                 println!("exported verified artifact bundle to {}", output.display());
             }
             SyncAction::Import { input, db } => {
-                let bytes = fs::read(&input)?;
+                let bytes = read_bounded(&input, MAX_BUNDLE_BYTES)?;
                 let artifact: DagArtifact = bincode::deserialize(&bytes)?;
                 let store = MerkleGraphStore::open(db)?;
                 let hash = store.insert_artifact(&artifact)?;
