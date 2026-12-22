@@ -26,8 +26,6 @@ def prove_tax_witness(gross_value: int, rate_value: int, tax_value: int) -> bool
     solver.add(gross == gross_value, rate == rate_value, tax == tax_value)
     solver.add(gross > 0, gross <= MAX_AMOUNT)
     solver.add(rate >= 0, rate <= MAX_RATE_BPS)
-    solver.add(tax == (gross * rate + 9_999) / 10_000)
-    solver.add(tax < gross)
     solver.add(tax != (gross * rate + 9_999) / 10_000)
     return solver.check() == unsat
 
