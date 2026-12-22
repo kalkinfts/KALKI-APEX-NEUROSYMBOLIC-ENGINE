@@ -44,6 +44,7 @@ pub enum KernelError {
     WitnessMismatch,
     SolverRejected(SolverOutcome),
     SolverUnavailable(String),
+    InvalidObligation(String),
     ArithmeticOverflow,
 }
 
@@ -82,7 +83,7 @@ pub struct UnverifiedCapsule {
     pub code: Vec<u8>,
     pub max_steps: u64,
     pub max_memory_cells: usize,
-    pub witness: [u8; 32],
+    pub capsule_commitment: [u8; 32],
 }
 
 impl UnverifiedCapsule {
@@ -94,10 +95,10 @@ impl UnverifiedCapsule {
         max_steps: u64,
         max_memory_cells: usize,
     ) -> Self {
-        let witness = capsule_witness(
+        let capsule_commitment = capsule_witness(
             &domain, &previous_state_root, &code, max_steps, max_memory_cells,
         );
-        Self { capsule_id, domain, previous_state_root, code, max_steps, max_memory_cells, witness }
+        Self { capsule_id, domain, previous_state_root, code, max_steps, max_memory_cells, capsule_commitment }
     }
 
     /// Static admission is deterministic and fail-closed. It validates the
@@ -117,7 +118,9 @@ impl UnverifiedCapsule {
         if self.code.len() > invariant.max_code_bytes || self.code.len() > MAX_CODE_BYTES_HARD {
             return Err(KernelError::CodeTooLarge);
         }
-        if initial_memory.len() > invariant.max_memory_cells
+        if self.max_memory_cells > invariant.max_memory_cells
+            || self.max_memory_cells > MAX_MEMORY_CELLS_HARD
+            || initial_memory.len() > invariant.max_memory_cells
             || initial_memory.len() > self.max_memory_cells
             || initial_memory.len() > MAX_MEMORY_CELLS_HARD
         {
@@ -133,11 +136,11 @@ impl UnverifiedCapsule {
             &self.domain, &self.previous_state_root, &self.code,
             self.max_steps, self.max_memory_cells,
         );
-        if !constant_time_eq(&expected, &self.witness) {
+        if !constant_time_eq(&expected, &self.capsule_commitment) {
             return Err(KernelError::WitnessMismatch);
         }
 
-        let program = Program::decode(&self.code, self.max_steps, invariant.max_stack_depth)?;
+        let program = Program::decode(&self.code, self.max_steps, invariant.max_stack_depth, initial_memory.len())?;
         Ok(ValidatedCapsule {
             capsule_id: self.capsule_id,
             domain: self.domain,
@@ -162,7 +165,7 @@ pub struct ValidatedCapsule {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SolverEvidence {
+pub struct BoundObligation {\n    inner: SsaObligation,\n}\n\nimpl BoundObligation {\n    /// Binds an explicit arithmetic invariant to four signed 64-bit limbs of\n    /// the exact bytecode digest before sending the negated postcondition to Z3.\n    pub fn new(\n        code_digest: [u8; 32],\n        mut variables: Vec<String>,\n        mut assumptions: Vec<kalki_pchs::BoolExpr>,\n        postcondition: kalki_pchs::BoolExpr,\n    ) -> Result<Self, KernelError> {\n        for index in 0..4 {\n            let name = format!(\"pcek_code_digest_{index}\");\n            if !variables.contains(&name) { variables.push(name.clone()); }\n            let mut limb = [0_u8; 8];\n            limb.copy_from_slice(&code_digest[index * 8..(index + 1) * 8]);\n            assumptions.push(kalki_pchs::BoolExpr::Eq(\n                kalki_pchs::IntExpr::Var(name),\n                kalki_pchs::IntExpr::Const(i64::from_be_bytes(limb)),\n            ));\n        }\n        let inner = SsaObligation::new(variables, assumptions, postcondition)\n            .map_err(|error| KernelError::InvalidObligation(error.to_string()))?;\n        Ok(Self { inner })\n    }\n\n    pub fn to_smt2(&self) -> Result<String, KernelError> {\n        self.inner.to_smt2().map_err(|error| KernelError::InvalidObligation(error.to_string()))\n    }\n}\n\npub struct SolverEvidence {
     pub code_digest: [u8; 32],
     pub obligation_digest: [u8; 32],
     pub transcript_digest: [u8; 32],
@@ -177,10 +180,10 @@ impl ValidatedCapsule {
         self,
         z3_executable: impl Into<PathBuf>,
         timeout: Duration,
-        obligation: &SsaObligation,
+        obligation: &BoundObligation,
     ) -> Result<ProofCarryingCapsule, KernelError> {
         let runner = Z3Runner::new(z3_executable, timeout);
-        let report = runner.check(obligation)
+        let report = runner.check(&obligation.inner)
             .map_err(|error| KernelError::SolverUnavailable(error.to_string()))?;
         if report.outcome != SolverOutcome::Unsat {
             return Err(KernelError::SolverRejected(report.outcome));
@@ -274,7 +277,7 @@ struct Program {
 }
 
 impl Program {
-    fn decode(code: &[u8], max_steps: u64, max_stack: usize) -> Result<Self, KernelError> {
+    fn decode(code: &[u8], max_steps: u64, max_stack: usize, memory_len: usize) -> Result<Self, KernelError> {
         let mut cursor = 0_usize;
         let mut instructions = Vec::new();
         let mut depth = 0_usize;
@@ -305,6 +308,7 @@ impl Program {
                     let bytes = code.get(cursor..cursor + 2).ok_or(KernelError::TruncatedInstruction)?;
                     cursor += 2;
                     let index = usize::from(u16::from_le_bytes([bytes[0], bytes[1]]));
+                    if index >= memory_len { return Err(KernelError::MemoryOutOfBounds); }
                     if opcode == 0x03 {
                         depth += 1;
                         Instruction::Load(index)
@@ -420,7 +424,7 @@ mod tests {
         assert_eq!(capsule.validate(&invariant(), &[]).unwrap_err(), KernelError::DomainBoundaryBreach);
 
         let mut capsule = UnverifiedCapsule::new(2, DOMAIN, state_root(&[]), vec![0xff], 1, 0);
-        capsule.witness[0] ^= 1;
+        capsule.capsule_commitment[0] ^= 1;
         assert_eq!(capsule.validate(&invariant(), &[]).unwrap_err(), KernelError::WitnessMismatch);
     }
 
@@ -458,6 +462,35 @@ mod tests {
         let capsule = UnverifiedCapsule::new(6, DOMAIN, state_root(&[0]), code.clone(), 5, 1);
         let validated = capsule.validate(&invariant(), &[0]).unwrap();
         assert_eq!(validated.code_digest, *blake3::hash(&code).as_bytes());
+    }
+
+
+    #[test]
+    fn rejects_memory_indexes_before_any_execution() {
+        let mut code = vec![0x03, 0x01, 0x00, 0xff]; // LOAD cell 1, but only cell 0 exists
+        let capsule = UnverifiedCapsule::new(8, DOMAIN, state_root(&[0]), std::mem::take(&mut code), 2, 1);
+        assert_eq!(capsule.validate(&invariant(), &[0]).unwrap_err(), KernelError::MemoryOutOfBounds);
+    }
+
+    #[test]
+    fn z3_obligation_contains_exact_capsule_digest_binding() {
+        let code_digest = [0x5a; 32];
+        let variables = vec![
+            "pcek_code_digest_0".into(),
+            "pcek_code_digest_1".into(),
+            "pcek_code_digest_2".into(),
+            "pcek_code_digest_3".into(),
+            "safe".into(),
+        ];
+        let post = kalki_pchs::BoolExpr::Ge(
+            kalki_pchs::IntExpr::Var("safe".into()),
+            kalki_pchs::IntExpr::Const(0),
+        );
+        let obligation = BoundObligation::new(code_digest, variables, vec![], post).unwrap();
+        let smt = obligation.to_smt2().unwrap();
+        assert!(smt.contains("pcek_code_digest_0"));
+        assert!(smt.contains("pcek_code_digest_3"));
+        assert!(smt.contains("(assert (not (>= safe 0)))"));
     }
 
     #[test]
