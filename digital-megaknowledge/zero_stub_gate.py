@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Fail-closed changed-source gate for obvious placeholder security code."""
 from __future__ import annotations
+import os
 import pathlib
 import re
 import subprocess
 import sys
 
-base = sys.argv[1]
+base = os.environ['BASE_REF']
 changed = subprocess.check_output(
     ["git", "diff", "--name-only", "--diff-filter=ACMR", f"origin/{base}...HEAD"],
     text=True,
