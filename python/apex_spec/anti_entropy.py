@@ -167,6 +167,13 @@ def verify_merkle_inclusion(
         or not isinstance(siblings, list)
     ):
         return False
+    expected_levels = 0
+    remaining = leaf_count
+    while remaining > 1:
+        expected_levels += 1
+        remaining = (remaining + 1) // 2
+    if len(siblings) != expected_levels:
+        return False
     current = _hash(DOMAIN + b"LEAF:", bytes.fromhex(event_digest))
     width = leaf_count
     index = leaf_index
