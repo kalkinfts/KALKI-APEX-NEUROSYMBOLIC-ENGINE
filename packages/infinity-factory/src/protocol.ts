@@ -72,6 +72,44 @@ export async function eventDigest(event: UnsignedEnvelope): Promise<string> {
   const { eventId: _eventId, ...content } = event;
   return sha256Hex(encoder.encode(canonicalJson(content)));
 }
+export interface PillarDraft {
+  cctld: string;
+  key: string;
+  value: string | null;
+  hlc: Hlc;
+}
+function toHex(bytes: Uint8Array): string {
+  return [...bytes].map(value => value.toString(16).padStart(2, "0")).join("");
+}
+/** Sign locally with an operator-held Ed25519 private key; the Worker never receives it. */
+export async function signEnvelope(
+  draft: PillarDraft,
+  privateKey: CryptoKey,
+  publicKeyRaw: Uint8Array
+): Promise<PillarEnvelope> {
+  if (publicKeyRaw.byteLength !== 32 || !validCctld(draft.cctld) ||
+      typeof draft.key !== "string" || draft.key.length < 1 || draft.key.length > 256 ||
+      !(typeof draft.value === "string" || draft.value === null) || !validHlc(draft.hlc))
+    throw new Error("invalid pillar event draft");
+  const base: UnsignedEnvelope = {
+    schema: 1,
+    cctld: draft.cctld,
+    key: draft.key,
+    value: draft.value,
+    lineage: LINEAGE,
+    hlc: draft.hlc,
+    eventId: "",
+    publicKeyHex: toHex(publicKeyRaw)
+  };
+  const eventId = await eventDigest(base);
+  const unsigned = { ...base, eventId };
+  const signature = await crypto.subtle.sign(
+    { name: "Ed25519" },
+    privateKey,
+    toArrayBuffer(encoder.encode(canonicalJson(unsigned)))
+  );
+  return { ...unsigned, signatureHex: toHex(new Uint8Array(signature)) };
+}
 export function isHex(value: string, bytes: number): boolean {
   return value.length === bytes * 2 && HEX.test(value);
 }
