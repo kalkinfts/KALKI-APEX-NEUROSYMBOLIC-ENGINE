@@ -233,9 +233,10 @@ mod tests {
     fn rejects_amount_overflow() {
         let mut b = batch();
         b.transfers[0].amount_minor = u128::MAX;
+        let second = b.transfers[0].clone();
         b.transfers.push(CreditTransfer {
             amount_minor: 1,
-            ..b.transfers[0].clone()
+            ..second
         });
         assert_eq!(b.serialize(), Err(SerializeError::AmountOverflow));
     }
