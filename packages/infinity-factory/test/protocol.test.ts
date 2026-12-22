@@ -30,6 +30,14 @@ describe("KALKI signed edge protocol", () => {
     expect(await verifyEnvelope(event, { "node-a": event.publicKeyHex })).toBe(true);
     expect(await verifyEnvelope({ ...event, value:"tampered" }, { "node-a": event.publicKeyHex })).toBe(false);
   });
+  it("rejects malformed untrusted JSON without throwing", async () => {
+    expect(await verifyEnvelope({ hlc: null } as unknown as PillarEnvelope, {})).toBe(false);
+  });
+  it("rejects signed events with far-future HLC timestamps", async () => {
+    const pair = await crypto.subtle.generateKey({ name:"Ed25519" }, true, ["sign","verify"]);
+    const event = await signed("hello", Date.now() + 10 * 60 * 1000, "node-a", pair);
+    expect(await verifyEnvelope(event, { "node-a": event.publicKeyHex })).toBe(false);
+  });
   it("rejects untrusted node identity", async () => {
     const pair = await crypto.subtle.generateKey({ name:"Ed25519" }, true, ["sign","verify"]);
     const event = await signed("hello", 100, "node-a", pair);
