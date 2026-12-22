@@ -14,6 +14,7 @@ use std::{
 };
 
 static TEMP_ID: AtomicU64 = AtomicU64::new(0);
+pub const MAX_MIGRATION_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FieldMapping { pub source_offset: usize, pub target_offset: usize, pub length: usize }
@@ -27,6 +28,8 @@ pub struct MigrationReceipt { source_snapshot: Vec<u8>, source_hash: [u8; 32], t
 impl MemoryLens {
     pub fn new(source_len: usize, target_len: usize, mappings: Vec<FieldMapping>) -> Result<Self> {
         ensure!(source_len > 0 && target_len > 0, "memory layouts must be non-empty");
+        ensure!(source_len <= MAX_MIGRATION_BYTES && target_len <= MAX_MIGRATION_BYTES,
+            "migration layouts exceed the 16 MiB per-buffer safety limit");
         let mut src = Vec::new();
         let mut dst = Vec::new();
         for m in &mappings {
@@ -273,6 +276,7 @@ mod tests{
  use super::*;
  fn lens()->MemoryLens{MemoryLens::new(8,10,vec![FieldMapping{source_offset:0,target_offset:2,length:4},FieldMapping{source_offset:4,target_offset:6,length:4}]).unwrap()}
  #[test]fn lens_migrates_and_receipt_rolls_back(){let l=lens();let old=[1,2,3,4,5,6,7,8];let(n,r)=l.migrate(&old,0).unwrap();assert_eq!(n,vec![0,0,1,2,3,4,5,6,7,8]);assert_eq!(l.rollback(&n,&r).unwrap(),old);}
+ #[test]fn lens_rejects_oversized_layout(){assert!(MemoryLens::new(MAX_MIGRATION_BYTES+1,8,vec![]).is_err());}
  #[test]fn lens_rejects_overlapping_destination(){assert!(MemoryLens::new(8,8,vec![FieldMapping{source_offset:0,target_offset:0,length:4},FieldMapping{source_offset:4,target_offset:2,length:4}]).is_err());}
  #[test]fn lens_rejects_state_drift_before_rollback(){let l=lens();let(mut n,r)=l.migrate(&[1,2,3,4,5,6,7,8],0).unwrap();n[3]^=1;assert!(l.rollback(&n,&r).is_err());}
  #[test]fn smt_query_negates_postcondition(){let b=IntExpr::Var("balance".into());let a=IntExpr::Var("amount".into());let p=BoolExpr::Ge(IntExpr::Sub(Box::new(b.clone()),Box::new(a.clone())),IntExpr::Const(0));let o=SsaObligation::new(vec!["balance".into(),"amount".into()],vec![BoolExpr::Ge(b.clone(),a.clone()),BoolExpr::Gt(a,IntExpr::Const(0))],p).unwrap();let s=o.to_smt2().unwrap();assert!(s.contains("(assert (not (>= (- balance amount) 0)))"));}
