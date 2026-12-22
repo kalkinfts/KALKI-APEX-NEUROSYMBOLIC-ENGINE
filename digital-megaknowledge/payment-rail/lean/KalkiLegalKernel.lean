@@ -70,16 +70,23 @@ def LegalInvariant (p : PaymentIR) (policy : Policy) (nowMs : Nat) : Prop :=
   validTax p policy
 
 /-- Executable decision procedure generated from the exact proposition. -/
+instance (p : PaymentIR) (policy : Policy) (nowMs : Nat) :
+    Decidable (LegalInvariant p policy nowMs) := by
+  unfold LegalInvariant validEnvelope validGeofence validSignatures validTax
+  infer_instance
+
 def decideCompliance (p : PaymentIR) (policy : Policy) (nowMs : Nat) : Bool :=
   decide (LegalInvariant p policy nowMs)
 
 theorem compliance_soundness (p : PaymentIR) (policy : Policy) (nowMs : Nat) :
     decideCompliance p policy nowMs = true → LegalInvariant p policy nowMs := by
   intro h
+  change decide (LegalInvariant p policy nowMs) = true at h
   exact decide_eq_true_eq.mp h
 
 theorem compliance_completeness (p : PaymentIR) (policy : Policy) (nowMs : Nat) :
     LegalInvariant p policy nowMs → decideCompliance p policy nowMs = true := by
   intro h
+  change decide (LegalInvariant p policy nowMs) = true
   exact decide_eq_true_eq.mpr h
 end Kalki.LegalKernel
