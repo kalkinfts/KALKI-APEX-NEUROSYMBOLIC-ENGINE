@@ -1,6 +1,6 @@
 use ed25519_dalek::{Signer, SigningKey};
 use kalki_payment_core::stateful_admission::{
-    AdmissionSnapshot, ApprovalSignature, KernelDecision, ReceiptSigner,
+    verify_admission_receipt, AdmissionSnapshot, ApprovalSignature, KernelDecision, ReceiptSigner,
     StatefulAdmissionService, StatefulKernel,
 };
 use kalki_payment_core::PaymentIntent;
@@ -36,11 +36,11 @@ impl StatefulKernel for TestKernel {
 }
 
 // Deterministic test double only. Never use this signer in a deployed service.
-struct TestReceiptSigner;
+struct TestReceiptSigner(SigningKey);
 impl ReceiptSigner for TestReceiptSigner {
     fn key_id(&self) -> &str { "TEST-ONLY-NOT-A-REAL-KEY" }
     fn sign_digest(&self, digest: &[u8; 32]) -> Result<Vec<u8>, String> {
-        Ok(blake3::hash(digest).as_bytes().to_vec())
+        Ok(self.0.sign(digest).to_bytes().to_vec())
     }
 }
 
@@ -82,6 +82,7 @@ async fn concurrent_same_entity_admissions_cannot_bypass_rolling_threshold() {
     let policy_hash = [0x31; 32];
     let key1 = SigningKey::from_bytes(&[0x11; 32]);
     let key2 = SigningKey::from_bytes(&[0x22; 32]);
+    let receipt_key = SigningKey::from_bytes(&[0x33; 32]);
     let mut trusted_signers = HashMap::new();
     trusted_signers.insert("treasury-key-1".to_owned(), key1.verifying_key());
     trusted_signers.insert("treasury-key-2".to_owned(), key2.verifying_key());
@@ -104,7 +105,7 @@ async fn concurrent_same_entity_admissions_cannot_bypass_rolling_threshold() {
     let service = std::sync::Arc::new(StatefulAdmissionService {
         db: pool.clone(),
         kernel: TestKernel,
-        signer: TestReceiptSigner,
+        signer: TestReceiptSigner(receipt_key.clone()),
         expected_policy_hash: policy_hash,
         trusted_signers,
         canary_mode: true,
@@ -148,8 +149,27 @@ async fn concurrent_same_entity_admissions_cannot_bypass_rolling_threshold() {
         approval(&admitted_intent, &policy_hash, "treasury-key-1", &key1),
         approval(&admitted_intent, &policy_hash, "treasury-key-2", &key2),
     ];
-    let admitted = service.admit(&entity, &admitted_intent, &admitted_approvals).await;
-    assert!(admitted.is_ok());
+    let admitted = service.admit(&entity, &admitted_intent, &admitted_approvals).await.unwrap();
+    let verified_digest = verify_admission_receipt(
+        &admitted.receipt,
+        &admitted.receipt_signature,
+        &receipt_key.verifying_key(),
+        &admitted_intent,
+        &policy_hash,
+        &service.trusted_signers,
+    ).unwrap();
+    assert_eq!(verified_digest, admitted.receipt_digest);
+
+    let mut tampered_intent = admitted_intent.clone();
+    tampered_intent.amount_minor += 1;
+    assert!(verify_admission_receipt(
+        &admitted.receipt,
+        &admitted.receipt_signature,
+        &receipt_key.verifying_key(),
+        &tampered_intent,
+        &policy_hash,
+        &service.trusted_signers,
+    ).is_err());
 
     let final_row = sqlx::query(
         "SELECT COALESCE(SUM(amount_minor),0)::text AS volume FROM entity_velocity_reservation WHERE entity_id = $1 AND active = true AND reserved_at > clock_timestamp() - INTERVAL '24 hours'"
