@@ -1,13 +1,21 @@
+use ed25519_dalek::{Signer, SigningKey};
 use kalki_payment_core::stateful_admission::{
-    AdmissionSnapshot, KernelDecision, ReceiptSigner, StatefulAdmissionService, StatefulKernel,
+    AdmissionSnapshot, ApprovalSignature, KernelDecision, ReceiptSigner,
+    StatefulAdmissionService, StatefulKernel,
 };
 use kalki_payment_core::PaymentIntent;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::Row;
+use std::collections::HashMap;
 
 struct TestKernel;
 impl StatefulKernel for TestKernel {
-    fn evaluate(&self, p: &PaymentIntent, s: &AdmissionSnapshot) -> Result<KernelDecision, String> {
+    fn evaluate(
+        &self,
+        p: &PaymentIntent,
+        s: &AdmissionSnapshot,
+        verified_signer_count: u32,
+    ) -> Result<KernelDecision, String> {
         let projected = s.rolling_24h_volume_minor.checked_add(p.amount_minor)
             .ok_or_else(|| "overflow".to_owned())?;
         let required = if projected >= s.multisig_threshold_minor {
@@ -20,7 +28,7 @@ impl StatefulKernel for TestKernel {
                 && p.authentication_passed
                 && p.expires_at_ms >= s.current_time_ms
                 && projected <= s.rolling_cap_minor
-                && p.verified_signer_count >= required,
+                && verified_signer_count >= required,
             kernel_build_hash: [0x42; 32],
             theorem_id: "test-only-stateful-invariant".to_owned(),
         })
@@ -28,15 +36,15 @@ impl StatefulKernel for TestKernel {
 }
 
 // Deterministic test double only. Never use this signer in a deployed service.
-struct TestSigner;
-impl ReceiptSigner for TestSigner {
+struct TestReceiptSigner;
+impl ReceiptSigner for TestReceiptSigner {
     fn key_id(&self) -> &str { "TEST-ONLY-NOT-A-REAL-KEY" }
     fn sign_digest(&self, digest: &[u8; 32]) -> Result<Vec<u8>, String> {
         Ok(blake3::hash(digest).as_bytes().to_vec())
     }
 }
 
-fn intent(tx_id: &str, nonce: u64, signers: u32) -> PaymentIntent {
+fn intent(tx_id: &str, nonce: u64) -> PaymentIntent {
     PaymentIntent {
         tx_id: tx_id.to_owned(),
         sender_domain: "treasury.example".to_owned(),
@@ -47,10 +55,22 @@ fn intent(tx_id: &str, nonce: u64, signers: u32) -> PaymentIntent {
         amount_minor: 600_000,
         tax_withheld_minor: 90_000,
         vat_exempt: false,
-        verified_signer_count: signers,
         payer_country_numeric: 480,
         payee_country_numeric: 250,
         destination_ref: "opaque-beneficiary-reference".to_owned(),
+    }
+}
+
+fn approval(
+    intent: &PaymentIntent,
+    policy_hash: &[u8; 32],
+    signer_id: &str,
+    key: &SigningKey,
+) -> ApprovalSignature {
+    let digest = blake3::hash(&intent.canonical_bytes(policy_hash));
+    ApprovalSignature {
+        signer_id: signer_id.to_owned(),
+        signature: key.sign(digest.as_bytes()).to_bytes().to_vec(),
     }
 }
 
@@ -60,6 +80,11 @@ async fn concurrent_same_entity_admissions_cannot_bypass_rolling_threshold() {
     let pool = PgPoolOptions::new().max_connections(8).connect(&url).await.unwrap();
     let entity = format!("pcse-race-{}", std::process::id());
     let policy_hash = [0x31; 32];
+    let key1 = SigningKey::from_bytes(&[0x11; 32]);
+    let key2 = SigningKey::from_bytes(&[0x22; 32]);
+    let mut trusted_signers = HashMap::new();
+    trusted_signers.insert("treasury-key-1".to_owned(), key1.verifying_key());
+    trusted_signers.insert("treasury-key-2".to_owned(), key2.verifying_key());
 
     sqlx::query("DELETE FROM payment_outbox WHERE entity_id = $1")
         .bind(&entity).execute(&pool).await.unwrap();
@@ -79,20 +104,26 @@ async fn concurrent_same_entity_admissions_cannot_bypass_rolling_threshold() {
     let service = std::sync::Arc::new(StatefulAdmissionService {
         db: pool.clone(),
         kernel: TestKernel,
-        signer: TestSigner,
+        signer: TestReceiptSigner,
         expected_policy_hash: policy_hash,
+        trusted_signers,
         canary_mode: true,
     });
 
+    let intent_a = intent("race-a", 1);
+    let approvals_a = vec![approval(&intent_a, &policy_hash, "treasury-key-1", &key1)];
     let a_service = service.clone();
     let a_entity = entity.clone();
     let a = tokio::spawn(async move {
-        a_service.admit(&a_entity, &intent("race-a", 1, 1)).await
+        a_service.admit(&a_entity, &intent_a, &approvals_a).await
     });
+
+    let intent_b = intent("race-b", 2);
+    let approvals_b = vec![approval(&intent_b, &policy_hash, "treasury-key-1", &key1)];
     let b_service = service.clone();
     let b_entity = entity.clone();
     let b = tokio::spawn(async move {
-        b_service.admit(&b_entity, &intent("race-b", 2, 1)).await
+        b_service.admit(&b_entity, &intent_b, &approvals_b).await
     });
 
     let ra = a.await.unwrap();
@@ -107,12 +138,17 @@ async fn concurrent_same_entity_admissions_cannot_bypass_rolling_threshold() {
     assert_eq!(nonce, "1");
     assert_eq!(volume, "600000");
 
-    // The next transaction crosses the cumulative threshold. One signer fails;
-    // two distinct, independently verified signers (represented by count here)
-    // are required by the injected test kernel and SQL reservation function.
-    let rejected = service.admit(&entity, &intent("crossing-rejected", 2, 1)).await;
+    let rejected_intent = intent("crossing-rejected", 2);
+    let rejected_approval = vec![approval(&rejected_intent, &policy_hash, "treasury-key-1", &key1)];
+    let rejected = service.admit(&entity, &rejected_intent, &rejected_approval).await;
     assert!(rejected.is_err());
-    let admitted = service.admit(&entity, &intent("crossing-approved", 2, 2)).await;
+
+    let admitted_intent = intent("crossing-approved", 2);
+    let admitted_approvals = vec![
+        approval(&admitted_intent, &policy_hash, "treasury-key-1", &key1),
+        approval(&admitted_intent, &policy_hash, "treasury-key-2", &key2),
+    ];
+    let admitted = service.admit(&entity, &admitted_intent, &admitted_approvals).await;
     assert!(admitted.is_ok());
 
     let final_row = sqlx::query(
