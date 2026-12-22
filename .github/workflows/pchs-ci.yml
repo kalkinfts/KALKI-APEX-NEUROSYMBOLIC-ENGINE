@@ -25,6 +25,8 @@ jobs:
         working-directory: digital-megaknowledge
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -34,6 +36,10 @@ jobs:
         run: cargo fmt --all
       - name: Enforce rustfmt
         run: cargo fmt --all -- --check
+      - name: Zero-stub changed-source gate
+        env:
+          BASE_REF: \${{ github.event.pull_request.base.ref || github.event.repository.default_branch }}
+        run: python zero_stub_gate.py "$BASE_REF"
       - name: Workspace tests
         run: cargo test --workspace --all-targets
       - name: Clippy
