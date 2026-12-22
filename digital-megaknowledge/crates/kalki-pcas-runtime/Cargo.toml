@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+bincode.workspace = true
 kalki-event-ledger = { path = "../kalki-event-ledger" }
 kalki-observer = { path = "../kalki-observer" }
 serde.workspace = true
