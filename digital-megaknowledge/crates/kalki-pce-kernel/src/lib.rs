@@ -143,7 +143,6 @@ impl UnverifiedCapsule {
         let program = Program::decode(&self.code, self.max_steps, invariant.max_stack_depth, initial_memory.len())?;
         Ok(ValidatedCapsule {
             capsule_id: self.capsule_id,
-            domain: self.domain,
             previous_state_root: self.previous_state_root,
             code_digest: *blake3::hash(&self.code).as_bytes(),
             program,
@@ -156,7 +155,6 @@ impl UnverifiedCapsule {
 #[derive(Debug, Clone)]
 pub struct ValidatedCapsule {
     capsule_id: u64,
-    domain: [u8; 16],
     previous_state_root: StateHash,
     code_digest: [u8; 32],
     program: Program,
