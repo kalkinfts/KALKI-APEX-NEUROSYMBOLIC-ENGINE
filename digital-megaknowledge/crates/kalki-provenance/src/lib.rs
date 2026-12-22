@@ -291,7 +291,7 @@ mod tests {
             signature: attestation.sign(&a).unwrap(), attestation: attestation.clone(),
         };
         let trust = BTreeMap::from([("builder-a".into(), a.verifying_key())]);
-        assert_eq!(verify_reproducible_build(&m, &[signed.clone(), signed], &trust, 2),
+        assert_eq!(verify_reproducible_build(&m, &[signed.clone(), signed.clone()], &trust, 2),
             Err(ProvenanceError::DuplicateBuilder));
         let b = key(21);
         let mut altered = attestation;
