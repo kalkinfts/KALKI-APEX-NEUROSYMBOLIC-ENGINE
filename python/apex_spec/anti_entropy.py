@@ -158,7 +158,8 @@ def verify_merkle_inclusion(
         sibling = bytes.fromhex(item["sibling"])
         if not isinstance(item.get("sibling_is_left"), bool):
             return False
-        pair = sibling + bytes.fromhex(current) if item["sibling_is_left"] else bytes.fromhex(current) + sibling
+        current_bytes = bytes.fromhex(current)
+        pair = sibling + current_bytes if item["sibling_is_left"] else current_bytes + sibling
         current = _hash(DOMAIN + b"NODE:", pair)
     return current == expected_root
 
