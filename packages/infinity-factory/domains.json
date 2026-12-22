@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "lineage": "01101983",
+  "pilot": [
+    { "ccTld": "mu", "country": "Mauritius", "locale": "en-MU", "enabled": false },
+    { "ccTld": "in", "country": "India", "locale": "en-IN", "enabled": false },
+    { "ccTld": "de", "country": "Germany", "locale": "de-DE", "enabled": false },
+    { "ccTld": "jp", "country": "Japan", "locale": "ja-JP", "enabled": false },
+    { "ccTld": "sg", "country": "Singapore", "locale": "en-SG", "enabled": false }
+  ],
+  "note": "Pilot namespaces only. No registry ownership, delegation, DNS, or domain rights are implied."
+}
