@@ -59,8 +59,13 @@ export function mergeEnvelope(a: PillarEnvelope, b: PillarEnvelope): PillarEnvel
   if (a.cctld !== b.cctld || a.key !== b.key) throw new Error("CRDT key scope mismatch");
   return compareEnvelope(a, b) >= 0 ? a : b;
 }
+function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return copy.buffer;
+}
 export async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const digest = await crypto.subtle.digest("SHA-256", toArrayBuffer(bytes));
   return [...new Uint8Array(digest)].map(x => x.toString(16).padStart(2, "0")).join("");
 }
 export async function eventDigest(event: UnsignedEnvelope): Promise<string> {
@@ -89,8 +94,8 @@ export async function verifyEnvelope(event: PillarEnvelope, trustedKeys: Record<
       lineage: event.lineage, hlc: event.hlc, eventId: event.eventId, publicKeyHex: event.publicKeyHex
     };
     if (await eventDigest(unsigned) !== event.eventId) return false;
-    const key = await crypto.subtle.importKey("raw", fromHex(event.publicKeyHex), { name: "Ed25519" }, false, ["verify"]);
-    return await crypto.subtle.verify({ name: "Ed25519" }, key, fromHex(event.signatureHex), encoder.encode(canonicalJson(unsigned)));
+    const key = await crypto.subtle.importKey("raw", toArrayBuffer(fromHex(event.publicKeyHex)), { name: "Ed25519" }, false, ["verify"]);
+    return await crypto.subtle.verify({ name: "Ed25519" }, key, toArrayBuffer(fromHex(event.signatureHex)), toArrayBuffer(encoder.encode(canonicalJson(unsigned))));
   } catch {
     return false;
   }
