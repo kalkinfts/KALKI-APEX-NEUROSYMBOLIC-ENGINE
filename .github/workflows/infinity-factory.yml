@@ -24,11 +24,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "22.14.0"
+          node-version: "22.19.0"
       - name: Resolve exact dependency tree
         run: npm install --no-audit --no-fund
-      - name: Reinstall from generated lock
-        run: npm ci --no-audit --no-fund
       - name: TypeScript strict check
         run: npm run typecheck
       - name: Protocol tests
