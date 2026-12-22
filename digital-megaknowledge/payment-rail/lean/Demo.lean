@@ -1,4 +1,5 @@
 import Std
+import KalkiLegalKernel
 
 open Kalki.LegalKernel
 
