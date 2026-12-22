@@ -89,7 +89,7 @@ See [DNS-SSE Multi-Node Architecture](docs/DNS_SSE_MULTINODE_ARCHITECTURE.md) fo
 
 Two bounded primitives are now in the workspace:
 
-- `kalki-mesh`: Ed25519-signed peer hello, public-key-derived node identity, clock-skew validation, and an in-memory monotonic nonce fence. No discovery, encrypted transport, durable replay store, consensus, or ZK verifier is included.
+- `kalki-mesh`: Ed25519-signed peer hello, public-key-derived node identity, clock-skew validation, in-memory monotonic nonce fence, task/code/input/output/policy-bound signed compute receipts, and an injected `ProofVerifier` interface. No discovery, encrypted transport, durable replay store, consensus, or concrete ZK verifier is included.
 - `kalki-edge-runtime`: Q15 fixed-point diagonal state-space recurrence with bounded dimension and saturating arithmetic. This is a telemetry/reference operator, not a Mamba-2/Jamba model or full neural inference engine.
 
 Run their focused tests with:
