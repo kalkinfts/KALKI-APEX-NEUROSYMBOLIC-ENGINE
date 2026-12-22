@@ -1,0 +1,356 @@
+//! Text rule compiler and stratified semi-naive Datalog evaluator.
+//! Syntax: head(X,Y) :- positive(X,Y), not blocked(Y).
+//! Variables begin uppercase; constants are identifiers or quoted strings.
+//! Function symbols, arithmetic, disjunction and aggregates are intentionally rejected.
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Term { Var(String), Const(String) }
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Atom { pub predicate: String, pub terms: Vec<Term> }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Literal { pub atom: Atom, pub negated: bool }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rule { pub id: String, pub head: Atom, pub body: Vec<Literal>, pub stratum: usize }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fact { pub predicate: String, pub terms: Vec<String> }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Proof {
+    pub fact: Fact,
+    pub rule_id: Option<String>,
+    /// Ordered according to the rule's body, not sorted: order and multiplicity matter.
+    pub parents: Vec<[u8; 32]>,
+    pub negation_barrier: Option<[u8; 32]>,
+    pub hash: [u8; 32],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CompileError {
+    Syntax(String), UnsafeNegation(String), UnstratifiedNegation, InvalidRule(String),
+}
+impl std::fmt::Display for CompileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "{self:?}") }
+}
+impl std::error::Error for CompileError {}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Token { Ident(String), Quoted(String), LParen, RParen, Comma, Dot, ColonDash, Not }
+
+fn lex(input: &str) -> Result<Vec<Token>, CompileError> {
+    let chars: Vec<char> = input.chars().collect();
+    let mut i = 0; let mut out = Vec::new();
+    while i < chars.len() {
+        if chars[i].is_whitespace() { i += 1; continue; }
+        match chars[i] {
+            '(' => { out.push(Token::LParen); i += 1; }
+            ')' => { out.push(Token::RParen); i += 1; }
+            ',' => { out.push(Token::Comma); i += 1; }
+            '.' => { out.push(Token::Dot); i += 1; }
+            ':' if i + 1 < chars.len() && chars[i+1] == '-' => { out.push(Token::ColonDash); i += 2; }
+            '"' | '\'' => {
+                let quote = chars[i]; i += 1; let mut s = String::new();
+                while i < chars.len() && chars[i] != quote {
+                    if chars[i] == '\\' {
+                        i += 1;
+                        if i >= chars.len() { return Err(CompileError::Syntax("unterminated escape".into())); }
+                        s.push(match chars[i] { 'n' => '\n', 'r' => '\r', 't' => '\t', c => c });
+                    } else { s.push(chars[i]); }
+                    i += 1;
+                }
+                if i >= chars.len() { return Err(CompileError::Syntax("unterminated quoted constant".into())); }
+                i += 1; out.push(Token::Quoted(s));
+            }
+            c if c.is_alphanumeric() || c == '_' => {
+                let start = i; i += 1;
+                while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') { i += 1; }
+                let word: String = chars[start..i].iter().collect();
+                out.push(if word == "not" { Token::Not } else { Token::Ident(word) });
+            }
+            c => return Err(CompileError::Syntax(format!("unexpected character {c:?}"))),
+        }
+    }
+    Ok(out)
+}
+
+struct Parser { tokens: Vec<Token>, pos: usize }
+impl Parser {
+    fn peek(&self) -> Option<&Token> { self.tokens.get(self.pos) }
+    fn take(&mut self) -> Option<Token> { let t = self.tokens.get(self.pos).cloned(); self.pos += usize::from(t.is_some()); t }
+    fn expect(&mut self, expected: Token) -> Result<(), CompileError> {
+        if self.take() == Some(expected.clone()) { Ok(()) }
+        else { Err(CompileError::Syntax(format!("expected {expected:?}"))) }
+    }
+    fn atom(&mut self) -> Result<Atom, CompileError> {
+        let predicate = match self.take() { Some(Token::Ident(s)) => s, _ => return Err(CompileError::Syntax("expected predicate".into())) };
+        self.expect(Token::LParen)?;
+        let mut terms = Vec::new();
+        if self.peek() != Some(&Token::RParen) {
+            loop {
+                terms.push(match self.take() {
+                    Some(Token::Ident(s)) if s.chars().next().is_some_and(char::is_uppercase) || s.starts_with('_') =>
+                        Term::Var(s),
+                    Some(Token::Ident(s)) => Term::Const(s),
+                    Some(Token::Quoted(s)) => Term::Const(s),
+                    _ => return Err(CompileError::Syntax("expected variable or constant".into())),
+                });
+                if self.peek() == Some(&Token::Comma) { self.take(); } else { break; }
+            }
+        }
+        self.expect(Token::RParen)?;
+        Ok(Atom { predicate, terms })
+    }
+    fn rule(&mut self, index: usize) -> Result<Rule, CompileError> {
+        let head = self.atom()?;
+        self.expect(Token::ColonDash)?;
+        let mut body = Vec::new();
+        loop {
+            let negated = if self.peek() == Some(&Token::Not) { self.take(); true } else { false };
+            body.push(Literal { atom: self.atom()?, negated });
+            if self.peek() == Some(&Token::Comma) { self.take(); } else { break; }
+        }
+        self.expect(Token::Dot)?;
+        if self.peek().is_some() { return Err(CompileError::Syntax("trailing tokens".into())); }
+        let mut positive_vars = BTreeSet::new();
+        for lit in body.iter().filter(|l| !l.negated) {
+            for t in &lit.atom.terms { if let Term::Var(v) = t { positive_vars.insert(v.clone()); } }
+        }
+        for lit in body.iter().filter(|l| l.negated) {
+            for t in &lit.atom.terms {
+                if let Term::Var(v) = t {
+                    if !positive_vars.contains(v) { return Err(CompileError::UnsafeNegation(v.clone())); }
+                }
+            }
+        }
+        // Positive literals are evaluated before negation, making bindings explicit.
+        body.sort_by_key(|l| l.negated);
+        Ok(Rule { id: format!("rule-{index}"), head, body, stratum: 0 })
+    }
+}
+
+pub fn compile_rules(source: &str) -> Result<Vec<Rule>, CompileError> {
+    let statements = split_statements(source)?;
+    let mut rules = Vec::new();
+    for (i, statement) in statements.iter().enumerate() {
+        let mut parser = Parser { tokens: lex(statement)?, pos: 0 };
+        rules.push(parser.rule(i)?);
+    }
+    assign_strata(&mut rules)?;
+    Ok(rules)
+}
+
+fn split_statements(source: &str) -> Result<Vec<String>, CompileError> {
+    let mut out = Vec::new(); let mut start = 0; let mut quoted = None; let mut escaped = false;
+    for (i, c) in source.char_indices() {
+        if let Some(q) = quoted {
+            if escaped { escaped = false; }
+            else if c == '\\' { escaped = true; }
+            else if c == q { quoted = None; }
+        } else if c == '"' || c == '\'' { quoted = Some(c); }
+        else if c == '.' { out.push(source[start..=i].trim().to_owned()); start = i + 1; }
+    }
+    if quoted.is_some() { return Err(CompileError::Syntax("unterminated quote".into())); }
+    if !source[start..].trim().is_empty() { return Err(CompileError::Syntax("rule must end with '.'".into())); }
+    if out.is_empty() { return Err(CompileError::Syntax("no rules supplied".into())); }
+    Ok(out)
+}
+
+fn assign_strata(rules: &mut [Rule]) -> Result<(), CompileError> {
+    let mut strata: BTreeMap<String, usize> = BTreeMap::new();
+    for r in rules.iter() { strata.entry(r.head.predicate.clone()).or_insert(0); }
+    let limit = strata.len().saturating_add(1);
+    for iteration in 0..=limit {
+        let mut changed = false;
+        for r in rules.iter() {
+            let required = r.body.iter().map(|l| {
+                strata.get(&l.atom.predicate).copied().unwrap_or(0) + usize::from(l.negated)
+            }).max().unwrap_or(0);
+            let current = strata.entry(r.head.predicate.clone()).or_insert(0);
+            if *current < required { *current = required; changed = true; }
+        }
+        if !changed { break; }
+        if iteration == limit { return Err(CompileError::UnstratifiedNegation); }
+    }
+    for r in rules { r.stratum = strata.get(&r.head.predicate).copied().unwrap_or(0); }
+    Ok(())
+}
+
+#[derive(Default)]
+pub struct PcasEngine {
+    facts: BTreeMap<Fact, BTreeSet<[u8; 32]>>,
+    proofs: BTreeMap<[u8; 32], Proof>,
+}
+impl PcasEngine {
+    pub fn insert_base(&mut self, fact: Fact, authenticated_source_digest: [u8; 32]) -> [u8; 32] {
+        let hash = source_hash(&fact, &authenticated_source_digest);
+        self.facts.entry(fact.clone()).or_default().insert(hash);
+        self.proofs.entry(hash).or_insert(Proof { fact, rule_id: None, parents: vec![],
+            negation_barrier: None, hash });
+        hash
+    }
+
+    pub fn evaluate(&mut self, rules: &[Rule], max_rounds_per_stratum: usize) -> Result<usize, CompileError> {
+        let max_stratum = rules.iter().map(|r| r.stratum).max().unwrap_or(0);
+        let mut derived = 0;
+        for stratum in 0..=max_stratum {
+            let selected: Vec<&Rule> = rules.iter().filter(|r| r.stratum == stratum).collect();
+            let barrier = self.state_digest_below(stratum);
+            let mut delta: BTreeSet<Fact> = self.facts.keys().filter(|f|
+                self.proofs_for_fact(f).iter().any(|p| p.rule_id.is_none() || p.rule_id.as_ref().is_some_and(|_| true))
+            ).cloned().collect();
+            // A per-stratum delta starts with all facts available to positive joins.
+            let mut round = 0;
+            while !delta.is_empty() && round < max_rounds_per_stratum {
+                round += 1;
+                let snapshot = self.facts.clone();
+                let mut next = BTreeSet::new();
+                for rule in &selected {
+                    let positives: Vec<usize> = rule.body.iter().enumerate().filter_map(|(i,l)| (!l.negated).then_some(i)).collect();
+                    if positives.is_empty() { return Err(CompileError::InvalidRule(rule.id.clone())); }
+                    for delta_pos in positives {
+                        let mut matches = Vec::new();
+                        self.join(rule, 0, delta_pos, &snapshot, &delta, &mut BTreeMap::new(),
+                            &mut Vec::new(), &barrier, &mut matches);
+                        for (bindings, parents) in matches {
+                            let Some(fact) = ground(&rule.head, &bindings) else { continue };
+                            let hash = derived_hash(&rule.id, &fact, &parents, &barrier);
+                            if self.facts.entry(fact.clone()).or_default().insert(hash) {
+                                self.proofs.insert(hash, Proof { fact: fact.clone(), rule_id: Some(rule.id.clone()),
+                                    parents, negation_barrier: Some(barrier), hash });
+                                next.insert(fact); derived += 1;
+                            }
+                        }
+                    }
+                }
+                delta = next;
+            }
+            if !delta.is_empty() { return Err(CompileError::InvalidRule("fixed-point round budget exhausted".into())); }
+        }
+        Ok(derived)
+    }
+
+    fn join(&self, rule: &Rule, pos: usize, delta_pos: usize,
+        snapshot: &BTreeMap<Fact, BTreeSet<[u8;32]>>, delta: &BTreeSet<Fact>,
+        env: &mut BTreeMap<String,String>, parents: &mut Vec<[u8;32]>,
+        barrier: &[u8;32], out: &mut Vec<(BTreeMap<String,String>,Vec<[u8;32]>)>) {
+        if pos == rule.body.len() { out.push((env.clone(), parents.clone())); return; }
+        let lit = &rule.body[pos];
+        if lit.negated {
+            let found = snapshot.keys().any(|f| unify(&lit.atom, f, env).is_some());
+            if !found { self.join(rule,pos+1,delta_pos,snapshot,delta,env,parents,barrier,out); }
+            return;
+        }
+        for (fact, proofs) in snapshot {
+            if pos == delta_pos && !delta.contains(fact) { continue; }
+            if let Some(next_env) = unify(&lit.atom, fact, env) {
+                for proof in proofs {
+                    parents.push(*proof);
+                    self.join(rule,pos+1,delta_pos,snapshot,delta,&mut next_env.clone(),parents,barrier,out);
+                    parents.pop();
+                }
+            }
+        }
+    }
+
+    fn state_digest_below(&self, stratum: usize) -> [u8;32] {
+        let mut h = blake3::Hasher::new();
+        h.update(b"KALKI-01101983-NEGATION-BARRIER-V1\0");
+        for (fact, hashes) in &self.facts {
+            for hash in hashes {
+                if self.proofs.get(hash).is_some_and(|p| p.rule_id.is_none() || p.rule_id.as_ref().is_some()) {
+                    h.update(&fact_digest(fact)); h.update(hash);
+                }
+            }
+        }
+        h.update(&(stratum as u64).to_be_bytes());
+        *h.finalize().as_bytes()
+    }
+    fn proofs_for_fact(&self, fact: &Fact) -> Vec<&Proof> {
+        self.facts.get(fact).into_iter().flatten().filter_map(|h| self.proofs.get(h)).collect()
+    }
+    pub fn facts(&self) -> Vec<Fact> { self.facts.keys().cloned().collect() }
+    pub fn proofs(&self) -> Vec<Proof> { self.proofs.values().cloned().collect() }
+    pub fn verify_proof(&self, hash: &[u8;32]) -> bool {
+        let Some(p) = self.proofs.get(hash) else { return false };
+        match &p.rule_id {
+            None => p.parents.is_empty() && source_hash(&p.fact, hash) == *hash,
+            Some(rule) => p.negation_barrier.is_some_and(|b| derived_hash(rule,&p.fact,&p.parents,&b)==*hash)
+                && p.parents.iter().all(|h| self.proofs.contains_key(h)),
+        }
+    }
+}
+
+fn unify(pattern: &Atom, fact: &Fact, env: &BTreeMap<String,String>) -> Option<BTreeMap<String,String>> {
+    if pattern.predicate != fact.predicate || pattern.terms.len()!=fact.terms.len() { return None; }
+    let mut next=env.clone();
+    for (p,v) in pattern.terms.iter().zip(&fact.terms) {
+        match p {
+            Term::Const(c) if c != v => return None,
+            Term::Const(_) => {},
+            Term::Var(name) => if let Some(old)=next.get(name) { if old != v { return None; } }
+                else { next.insert(name.clone(),v.clone()); },
+        }
+    }
+    Some(next)
+}
+fn ground(atom:&Atom, env:&BTreeMap<String,String>) -> Option<Fact> {
+    Some(Fact { predicate:atom.predicate.clone(), terms:atom.terms.iter().map(|t| match t {
+        Term::Const(c)=>Some(c.clone()), Term::Var(v)=>env.get(v).cloned()
+    }).collect::<Option<Vec<_>>>()? })
+}
+fn encode_fact(f:&Fact,h:&mut blake3::Hasher) {
+    h.update(&(f.predicate.len() as u64).to_be_bytes()); h.update(f.predicate.as_bytes());
+    h.update(&(f.terms.len() as u64).to_be_bytes());
+    for t in &f.terms { h.update(&(t.len() as u64).to_be_bytes()); h.update(t.as_bytes()); }
+}
+fn fact_digest(f:&Fact)->[u8;32] { let mut h=blake3::Hasher::new(); encode_fact(f,&mut h); *h.finalize().as_bytes() }
+fn source_hash(f:&Fact, source:&[u8;32])->[u8;32] {
+    let mut h=blake3::Hasher::new(); h.update(b"KALKI-01101983-EDB-V1\0"); encode_fact(f,&mut h); h.update(source); *h.finalize().as_bytes()
+}
+fn derived_hash(rule:&str,f:&Fact,parents:&[[u8;32]],barrier:&[u8;32])->[u8;32] {
+    let mut h=blake3::Hasher::new(); h.update(b"KALKI-01101983-IDB-V1\0");
+    h.update(&(rule.len() as u64).to_be_bytes()); h.update(rule.as_bytes()); encode_fact(f,&mut h);
+    h.update(&(parents.len() as u64).to_be_bytes()); for p in parents { h.update(p); }
+    h.update(barrier); *h.finalize().as_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn fact(p:&str, ts:&[&str])->Fact { Fact { predicate:p.into(), terms:ts.iter().map(|s|s.to_string()).collect() } }
+    #[test]
+    fn compiles_multi_rule_horn_clauses_and_stratifies_negation() {
+        let rules=compile_rules("compromised(X) :- connected(X, Y), infected(Y), not isolated(X).").unwrap();
+        assert_eq!(rules[0].stratum,1);
+        assert_eq!(rules[0].body.len(),3);
+        assert!(compile_rules("bad(X) :- not good(X).").is_err());
+    }
+    #[test]
+    fn rejects_unstratifiable_negative_cycle() {
+        assert_eq!(compile_rules("p(X) :- q(X), not r(X). r(X) :- p(X)."),
+            Err(CompileError::UnstratifiedNegation));
+    }
+    #[test]
+    fn derives_and_verifies_provenance_with_stratified_negation() {
+        let rules=compile_rules("compromised(X) :- connected(X, Y), infected(Y), not isolated(X).").unwrap();
+        let mut e=PcasEngine::default();
+        e.insert_base(fact("connected",&["node-a","node-b"]),[1;32]);
+        e.insert_base(fact("infected",&["node-b"]),[2;32]);
+        e.evaluate(&rules,64).unwrap();
+        let target=fact("compromised",&["node-a"]);
+        assert!(e.facts().contains(&target));
+        let proofs=e.proofs();
+        let derived=proofs.iter().find(|p|p.fact==target).unwrap();
+        assert!(e.verify_proof(&derived.hash));
+        let mut e2=PcasEngine::default();
+        e2.insert_base(fact("connected",&["node-a","node-b"]),[1;32]);
+        e2.insert_base(fact("infected",&["node-b"]),[2;32]);
+        e2.insert_base(fact("isolated",&["node-a"]),[3;32]);
+        e2.evaluate(&rules,64).unwrap();
+        assert!(!e2.facts().contains(&target));
+    }
+}
