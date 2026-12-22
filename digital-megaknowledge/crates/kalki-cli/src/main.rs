@@ -81,7 +81,7 @@ fn hex(bytes: &[u8; 32]) -> String { bytes.iter().map(|b| format!("{b:02x}")).co
 mod tests {
     use super::*;
     #[test]
-    fn hash_parser_rejects_wrong_length() { assert!(parse_hash("abcd").is_err()); }
+    fn hash_parser_rejects_wrong_length() { assert!(parse_hash("abcd").is_err()); assert!(parse_hash("a".repeat(63).as_str()).is_err()); }
     #[test]
     fn hash_parser_round_trips() {
         let original = [0xabu8; 32];
