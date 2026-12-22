@@ -43,7 +43,7 @@ INSERT INTO entity_velocity_policy (
     signers_below_threshold, signers_at_threshold, last_nonce,
     policy_hash, enabled
 ) VALUES (
-    'pcse-ci-expiry', 5000000, 1000000, 1, 2, 0,
+    'pcse-ci-expiry', 5000000, 1000000, 1, 2, 1,
     decode(repeat('cd', 32), 'hex'), true
 );
 INSERT INTO entity_velocity_reservation (
@@ -57,7 +57,7 @@ INSERT INTO entity_velocity_reservation (
 );
 DO $$
 BEGIN
-    IF NOT kalki_reserve_stateful_velocity('pcse-ci-expiry', 'fresh-window', 1, 100, 1) THEN
+    IF NOT kalki_reserve_stateful_velocity('pcse-ci-expiry', 'fresh-window', 2, 100, 1) THEN
         RAISE EXCEPTION 'reservation older than 24h must not count';
     END IF;
 END $$;
