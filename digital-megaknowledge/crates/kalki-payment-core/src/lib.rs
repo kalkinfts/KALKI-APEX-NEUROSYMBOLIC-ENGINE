@@ -233,6 +233,26 @@ mod tests {
     }
 
     #[test]
+    fn rejects_fractional_basis_point_over_policy_cap() {
+        let mut p = intent();
+        p.amount_minor = 10_000;
+        p.tax_withheld_minor = 2_001;
+        assert_eq!(p.validate(&policy(), 2_000), Err(RejectReason::TaxRateOverPolicyLimit));
+    }
+
+    #[test]
+    fn rejects_tax_rate_multiplication_overflow() {
+        let mut p = intent();
+        p.amount_minor = u128::MAX;
+        p.tax_withheld_minor = u128::MAX - 1;
+        assert_eq!(p.validate(&policy(), 2_000), Err(RejectReason::AmountOverPolicyLimit));
+        let mut p = intent();
+        p.amount_minor = 1;
+        p.tax_withheld_minor = u128::MAX;
+        assert_eq!(p.validate(&policy(), 2_000), Err(RejectReason::TaxExceedsAmount));
+    }
+
+    #[test]
     fn canonical_digest_is_stable_and_policy_bound() {
         let p = intent();
         let a = p.idempotency_digest(&[1; 32]);
