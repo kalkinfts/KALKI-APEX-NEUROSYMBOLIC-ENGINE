@@ -91,6 +91,8 @@ impl SovereignLedger {
         let tx = self.database.begin_write()
             .map_err(|e| LedgerError::Storage(e.to_string()))?;
         {
+            let _records = tx.open_table(RECORDS)
+                .map_err(|e| LedgerError::Storage(e.to_string()))?;
             let mut meta = tx.open_table(META)
                 .map_err(|e| LedgerError::Storage(e.to_string()))?;
             if meta.get("sequence").map_err(|e| LedgerError::Storage(e.to_string()))?.is_none() {
