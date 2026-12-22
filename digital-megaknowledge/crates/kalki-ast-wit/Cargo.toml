@@ -1,0 +1,13 @@
+[package]
+name = "kalki-ast-wit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+tree-sitter.workspace = true
+tree-sitter-md.workspace = true
+
+[lints]
+workspace = true
