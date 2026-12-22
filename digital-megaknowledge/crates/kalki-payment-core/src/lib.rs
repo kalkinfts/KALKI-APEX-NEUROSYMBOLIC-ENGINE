@@ -289,6 +289,39 @@ mod tests {
     }
 
     #[test]
+    fn rejects_untrusted_sender_and_failed_mta_authentication() {
+        let mut p = intent();
+        p.sender_domain = "attacker.example".into();
+        assert_eq!(p.validate(&policy(), 2_000), Err(RejectReason::InvalidSenderDomain));
+        let mut p = intent();
+        p.authentication_passed = false;
+        assert_eq!(p.validate(&policy(), 2_000), Err(RejectReason::AuthenticationFailed));
+    }
+
+    #[test]
+    fn enforces_distinct_signer_count_at_threshold() {
+        let mut p = intent();
+        p.amount_minor = 1_000_000;
+        p.tax_withheld_minor = 200_000;
+        p.verified_signer_count = 1;
+        assert_eq!(p.validate(&policy(), 2_000), Err(RejectReason::InsufficientSignatures));
+        p.verified_signer_count = 2;
+        assert_eq!(p.validate(&policy(), 2_000), Ok(()));
+    }
+
+    #[test]
+    fn same_country_tax_is_zero_and_exemption_is_explicit() {
+        let mut p = intent();
+        p.payer_country_numeric = p.payee_country_numeric;
+        p.tax_withheld_minor = 0;
+        assert_eq!(p.validate(&policy(), 2_000), Ok(()));
+        let mut p = intent();
+        p.vat_exempt = true;
+        p.tax_withheld_minor = 0;
+        assert_eq!(p.validate(&policy(), 2_000), Ok(()));
+    }
+
+    #[test]
     fn canonical_digest_is_stable_and_policy_bound() {
         let p = intent();
         let a = p.idempotency_digest(&[1; 32]);
