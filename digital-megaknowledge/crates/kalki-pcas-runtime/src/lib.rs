@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::{atomic::{AtomicBool, Ordering}, Mutex};
 
+pub const SPEC_KIND: u16 = 0x1000;
 pub const INPUT_KIND: u16 = 0x1001;
 pub const VERDICT_KIND: u16 = 0x1002;
 pub const REJECTION_KIND: u16 = 0x1003;
@@ -56,10 +57,19 @@ impl PcasRuntime {
     pub fn open(path: impl AsRef<Path>, epoch: u32, spec: InvariantSpec) -> Result<Self> {
         let ledger = EventLedger::open(path, epoch)?;
         ledger.verify_chain().context("verify PCAS ledger before replay")?;
+        let mut head = ledger.head()?;
+        if head.sequence == 0 {
+            ledger.append("pcas-runtime", SPEC_KIND, &bincode::serialize(&spec)?)?;
+            head = ledger.head()?;
+        } else {
+            let frame = ledger.replay_range(1, 1)?.remove(0);
+            ensure!(frame.kind == SPEC_KIND, "PCAS ledger is missing its initial invariant-spec frame");
+            let stored_spec: InvariantSpec = bincode::deserialize(&frame.payload)?;
+            ensure!(stored_spec == spec, "active invariant specification differs from the durable ledger contract");
+        }
         let mut observer = ObserverEngine::new(spec).map_err(|error| anyhow::anyhow!("invalid observer specification: {error:?}"))?;
-        let head = ledger.head()?;
         let mut pending: Option<(u64, std::result::Result<ObservationReport, String>)> = None;
-        let mut first = 1_u64;
+        let mut first = 2_u64;
         while first <= head.sequence {
             let last = head.sequence.min(first.saturating_add(REPLAY_CHUNK - 1));
             for frame in ledger.replay_range(first, last)? {
@@ -189,11 +199,11 @@ mod tests {
         let runtime = PcasRuntime::open(&path, 1983, spec()).unwrap();
         let result = runtime.ingest("edge-mu", input(10, 1, 40, false)).unwrap();
         assert!(matches!(result, RuntimeOutcome::Accepted { .. }));
-        assert_eq!(runtime.head().unwrap().sequence, 2);
+        assert_eq!(runtime.head().unwrap().sequence, 3);
         runtime.verify().unwrap();
         drop(runtime);
         let recovered = PcasRuntime::open(&path, 1983, spec()).unwrap();
-        assert_eq!(recovered.head().unwrap().sequence, 2);
+        assert_eq!(recovered.head().unwrap().sequence, 3);
         recovered.verify().unwrap();
     }
 
@@ -203,13 +213,14 @@ mod tests {
         let path = dir.path().join("pcas.redb");
         let event = input(10, 1, 40, false);
         let ledger = EventLedger::open(&path, 1983).unwrap();
+        ledger.append("pcas-runtime", SPEC_KIND, &bincode::serialize(&spec()).unwrap()).unwrap();
         ledger.append("edge-mu", INPUT_KIND, &bincode::serialize(&event).unwrap()).unwrap();
         drop(ledger);
         let recovered = PcasRuntime::open(&path, 1983, spec()).unwrap();
         assert_eq!(recovered.head().unwrap().sequence, 2);
         drop(recovered);
         let reopened = PcasRuntime::open(&path, 1983, spec()).unwrap();
-        assert_eq!(reopened.head().unwrap().sequence, 2, "recovery must not append duplicate verdicts");
+        assert_eq!(reopened.head().unwrap().sequence, 3, "recovery must not append duplicate verdicts");
     }
 
     #[test]
@@ -223,8 +234,8 @@ mod tests {
             RuntimeOutcome::Accepted { .. } => panic!("non-conserving flow should be rejected"),
             RuntimeOutcome::Rejected { .. } => {}
         }
-        let frames = runtime.ledger.replay_range(1, 4).unwrap();
-        let verdict: VerdictRecord = bincode::deserialize(&frames[3].payload).unwrap();
+        let frames = runtime.ledger.replay_range(1, 5).unwrap();
+        let verdict: VerdictRecord = bincode::deserialize(&frames[4].payload).unwrap();
         assert!(!verdict.report.accepted);
         assert_eq!(verdict.report.violations[0].counterexample.len(), 2);
         assert_ne!(verdict.report.violations[0].trace_digest, [0; 32]);
@@ -240,6 +251,6 @@ mod tests {
         assert!(matches!(result, RuntimeOutcome::Rejected { .. }));
         drop(runtime);
         let reopened = PcasRuntime::open(&path, 1983, spec()).unwrap();
-        assert_eq!(reopened.head().unwrap().sequence, 4);
+        assert_eq!(reopened.head().unwrap().sequence, 5);
     }
 }
