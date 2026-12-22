@@ -87,7 +87,7 @@ mod tests {
             let decoded: DagArtifact = bincode::deserialize(raw)?;
             Ok(decoded.source_code)
         }).unwrap();
-        assert_eq!(value.unwrap(), Some("code".into()));
+        assert_eq!(value.unwrap(), "code");
     }
 
     #[test]
