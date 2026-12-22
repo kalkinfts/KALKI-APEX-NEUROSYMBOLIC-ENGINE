@@ -40,7 +40,7 @@ pub fn execute_bounded_wasm(wasm: &[u8], max_memory_bytes: usize, max_fuel: u64)
     let engine = Engine::new(&config)?;
     let module = Module::new(&engine, wasm)?;
     let state = State { limits: StoreLimitsBuilder::new().memory_size(max_memory_bytes)
-        .instances(1).memories(1).tables(1).build() };
+        .table_elements(100_000).instances(1).memories(1).tables(1).build() };
     let mut store = Store::new(&engine, state);
     store.limiter(|s| &mut s.limits);
     store.set_fuel(max_fuel)?;
