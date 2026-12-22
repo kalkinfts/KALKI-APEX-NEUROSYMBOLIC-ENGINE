@@ -3,6 +3,7 @@ use kalki_payment_core::stateful_admission::{
 };
 use kalki_payment_core::PaymentIntent;
 use sqlx::postgres::PgPoolOptions;
+use sqlx::Row;
 
 struct TestKernel;
 impl StatefulKernel for TestKernel {
