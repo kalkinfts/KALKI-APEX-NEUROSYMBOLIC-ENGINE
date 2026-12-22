@@ -49,7 +49,7 @@ pub fn execute_bounded_wasm(wasm: &[u8], max_memory_bytes: usize, max_fuel: u64)
     store.set_fuel(max_fuel)?;
     let instance = Instance::new(&mut store, &module, &[])?;
     let run = instance.get_typed_func::<(), i32>(&mut store, "verify")?;
-    Ok(run.call(&mut store, ())?)
+    run.call(&mut store, ())
 }
 
 #[cfg(test)]
