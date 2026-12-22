@@ -205,7 +205,7 @@ pub fn execute_authorized_wasm(
     policy: &ExecutionPolicy,
 ) -> Result<i32> {
     let verified = grant.verify(signature, issuer, expected_subject, now_unix, policy)?;
-    let digest = Sha256::digest(wasm).into();
+    let digest: [u8; 32] = Sha256::digest(wasm).into();
     ensure!(&digest == verified.artifact_digest(), "CAPABILITY_VIOLATION: artifact digest mismatch");
     execute_bounded_wasm(wasm, verified.max_memory_bytes(), verified.max_fuel())
 }
