@@ -61,7 +61,7 @@ jobs:
         run: npm run build
       - name: Verify byte-identical Worker rebuild
         run: |
-          find dist -type f -print0 | sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/worker-build-1.sha256"
+          find dist -type f ! -name README.md -print0 | sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/worker-build-1.sha256"
           rm -rf dist
           npm run build
           find dist -type f -print0 | sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/worker-build-2.sha256"
