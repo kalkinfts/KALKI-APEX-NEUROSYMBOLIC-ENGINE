@@ -57,6 +57,25 @@ use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use std::collections::BTreeSet;
 
 const CAPABILITY_DOMAIN: &[u8] = b"KALKI-WASM-CAPABILITY-V1\\0";
+const MAX_CAPABILITY_TTL_SECONDS: u64 = 300;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecutionPolicy {
+    pub audience: String,
+    pub max_memory_bytes: usize,
+    pub max_fuel: u64,
+    pub allowed_syscalls: BTreeSet<String>,
+    pub allowed_egress_hosts: BTreeSet<String>,
+}
+
+impl ExecutionPolicy {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(!self.audience.is_empty(), "empty execution audience");
+        ensure!(self.max_memory_bytes >= 65_536 && self.max_fuel > 0,
+            "invalid execution policy resource bounds");
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CapabilityGrant {
@@ -102,10 +121,23 @@ impl CapabilityGrant {
         trusted_issuer: &VerifyingKey,
         expected_subject: &str,
         now_unix: u64,
+        policy: &ExecutionPolicy,
     ) -> Result<VerifiedCapability> {
+        policy.validate()?;
         ensure!(self.subject == expected_subject, "capability subject mismatch");
+        ensure!(self.audience == policy.audience, "capability audience mismatch");
         ensure!(now_unix >= self.issued_at_unix, "capability not yet valid");
         ensure!(now_unix < self.expires_at_unix, "capability expired");
+        ensure!(self.expires_at_unix - self.issued_at_unix <= MAX_CAPABILITY_TTL_SECONDS,
+            "capability lifetime exceeds policy");
+        ensure!(self.max_memory_bytes <= policy.max_memory_bytes,
+            "capability memory budget exceeds policy");
+        ensure!(self.max_fuel <= policy.max_fuel,
+            "capability fuel budget exceeds policy");
+        ensure!(self.allowed_syscalls.is_subset(&policy.allowed_syscalls),
+            "capability syscall set exceeds policy");
+        ensure!(self.egress_hosts.is_subset(&policy.allowed_egress_hosts),
+            "capability egress set exceeds policy");
         let payload = self.canonical_bytes()?;
         trusted_issuer.verify(&payload, &Signature::from_bytes(signature))?;
         ensure!(self.allowed_syscalls.iter().all(|name|
@@ -169,8 +201,9 @@ pub fn execute_authorized_wasm(
     issuer: &VerifyingKey,
     expected_subject: &str,
     now_unix: u64,
+    policy: &ExecutionPolicy,
 ) -> Result<i32> {
-    let verified = grant.verify(signature, issuer, expected_subject, now_unix)?;
+    let verified = grant.verify(signature, issuer, expected_subject, now_unix, policy)?;
     let digest = *blake3::hash(wasm).as_bytes();
     ensure!(&digest == verified.artifact_digest(), "CAPABILITY_VIOLATION: artifact digest mismatch");
     execute_bounded_wasm(wasm, verified.max_memory_bytes(), verified.max_fuel())
@@ -233,13 +266,20 @@ mod tests {
             max_fuel: 10_000,
         };
         let signature = grant.sign(&issuer).unwrap();
-        let verified = grant.verify(&signature, &issuer.verifying_key(), "kalki.test-module", 150).unwrap();
+        let policy = ExecutionPolicy {
+            audience: "kalki-wasm-runtime".into(),
+            max_memory_bytes: 2 * 1024 * 1024,
+            max_fuel: 20_000,
+            allowed_syscalls: BTreeSet::from(["clock_gettime".into()]),
+            allowed_egress_hosts: BTreeSet::from(["mesh.internal".into()]),
+        };
+        let verified = grant.verify(&signature, &issuer.verifying_key(), "kalki.test-module", 150, &policy).unwrap();
         assert!(verified.authorize_syscall("clock_gettime").is_ok());
         assert!(verified.authorize_syscall("execve").is_err());
         assert!(verified.authorize_egress_host("mesh.internal").is_ok());
         assert!(verified.authorize_egress_host("evil.example").is_err());
         assert_eq!(execute_authorized_wasm(
-            &wasm, &grant, &signature, &issuer.verifying_key(), "kalki.test-module", 150,
+            &wasm, &grant, &signature, &issuer.verifying_key(), "kalki.test-module", 150, &policy,
         ).unwrap(), 42);
     }
 
@@ -257,11 +297,15 @@ mod tests {
             max_memory_bytes: 65_536, max_fuel: 100,
         };
         let signature = grant.sign(&issuer).unwrap();
-        assert!(grant.verify(&signature, &issuer.verifying_key(), "module-a", 20).is_err());
-        assert!(grant.verify(&signature, &issuer.verifying_key(), "module-b", 15).is_err());
+        let policy = ExecutionPolicy {
+            audience: "wasm".into(), max_memory_bytes: 65_536, max_fuel: 100,
+            allowed_syscalls: BTreeSet::new(), allowed_egress_hosts: BTreeSet::new(),
+        };
+        assert!(grant.verify(&signature, &issuer.verifying_key(), "module-a", 20, &policy).is_err());
+        assert!(grant.verify(&signature, &issuer.verifying_key(), "module-b", 15, &policy).is_err());
         let substituted = wasm.iter().copied().chain([0]).collect::<Vec<_>>();
         assert!(execute_authorized_wasm(
-            &substituted, &grant, &signature, &issuer.verifying_key(), "module-a", 15,
+            &substituted, &grant, &signature, &issuer.verifying_key(), "module-a", 15, &policy,
         ).is_err());
     }
 
