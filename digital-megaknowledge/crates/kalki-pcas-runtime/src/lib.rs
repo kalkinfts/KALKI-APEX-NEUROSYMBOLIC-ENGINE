@@ -266,7 +266,7 @@ mod tests {
         let runtime = PcasRuntime::open(&path, 1983, spec()).unwrap();
         runtime.ingest("edge-mu", input(100, 1, 0, false)).unwrap();
         let result = runtime.ingest("edge-mu", input(99, 2, 0, false)).unwrap();
-        assert!(matches!(result, RuntimeOutcome::Rejected { .. }));
+        assert!(matches!(result, RuntimeOutcome::Invalid { .. }));
         drop(runtime);
         let reopened = PcasRuntime::open(&path, 1983, spec()).unwrap();
         assert_eq!(reopened.head().unwrap().sequence, 5);
