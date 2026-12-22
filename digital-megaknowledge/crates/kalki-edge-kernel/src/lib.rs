@@ -6,7 +6,8 @@
 /// Compute one saturated Q15 diagonal state update without allocation.
 ///
 /// The intermediate sum uses i64 so the two i16 products cannot overflow.
-/// Rounding is symmetric around zero; the result saturates to i32.
+/// Rounding is symmetric around zero and rounds exact half-way values away
+/// from zero; the result saturates to i32.
 #[inline]
 pub fn q15_step(a_q15: i16, b_q15: i16, state_q15: i32, input_q15: i16) -> i32 {
     let recurrent = i64::from(a_q15) * i64::from(state_q15);
@@ -15,7 +16,7 @@ pub fn q15_step(a_q15: i16, b_q15: i16, state_q15: i32, input_q15: i16) -> i32 {
     let rounded = if sum >= 0 {
         sum.saturating_add(1 << 14) >> 15
     } else {
-        sum.saturating_sub(1 << 14) >> 15
+        -sum.saturating_neg().saturating_add(1 << 14).saturating_div(1 << 15)
     };
     if rounded > i64::from(i32::MAX) {
         i32::MAX
@@ -56,6 +57,12 @@ mod tests {
     }
 
     #[test]
+    fn rounds_negative_halfway_values_away_from_zero() {
+        assert_eq!(q15_step(0, 1, 0, -16_384), -1);
+        assert_eq!(q15_step(0, 1, 0, 16_384), 1);
+    }
+
+    #[test]
     fn saturates_extreme_state_without_wrapping() {
         assert_eq!(q15_step(i16::MIN, i16::MIN, i32::MIN, i16::MIN), i32::MAX);
         assert_eq!(q15_step(i16::MIN, i16::MIN, i32::MAX, i16::MAX), i32::MIN);
@@ -67,9 +74,9 @@ mod tests {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(not(test))]
 #[panic_handler]
-fn wasm_panic(_info: &core::panic::PanicInfo<'_>) -> ! {
+fn kernel_panic(_info: &core::panic::PanicInfo<'_>) -> ! {
     loop {
         core::hint::spin_loop();
     }
