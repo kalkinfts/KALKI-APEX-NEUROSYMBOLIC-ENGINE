@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  canonicalJson, compareHlc, eventDigest, mergeEnvelope, verifyEnvelope,
+  canonicalJson, compareHlc, eventDigest, mergeEnvelope, signEnvelope, verifyEnvelope,
   type PillarEnvelope, type UnsignedEnvelope
 } from "../src/protocol";
 
@@ -23,6 +23,15 @@ describe("KALKI signed edge protocol", () => {
     const b = { ...a, value:null, hlc:{wallMs:11,counter:0,nodeId:"b"}, eventId:"b" };
     expect(mergeEnvelope(a,b)).toEqual(mergeEnvelope(b,a));
     expect(mergeEnvelope(a,b).value).toBeNull();
+  });
+  it("creates an envelope using the local operator key and verifies it", async () => {
+    const pair = await crypto.subtle.generateKey({ name:"Ed25519" }, true, ["sign","verify"]);
+    const publicKeyRaw = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
+    const event = await signEnvelope({
+      cctld: "mu", key: "settings/theme", value: "dark",
+      hlc: { wallMs: Date.now(), counter: 0, nodeId: "node-signing" }
+    }, pair.privateKey, publicKeyRaw);
+    expect(await verifyEnvelope(event, { "node-signing": event.publicKeyHex })).toBe(true);
   });
   it("verifies Ed25519 signature and content-bound event id", async () => {
     const pair = await crypto.subtle.generateKey({ name:"Ed25519" }, true, ["sign","verify"]);
