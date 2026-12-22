@@ -149,3 +149,19 @@ jobs:
           END $$;
           SQL
           psql -h 127.0.0.1 -U kalki_test -d kalki_test -v ON_ERROR_STOP=1 -f digital-megaknowledge/payment-rail/verification/stateful_velocity_test.sql
+
+  wasm-edge-kernel:
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: digital-megaknowledge
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Build allocation-free WASM edge kernel
+        run: cargo build -p kalki-edge-kernel --release --target wasm32-unknown-unknown
+      - name: Verify WASM artifact exists
+        run: test -s target/wasm32-unknown-unknown/release/kalki_edge_kernel.wasm
