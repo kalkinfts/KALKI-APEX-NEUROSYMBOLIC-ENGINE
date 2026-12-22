@@ -92,7 +92,10 @@ impl PaymentIntent {
         }
         let rate_scaled = self.tax_withheld_minor.checked_mul(10_000)
             .ok_or(RejectReason::ArithmeticOverflow)?;
-        if rate_scaled / self.amount_minor > u128::from(policy.max_tax_rate_bps) {
+        let max_tax_scaled = self.amount_minor
+            .checked_mul(u128::from(policy.max_tax_rate_bps))
+            .ok_or(RejectReason::ArithmeticOverflow)?;
+        if rate_scaled > max_tax_scaled {
             return Err(RejectReason::TaxRateOverPolicyLimit);
         }
         if self.destination_ref.is_empty()
