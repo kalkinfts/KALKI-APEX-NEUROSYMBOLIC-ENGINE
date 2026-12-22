@@ -11,7 +11,7 @@ Implemented invariant classes:
 - Closed-flow conservation (sum of signed deltas must equal zero).
 
 A violation includes the exact retained counterexample events, their sequence
-numbers and a domain-separated BLAKE3 trace digest. Timestamp regression,
+numbers and a domain-separated SHA-256 trace digest. Timestamp regression,
 invalid specs and sequence overflow fail closed. Spec changes are returned as
 explicit drift records; they do not silently mutate the active policy.
 
