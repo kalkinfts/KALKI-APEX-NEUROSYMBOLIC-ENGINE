@@ -117,3 +117,13 @@ This is a contract map, not a claim that all adapters are connected today.
 6. Release: reproducible builds, signed artifacts, SBOM, dependency audit, CI green, staged rollout and rollback drill.
 
 Until all relevant gates are met, label the mesh and cyber-defense layers as prototypes or planned adapters, not production sovereignty guarantees.
+
+
+## 12. PCEK and hyperbolic routing implementation status
+
+The branch now adds two isolated workspace crates:
+
+- `kalki-pce-kernel`: a bounded, straight-line integer bytecode interpreter; static admission checks; indexed BLAKE3 Merkle state roots; capsule commitments; and a Z3 CLI gate that accepts only an UNSAT result for an explicitly supplied, code-digest-bound arithmetic obligation. This is not a proof of arbitrary program semantics or LLM intent. The interpreter is not yet connected to the sovereign ledger or an operating-system syscall gate.
+- `kalki-hyperbolic-router`: Poincare-disk geodesic distance and deterministic greedy next-hop selection over a supplied adjacency graph. It does not perform peer discovery, graph embedding, Ricci-flow optimization, or encrypted transport. O(log N) expected routing is not claimed without a graph model, embedding-quality assumptions, and measured route statistics.
+
+No zero-knowledge rollup prover/verifier is included. The mesh `ProofVerifier` trait remains an interface. A Z3 transcript, BLAKE3 Merkle root, or Ed25519 signature is not a zero-knowledge proof. See [PCEK and Hyperbolic Mesh Engineering](PCEK_HYPERBOLIC_MESH_ENGINEERING.md) for instruction encoding, bounds, validation commands, and remaining gates.
