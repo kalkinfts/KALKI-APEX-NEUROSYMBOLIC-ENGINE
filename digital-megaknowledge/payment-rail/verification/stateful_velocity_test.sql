@@ -14,13 +14,13 @@ INSERT INTO entity_velocity_policy (
 -- threshold must require two signers, even though each individual amount is small.
 DO $$
 BEGIN
-    IF NOT kalki_reserve_stateful_velocity('pcse-ci-entity', 'small-1', 1, 999900, 1) THEN
+    IF NOT kalki_reserve_stateful_velocity('pcse-ci-entity', 'small-1', 1, 999900, 1, clock_timestamp()) THEN
         RAISE EXCEPTION 'first below-threshold reservation should pass';
     END IF;
-    IF kalki_reserve_stateful_velocity('pcse-ci-entity', 'small-2', 2, 100, 1) THEN
+    IF kalki_reserve_stateful_velocity('pcse-ci-entity', 'small-2', 2, 100, 1, clock_timestamp()) THEN
         RAISE EXCEPTION 'threshold-crossing reservation must require two signers';
     END IF;
-    IF NOT kalki_reserve_stateful_velocity('pcse-ci-entity', 'small-2-approved', 2, 100, 2) THEN
+    IF NOT kalki_reserve_stateful_velocity('pcse-ci-entity', 'small-2-approved', 2, 100, 2, clock_timestamp()) THEN
         RAISE EXCEPTION 'threshold-crossing reservation with two signers should pass';
     END IF;
 END $$;
@@ -28,10 +28,10 @@ END $$;
 -- Replay and nonce gaps fail closed.
 DO $$
 BEGIN
-    IF kalki_reserve_stateful_velocity('pcse-ci-entity', 'small-2-approved', 3, 1, 2) THEN
+    IF kalki_reserve_stateful_velocity('pcse-ci-entity', 'small-2-approved', 3, 1, 2, clock_timestamp()) THEN
         RAISE EXCEPTION 'duplicate transaction must be rejected';
     END IF;
-    IF kalki_reserve_stateful_velocity('pcse-ci-entity', 'nonce-gap', 4, 1, 2) THEN
+    IF kalki_reserve_stateful_velocity('pcse-ci-entity', 'nonce-gap', 4, 1, 2, clock_timestamp()) THEN
         RAISE EXCEPTION 'nonce gap must be rejected';
     END IF;
 END $$;
@@ -57,7 +57,7 @@ INSERT INTO entity_velocity_reservation (
 );
 DO $$
 BEGIN
-    IF NOT kalki_reserve_stateful_velocity('pcse-ci-expiry', 'fresh-window', 2, 100, 1) THEN
+    IF NOT kalki_reserve_stateful_velocity('pcse-ci-expiry', 'fresh-window', 2, 100, 1, clock_timestamp()) THEN
         RAISE EXCEPTION 'reservation older than 24h must not count';
     END IF;
 END $$;
