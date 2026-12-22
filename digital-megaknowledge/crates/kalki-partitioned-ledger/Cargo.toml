@@ -1,0 +1,19 @@
+[package]
+name = "kalki-partitioned-ledger"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Durable per-actor append-only streams for KALKI 01101983 anti-entropy"
+
+[dependencies]
+anyhow.workspace = true
+bincode.workspace = true
+blake3.workspace = true
+redb.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+tempfile = "3.14"
+
+[lints]
+workspace = true
