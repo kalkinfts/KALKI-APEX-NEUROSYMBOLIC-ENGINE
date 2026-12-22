@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/kalki-ast-wit", "crates/kalki-merkle-db", "crates/kalki-sandbox", "crates/kalki-cli", "crates/kalki-pchs", "crates/kalki-payment-core", "crates/kalki-mesh", "crates/kalki-edge-runtime", "crates/kalki-edge-kernel", "crates/kalki-pce-kernel", "crates/kalki-hyperbolic-router", "crates/kalki-quantum-lab", "crates/kalki-sovereign-node", "crates/kalki-substrate-model", "crates/kalki-observer", "crates/kalki-provenance", "crates/kalki-event-ledger", "crates/kalki-pcas-runtime", "crates/kalki-partitioned-ledger"]
+members = ["crates/kalki-ast-wit", "crates/kalki-merkle-db", "crates/kalki-sandbox", "crates/kalki-cli", "crates/kalki-pchs", "crates/kalki-payment-core", "crates/kalki-mesh", "crates/kalki-edge-runtime", "crates/kalki-edge-kernel", "crates/kalki-pce-kernel", "crates/kalki-hyperbolic-router", "crates/kalki-quantum-lab", "crates/kalki-sovereign-node", "crates/kalki-substrate-model", "crates/kalki-observer", "crates/kalki-provenance", "crates/kalki-event-ledger", "crates/kalki-pcas-runtime", "crates/kalki-partitioned-ledger", "crates/kalki-fabric-runtime"]
 
 [workspace.package]
 version = "0.1.0"
