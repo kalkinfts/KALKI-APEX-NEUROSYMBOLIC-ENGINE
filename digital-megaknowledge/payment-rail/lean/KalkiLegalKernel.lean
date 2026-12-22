@@ -8,6 +8,7 @@ abbrev CountryCode := Nat
 structure PaymentIR where
   txId : String
   senderDomain : String
+  dkimDmarcPass : Bool
   nonce : Nat
   createdAtMs : Nat
   expiresAtMs : Nat
@@ -21,6 +22,7 @@ structure PaymentIR where
 
 structure Policy where
   allowedCountries : List CountryCode
+  trustedSenderDomains : List String
   maxAmountMinor : MinorUnits
   thresholdMinor : MinorUnits
   signaturesBelow : Nat
@@ -32,6 +34,8 @@ structure Policy where
 def validEnvelope (p : PaymentIR) (policy : Policy) (nowMs : Nat) : Prop :=
   p.txId.length > 0 ∧
   p.senderDomain.length > 0 ∧
+  p.dkimDmarcPass = true ∧
+  p.senderDomain ∈ policy.trustedSenderDomains ∧
   p.nonce > 0 ∧
   p.createdAtMs ≤ nowMs ∧
   nowMs ≤ p.expiresAtMs ∧
