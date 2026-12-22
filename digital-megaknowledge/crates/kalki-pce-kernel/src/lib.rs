@@ -164,8 +164,44 @@ pub struct ValidatedCapsule {
     max_steps: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BoundObligation {\n    inner: SsaObligation,\n}\n\nimpl BoundObligation {\n    /// Binds an explicit arithmetic invariant to four signed 64-bit limbs of\n    /// the exact bytecode digest before sending the negated postcondition to Z3.\n    pub fn new(\n        code_digest: [u8; 32],\n        mut variables: Vec<String>,\n        mut assumptions: Vec<kalki_pchs::BoolExpr>,\n        postcondition: kalki_pchs::BoolExpr,\n    ) -> Result<Self, KernelError> {\n        for index in 0..4 {\n            let name = format!(\"pcek_code_digest_{index}\");\n            if !variables.contains(&name) { variables.push(name.clone()); }\n            let mut limb = [0_u8; 8];\n            limb.copy_from_slice(&code_digest[index * 8..(index + 1) * 8]);\n            assumptions.push(kalki_pchs::BoolExpr::Eq(\n                kalki_pchs::IntExpr::Var(name),\n                kalki_pchs::IntExpr::Const(i64::from_be_bytes(limb)),\n            ));\n        }\n        let inner = SsaObligation::new(variables, assumptions, postcondition)\n            .map_err(|error| KernelError::InvalidObligation(error.to_string()))?;\n        Ok(Self { inner })\n    }\n\n    pub fn to_smt2(&self) -> Result<String, KernelError> {\n        self.inner.to_smt2().map_err(|error| KernelError::InvalidObligation(error.to_string()))\n    }\n}\n\npub struct SolverEvidence {
+#[derive(Debug, Clone)]
+pub struct BoundObligation {
+    inner: SsaObligation,
+}
+
+impl BoundObligation {
+    /// Binds an explicit arithmetic invariant to four signed 64-bit limbs of
+    /// the exact bytecode digest before sending the negated postcondition to Z3.
+    pub fn new(
+        code_digest: [u8; 32],
+        mut variables: Vec<String>,
+        mut assumptions: Vec<kalki_pchs::BoolExpr>,
+        postcondition: kalki_pchs::BoolExpr,
+    ) -> Result<Self, KernelError> {
+        for index in 0..4 {
+            let name = format!("pcek_code_digest_{index}");
+            if !variables.contains(&name) {
+                variables.push(name.clone());
+            }
+            let mut limb = [0_u8; 8];
+            limb.copy_from_slice(&code_digest[index * 8..(index + 1) * 8]);
+            assumptions.push(kalki_pchs::BoolExpr::Eq(
+                kalki_pchs::IntExpr::Var(name),
+                kalki_pchs::IntExpr::Const(i64::from_be_bytes(limb)),
+            ));
+        }
+        let inner = SsaObligation::new(variables, assumptions, postcondition)
+            .map_err(|error| KernelError::InvalidObligation(error.to_string()))?;
+        Ok(Self { inner })
+    }
+
+    pub fn to_smt2(&self) -> Result<String, KernelError> {
+        self.inner.to_smt2()
+            .map_err(|error| KernelError::InvalidObligation(error.to_string()))
+    }
+}
+
+pub struct SolverEvidence {
     pub code_digest: [u8; 32],
     pub obligation_digest: [u8; 32],
     pub transcript_digest: [u8; 32],
