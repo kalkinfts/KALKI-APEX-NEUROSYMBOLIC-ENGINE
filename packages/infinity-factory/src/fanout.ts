@@ -26,11 +26,11 @@ export function planFanout(peers: PeerTelemetry[], policy: FanoutPolicy): Fanout
       !Number.isSafeInteger(policy.p99BudgetMs) || policy.p99BudgetMs < 1 ||
       !Number.isSafeInteger(policy.errorBudgetPpm) || policy.errorBudgetPpm < 0 ||
       !Number.isSafeInteger(policy.minIntervalMs) || policy.minIntervalMs < 1 ||
-      policy.maxIntervalMs < policy.minIntervalMs || !Number.isSafeInteger(policy.tokenBudget) || policy.tokenBudget < 0)
+      policy.maxIntervalMs < policy.minIntervalMs || policy.maxIntervalMs > 1_000_000_000 || !Number.isSafeInteger(policy.nowMs) || policy.nowMs < 0 || !Number.isSafeInteger(policy.tokenBudget) || policy.tokenBudget < 0)
     throw new Error("invalid fanout policy");
   for (const peer of peers) {
     if (!/^[a-zA-Z0-9._-]{1,64}$/.test(peer.nodeId) ||
-        !Number.isSafeInteger(peer.utilityMilli) || peer.utilityMilli < 0 ||
+        !Number.isSafeInteger(peer.utilityMilli) || peer.utilityMilli < 0 || peer.utilityMilli > 1_000_000 ||
         !Number.isSafeInteger(peer.p99LatencyMs) || peer.p99LatencyMs < 0 ||
         !Number.isSafeInteger(peer.errorRatePpm) || peer.errorRatePpm < 0 || peer.errorRatePpm > 1_000_000 ||
         !Number.isSafeInteger(peer.lastSyncMs) || peer.lastSyncMs < 0)
@@ -38,8 +38,8 @@ export function planFanout(peers: PeerTelemetry[], policy: FanoutPolicy): Fanout
   }
   const healthy = peers.filter(p => p.p99LatencyMs <= policy.p99BudgetMs && p.errorRatePpm <= policy.errorBudgetPpm);
   const score = (p: PeerTelemetry) =>
-    Math.floor((p.utilityMilli * 1_000_000) / (p.p99LatencyMs + 1)) *
-    Math.max(0, 1_000_000 - p.errorRatePpm);
+    Math.floor((p.utilityMilli * Math.max(0, 1_000_000 - p.errorRatePpm)) / (p.p99LatencyMs + 1)) +
+    Math.floor(p.utilityMilli * Math.min(1_000_000, Math.floor(Math.max(0, policy.nowMs - p.lastSyncMs) * 1_000_000 / policy.maxIntervalMs)) / 1_000_000);
   healthy.sort((a,b) => score(b) - score(a) || a.nodeId.localeCompare(b.nodeId));
   const tokensConsumed = Math.min(policy.tokenBudget, policy.maxFanout);
   const selected = healthy.slice(0, tokensConsumed);
