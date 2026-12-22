@@ -127,3 +127,14 @@ def test_merkle_state_root_is_independent_of_event_arrival_order() -> None:
     right.apply_batch([left_b, left_a])
 
     assert left.state_root == right.state_root
+
+def test_ambiguous_numeric_payloads_and_unknown_wire_fields_are_rejected() -> None:
+    with pytest.raises(ProtocolError, match="UNSUPPORTED_CANONICAL_VALUE"):
+        Event.create("actor-a", 1, "0" * 64, {"confidence": 0.95})
+
+    peer = AntiEntropyPeer("SOURCE")
+    event = peer.append("actor-a", {"value": 7})
+    wire = json.loads(event.wire_bytes())
+    wire["unrecognized"] = "must-not-be-ignored"
+    with pytest.raises(ProtocolError, match="EVENT_SCHEMA"):
+        Event.from_wire(json.dumps(wire, sort_keys=True, separators=(",", ":")).encode())
