@@ -2,7 +2,7 @@
 //!
 //! Events are processed in timestamp order. The engine keeps only the active
 //! time window and a bounded idempotency horizon. Violations include the exact
-//! retained counterexample events and a deterministic BLAKE3 trace digest.
+//! retained counterexample events and a deterministic SHA-256 trace digest.
 //! This is a deterministic observer, not a claim of universal invariant
 //! inference: invariant classes and thresholds are explicitly configured.
 
