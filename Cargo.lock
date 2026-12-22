@@ -46,15 +46,15 @@ name = "apex-lattice"
 version = "0.1.0"
 
 [[package]]
-name = "apex-district"
-version = "0.1.0"
-
-[[package]]
 name = "apex-cli"
 version = "0.1.0"
 dependencies = [
  "apex-ir",
 ]
+
+[[package]]
+name = "apex-district"
+version = "0.1.0"
 
 [[package]]
 name = "apex-egraph"
