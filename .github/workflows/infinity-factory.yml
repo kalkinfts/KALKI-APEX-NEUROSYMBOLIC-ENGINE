@@ -1,0 +1,129 @@
+name: Infinity Factory
+
+on:
+  pull_request:
+    paths:
+      - "packages/infinity-factory/**"
+      - ".github/workflows/infinity-factory.yml"
+  push:
+    branches: [main]
+    paths:
+      - "packages/infinity-factory/**"
+      - ".github/workflows/infinity-factory.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  edge-protocol:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    defaults:
+      run:
+        working-directory: packages/infinity-factory
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.ref || github.ref }}
+          fetch-depth: 0
+          persist-credentials: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.19.0"
+      - name: Resolve exact dependency tree
+        run: npm install --force --no-audit --no-fund
+      - name: Preserve generated npm lock candidate
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: infinity-factory-package-lock
+          path: packages/infinity-factory/package-lock.json
+          if-no-files-found: error
+      - name: Install from resolved lockfile
+        run: npm ci --force --no-audit --no-fund
+      - name: Audit locked dependency tree
+        run: npm audit --audit-level=moderate
+      - name: Commit validated npm lockfile to the draft branch
+        if: github.event_name == 'pull_request'
+        run: |
+          git -C ../.. config user.name 'github-actions[bot]'
+          git -C ../.. config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git -C ../.. add packages/infinity-factory/package-lock.json
+          if ! git -C ../.. diff --cached --quiet; then
+            git -C ../.. commit -m 'build(infinity-factory): commit validated npm lockfile'
+            git -C ../.. push origin "HEAD:refs/heads/$GITHUB_HEAD_REF"
+          fi
+      - name: TypeScript strict check
+        run: npm run typecheck
+      - name: Protocol tests
+        run: npm test
+      - name: Build edge worker bundle without deployment
+        run: npm run build
+      - name: Verify byte-identical Worker rebuild
+        run: |
+          find dist -type f ! -name README.md -print0 | sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/worker-build-1.sha256"
+          rm -rf dist
+          npm run build
+          find dist -type f ! -name README.md -print0 | sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/worker-build-2.sha256"
+          diff -u "$RUNNER_TEMP/worker-build-1.sha256" "$RUNNER_TEMP/worker-build-2.sha256"
+      - name: Upload built Worker bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: infinity-factory-worker-bundle
+          path: packages/infinity-factory/dist/*
+          if-no-files-found: error
+      - name: Generate CycloneDX dependency SBOM
+        run: npm sbom --sbom-format cyclonedx > sbom.cdx.json
+      - name: Attest built Worker bundle provenance
+        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1
+        with:
+          subject-path: packages/infinity-factory/dist/*
+      - name: Attest dependency SBOM
+        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1
+        with:
+          subject-path: packages/infinity-factory/sbom.cdx.json
+      - name: Upload dependency SBOM
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: infinity-factory-sbom
+          path: packages/infinity-factory/sbom.cdx.json
+      - name: Verify lineage and disabled pilot defaults
+        run: |
+          node -e 'const d=require("./domains.json"); if(d.lineage!=="01101983" || d.pilot.length!==5 || d.pilot.some(x=>x.enabled)) process.exit(1)'
+      - name: Reject obvious placeholders in release configuration
+        run: |
+          ! grep -RInE '(TODO|FIXME|placeholder|REPLACE_WITH)' src k8s policy --exclude='*_test.rego'
+
+  opa-policy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: open-policy-agent/setup-opa@b2b258e089860efaadaaf71bf6e3aecb4a3eeff1 # v2.4.0
+        with:
+          version: 1.23.3
+      - name: Format policy
+        run: opa fmt --write packages/infinity-factory/policy
+      - name: Test admission policy
+        run: opa test packages/infinity-factory/policy -v
+
+  nix-source-bundle:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/infinity-factory
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: Check locked flake metadata
+        run: nix flake check --no-update-lock-file --print-build-logs
+      - name: Build lineage-stamped source bundle
+        run: nix build .#default --no-update-lock-file --print-build-logs
+      - name: Verify Nix rebuild reproducibility
+        run: nix build .#default --no-update-lock-file --rebuild --print-build-logs
+      - name: Ensure the lockfile remained unchanged
+        run: git diff --exit-code -- flake.lock

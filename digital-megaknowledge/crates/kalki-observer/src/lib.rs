@@ -6,10 +6,11 @@
 //! This is a deterministic observer, not a claim of universal invariant
 //! inference: invariant classes and thresholds are explicitly configured.
 
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, VecDeque};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Observation {
     pub sequence: u64,
     pub timestamp_ns: u64,
@@ -20,7 +21,7 @@ pub struct Observation {
     pub closes_flow: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InvariantSpec {
     pub window_ns: u64,
     pub max_events_per_window: usize,
@@ -29,7 +30,7 @@ pub struct InvariantSpec {
     pub max_retained_events: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ObserverError {
     InvalidSpec,
     EmptyStreamId,
@@ -37,7 +38,7 @@ pub enum ObserverError {
     SequenceOverflow,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ViolationKind {
     DuplicateIdempotencyKey { first_sequence: u64 },
     EventRateExceeded { observed: usize, maximum: usize },
@@ -45,7 +46,7 @@ pub enum ViolationKind {
     FlowConservationFailed { flow_id: [u8; 16], net_delta: i128 },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InvariantViolation {
     pub kind: ViolationKind,
     pub event_sequences: Vec<u64>,
@@ -53,7 +54,7 @@ pub struct InvariantViolation {
     pub counterexample: Vec<Observation>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ObservationReport {
     pub accepted: bool,
     pub sequence: u64,
@@ -247,14 +248,14 @@ impl ObserverEngine {
         let mut hasher = Sha256::new();
         hasher.update(b"KALKI-PCAS-OBSERVATION-TRACE-V1\0");
         for event in &counterexample {
-            hasher.update(&event.sequence.to_be_bytes());
-            hasher.update(&event.timestamp_ns.to_be_bytes());
-            hasher.update(&(event.stream_id.len() as u64).to_be_bytes());
+            hasher.update(event.sequence.to_be_bytes());
+            hasher.update(event.timestamp_ns.to_be_bytes());
+            hasher.update((event.stream_id.len() as u64).to_be_bytes());
             hasher.update(event.stream_id.as_bytes());
-            hasher.update(&event.idempotency_key);
-            hasher.update(&event.flow_id);
-            hasher.update(&event.delta.to_be_bytes());
-            hasher.update(&[u8::from(event.closes_flow)]);
+            hasher.update(event.idempotency_key);
+            hasher.update(event.flow_id);
+            hasher.update(event.delta.to_be_bytes());
+            hasher.update([u8::from(event.closes_flow)]);
         }
         InvariantViolation {
             kind,

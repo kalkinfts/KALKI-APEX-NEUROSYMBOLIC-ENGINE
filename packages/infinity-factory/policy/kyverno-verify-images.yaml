@@ -1,0 +1,32 @@
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: kalki-verify-pillar-images
+spec:
+  validationFailureAction: Enforce
+  background: true
+  rules:
+    - name: verify-kalki-lineage-and-image-signature
+      match:
+        any:
+          - resources:
+              kinds: ["Deployment"]
+              namespaces: ["kalki-pilot"]
+      validate:
+        message: "KALKI deployments require lineage 01101983 and a verified signed image digest."
+        pattern:
+          metadata:
+            annotations:
+              kalki.io/lineage: "01101983"
+      verifyImages:
+        - imageReferences:
+            - "ghcr.io/kalkinfts/*"
+          mutateDigest: true
+          required: true
+          verifyDigest: true
+          attestors:
+            - count: 1
+              entries:
+                - keyless:
+                    subject: "https://github.com/kalkinfts/KALKI-APEX-NEUROSYMBOLIC-ENGINE/.github/workflows/infinity-factory.yml@refs/heads/main"
+                    issuer: "https://token.actions.githubusercontent.com"

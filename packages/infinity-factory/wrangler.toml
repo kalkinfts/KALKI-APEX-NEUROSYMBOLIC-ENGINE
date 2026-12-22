@@ -1,0 +1,17 @@
+name = "kalki-infinity-pillar"
+main = "src/worker.ts"
+compatibility_date = "2026-12-22"
+workers_dev = false
+
+[[durable_objects.bindings]]
+name = "PILLAR_STATE"
+class_name = "PillarState"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["PillarState"]
+
+[vars]
+LINEAGE = "01101983"
+PILOT_CCTLD = "mu,in,de,jp,sg"
+MAX_BATCH_EVENTS = "128"

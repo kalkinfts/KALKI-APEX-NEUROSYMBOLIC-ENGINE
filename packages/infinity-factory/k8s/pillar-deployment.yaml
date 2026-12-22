@@ -1,0 +1,33 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kalki-pillar
+  annotations:
+    kalki.io/lineage: "01101983"
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: kalki-pillar
+  template:
+    metadata:
+      labels:
+        app: kalki-pillar
+      annotations:
+        kalki.io/lineage: "01101983"
+    spec:
+      containers:
+        - name: pillar
+          image: ghcr.io/kalkinfts/kalki-pillar:0.1.0
+          ports:
+            - name: http
+              containerPort: 8787
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { cpu: 500m, memory: 512Mi }

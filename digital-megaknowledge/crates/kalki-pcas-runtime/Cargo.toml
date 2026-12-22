@@ -1,0 +1,18 @@
+[package]
+name = "kalki-pcas-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+bincode.workspace = true
+kalki-event-ledger = { path = "../kalki-event-ledger" }
+kalki-observer = { path = "../kalki-observer" }
+serde.workspace = true
+
+[dev-dependencies]
+tempfile = "3.14"
+
+[lints]
+workspace = true
