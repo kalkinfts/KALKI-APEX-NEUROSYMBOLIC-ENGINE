@@ -1,3 +1,5 @@
+pub mod pain001;
+
 //! Deterministic, non-custodial payment-intake domain core.
 //!
 //! This crate deliberately does not connect to banks, Stripe, Postfix, Redis,
