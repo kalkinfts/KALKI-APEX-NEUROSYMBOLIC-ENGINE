@@ -107,8 +107,16 @@ impl WeightedGraph {
 
             let mut selected = 0;
             for candidate in 1..district_count {
-                let candidate_key = (district_loads[candidate], Reverse(affinity[candidate]), candidate);
-                let selected_key = (district_loads[selected], Reverse(affinity[selected]), selected);
+                let candidate_key = (
+                    district_loads[candidate],
+                    Reverse(affinity[candidate]),
+                    candidate,
+                );
+                let selected_key = (
+                    district_loads[selected],
+                    Reverse(affinity[selected]),
+                    selected,
+                );
                 if candidate_key < selected_key {
                     selected = candidate;
                 }
@@ -166,13 +174,41 @@ mod tests {
         WeightedGraph::new(
             6,
             vec![
-                Edge { left: 0, right: 1, weight: 9 },
-                Edge { left: 1, right: 2, weight: 8 },
-                Edge { left: 0, right: 2, weight: 7 },
-                Edge { left: 3, right: 4, weight: 9 },
-                Edge { left: 4, right: 5, weight: 8 },
-                Edge { left: 3, right: 5, weight: 7 },
-                Edge { left: 2, right: 3, weight: 1 },
+                Edge {
+                    left: 0,
+                    right: 1,
+                    weight: 9,
+                },
+                Edge {
+                    left: 1,
+                    right: 2,
+                    weight: 8,
+                },
+                Edge {
+                    left: 0,
+                    right: 2,
+                    weight: 7,
+                },
+                Edge {
+                    left: 3,
+                    right: 4,
+                    weight: 9,
+                },
+                Edge {
+                    left: 4,
+                    right: 5,
+                    weight: 8,
+                },
+                Edge {
+                    left: 3,
+                    right: 5,
+                    weight: 7,
+                },
+                Edge {
+                    left: 2,
+                    right: 3,
+                    weight: 1,
+                },
             ],
         )
         .unwrap()
