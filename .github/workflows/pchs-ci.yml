@@ -121,10 +121,10 @@ jobs:
           END $$;
           DO $$
           BEGIN
-            IF NOT kalki_reserve_velocity('ci-account', '2026-01-01Z', '2026-01-02Z', 70, 100) THEN
+            IF NOT kalki_reserve_velocity('ci-account', '2026-01-01 00:00:00+00', '2026-01-02 00:00:00+00', 70, 100) THEN
               RAISE EXCEPTION 'first velocity reservation should pass';
             END IF;
-            IF kalki_reserve_velocity('ci-account', '2026-01-01Z', '2026-01-02Z', 40, 100) THEN
+            IF kalki_reserve_velocity('ci-account', '2026-01-01 00:00:00+00', '2026-01-02 00:00:00+00', 40, 100) THEN
               RAISE EXCEPTION 'over-limit velocity reservation should fail';
             END IF;
           END $$;
