@@ -81,3 +81,21 @@ offline pain.001.001.09 preview serializer.
 This is not a live payment product. The Milter daemon, receiving-MTA authentication adapter,
 Lean C-FFI bridge, PKCS#11 client, provider-specific schema validation and bank/Stripe worker
 remain separate implementation and approval gates. No live funds are accessed.
+
+
+## DNS-SSE multi-node sovereign architecture
+
+See [DNS-SSE Multi-Node Architecture](docs/DNS_SSE_MULTINODE_ARCHITECTURE.md) for the KALKI / INFINITY CORE / UTOPIA3000 node topology, trust model, canonical envelopes, formal action gate, eBPF/XDP control-plane split, ZK verification boundary, low-RAM runtime roadmap, repository ownership, and acceptance gates.
+
+Two bounded primitives are now in the workspace:
+
+- `kalki-mesh`: Ed25519-signed peer hello, public-key-derived node identity, clock-skew validation, and an in-memory monotonic nonce fence. No discovery, encrypted transport, durable replay store, consensus, or ZK verifier is included.
+- `kalki-edge-runtime`: Q15 fixed-point diagonal state-space recurrence with bounded dimension and saturating arithmetic. This is a telemetry/reference operator, not a Mamba-2/Jamba model or full neural inference engine.
+
+Run their focused tests with:
+
+```bash
+cargo test -p kalki-mesh -p kalki-edge-runtime
+```
+
+Do not interpret a signed receipt as a zero-knowledge proof or the policy design as an installed kernel firewall. The architecture document defines the implementation and verification gates before those claims can be made.
