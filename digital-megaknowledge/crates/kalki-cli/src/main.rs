@@ -41,7 +41,7 @@ fn parse_hash(s: &str) -> Result<[u8; 32]> {
     let bytes = (0..64).step_by(2)
         .map(|i| u8::from_str_radix(&s[i..i + 2], 16))
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    Ok(bytes.try_into().map_err(|_| anyhow::anyhow!("invalid hash length"))?)
+    bytes.try_into().map_err(|_| anyhow::anyhow!("invalid hash length"))
 }
 fn main() -> Result<()> {
     match Args::parse().command {
