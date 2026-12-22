@@ -46,12 +46,12 @@ jobs:
       - name: Commit validated npm lockfile to the draft branch
         if: github.event_name == 'pull_request'
         run: |
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add packages/infinity-factory/package-lock.json
-          if ! git diff --cached --quiet; then
-            git commit -m 'build(infinity-factory): commit validated npm lockfile'
-            git push origin "HEAD:refs/heads/$GITHUB_HEAD_REF"
+          git -C ../.. config user.name 'github-actions[bot]'
+          git -C ../.. config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git -C ../.. add packages/infinity-factory/package-lock.json
+          if ! git -C ../.. diff --cached --quiet; then
+            git -C ../.. commit -m 'build(infinity-factory): commit validated npm lockfile'
+            git -C ../.. push origin "HEAD:refs/heads/$GITHUB_HEAD_REF"
           fi
       - name: TypeScript strict check
         run: npm run typecheck
