@@ -17,7 +17,7 @@ The input is durable before observer memory changes. A process crash after input
 
 On open, the runtime verifies the entire ledger chain, replays input frames in bounded chunks, and checks every stored verdict/rejection against the regenerated typed outcome. A final unmatched input is completed exactly once. Unknown frame kinds, missing pairs, mismatched sequences, and changed replay results fail closed.
 
-The runtime uses the observer's explicitly configured invariant classes. It does not infer arbitrary truths or claim a universal causal model.
+The API outcome distinguishes admitted reports, policy-denied reports (including their complete counterexamples), and invalid inputs. The runtime uses the observer's explicitly configured invariant classes. It does not infer arbitrary truths or claim a universal causal model.
 
 ## Limits
 
