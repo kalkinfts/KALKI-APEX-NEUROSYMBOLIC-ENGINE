@@ -99,6 +99,6 @@ theorem threshold_requires_configured_multisig
     (h : StatefulLegalInvariant p s nowMs)
     (hthreshold : projectedVolume p s ≥ s.multisigThresholdMinor) :
     p.verifiedSignerCount ≥ s.signaturesAtThreshold := by
-  exact h.2.2.1.2 hthreshold
+  simpa [validVelocityAndApprovals, projectedVolume, hthreshold] using h.2.2.1.2
 
 end Kalki.StatefulKernel
