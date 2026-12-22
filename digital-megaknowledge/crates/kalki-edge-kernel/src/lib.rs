@@ -1,4 +1,4 @@
-#![no_std]
+#![cfg_attr(target_arch = "wasm32", no_std)]
 
 //! Minimal allocation-free Q15 recurrence primitive for WASM and bare-metal
 //! targets. This is a scalar kernel, not a complete neural-network runtime.
@@ -74,7 +74,7 @@ mod tests {
     }
 }
 
-#[cfg(not(test))]
+#[cfg(all(not(test), target_arch = "wasm32"))]
 #[panic_handler]
 fn kernel_panic(_info: &core::panic::PanicInfo<'_>) -> ! {
     loop {
