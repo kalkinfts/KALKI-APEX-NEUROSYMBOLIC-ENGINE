@@ -6,6 +6,7 @@
 //! behind separately reviewed adapters.
 
 pub mod pain001;
+pub mod stateful_admission;
 
 use serde::{Deserialize, Serialize};
 
