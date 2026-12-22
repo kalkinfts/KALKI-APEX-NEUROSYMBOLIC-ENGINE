@@ -9,6 +9,7 @@ from apex_spec.anti_entropy import (
     Event,
     ProtocolError,
     deterministic_partition_simulation,
+    verify_merkle_inclusion,
 )
 
 
@@ -95,3 +96,13 @@ def test_partition_drop_duplicate_reorder_and_restart_converge() -> None:
     assert result["recovered_peers"] >= 1
     assert result["dropped_frames"] > 0
     assert result["duplicate_frames"] > 0
+
+def test_merkle_inclusion_proof_binds_event_to_snapshot_root() -> None:
+    peer = AntiEntropyPeer("MU-EDGE-01")
+    events = [peer.append("actor-a", {"n": index}) for index in range(3)]
+    target = events[1]
+    proof = peer.inclusion_proof(target.digest)
+
+    assert verify_merkle_inclusion(target.digest, proof, peer.state_root) is True
+    assert verify_merkle_inclusion(events[0].digest, proof, peer.state_root) is False
+    assert verify_merkle_inclusion(target.digest, proof, "0" * 64) is False
