@@ -99,6 +99,8 @@ pub struct EventLedger {
 
 impl EventLedger {
     pub fn open(path: impl AsRef<Path>, epoch: u32) -> Result<Self> {
+        let path = path.as_ref();
+        if let Some(parent) = path.parent() { std::fs::create_dir_all(parent)?; }
         let db = Database::create(path).context("open PCAS redb event ledger")?;
         let tx = db.begin_write()?;
         {
@@ -107,6 +109,11 @@ impl EventLedger {
             if meta.get("head")?.is_none() {
                 let genesis = encode_head(LedgerHead { sequence: 0, hash: [0; 32] });
                 meta.insert("head", genesis.as_slice())?;
+            }
+            let epoch_bytes = epoch.to_be_bytes();
+            match meta.get("epoch")? {
+                Some(stored) => ensure!(stored.value() == epoch_bytes.as_slice(), "ledger epoch mismatch"),
+                None => { meta.insert("epoch", epoch_bytes.as_slice())?; }
             }
         }
         tx.commit()?;
@@ -184,6 +191,7 @@ impl EventLedger {
             ensure!(sequence == expected_sequence, "ledger key sequence discontinuity");
             let frame: CausalFrame = bincode::deserialize(value.value())?;
             frame.verify(expected_sequence, &previous)?;
+            ensure!(frame.epoch == self.epoch, "event epoch mismatch");
             previous = frame.hash;
             expected_sequence = expected_sequence.checked_add(1).context("sequence overflow")?;
         }
