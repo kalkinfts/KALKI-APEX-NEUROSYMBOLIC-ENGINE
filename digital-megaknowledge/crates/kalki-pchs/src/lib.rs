@@ -226,6 +226,14 @@ fn run_process(program:&PathBuf,args:&[String],input:Option<&[u8]>,timeout:Durat
 
 #[derive(Clone,Debug)]
 pub struct VerificationEvidence{old_hash:[u8;32],new_hash:[u8;32],migration_hash:[u8;32],obligation_hash:[u8;32],spec_hash:[u8;32],z3_log_hash:[u8;32]}
+impl VerificationEvidence {
+    pub fn old_hash(&self)->[u8;32]{self.old_hash}
+    pub fn new_hash(&self)->[u8;32]{self.new_hash}
+    pub fn migration_hash(&self)->[u8;32]{self.migration_hash}
+    pub fn obligation_hash(&self)->[u8;32]{self.obligation_hash}
+    pub fn spec_hash(&self)->[u8;32]{self.spec_hash}
+    pub fn z3_log_hash(&self)->[u8;32]{self.z3_log_hash}
+}
 pub struct VerificationPipeline{z3:Z3Runner,apalache:ApalacheRunner}
 impl VerificationPipeline{
     pub fn new(z3:Z3Runner,apalache:ApalacheRunner)->Self{Self{z3,apalache}}
