@@ -25,6 +25,13 @@ cargo build -p kalki-sovereign-node --release
 
 On Windows, use `target\\release\\kalki-sovereign-node.exe`.
 
+## Current verification scope
+
+- The Wasmtime runner in `kalki-sandbox` is **Level 0 process/runtime isolation** with fuel and memory limits. It is not a container, micro-VM, hardware enclave, or protection against all side channels. No network or filesystem imports are currently provided to the guest module by this runner.
+- The ledger checks a caller-provided `TransitionProofVerifier` interface and binds proof bytes/digest and the public-input digest into the signed transition. The current test verifier accepts one fixed test byte string; it is not a production Lean 4 kernel or ZK verifier and does not prove semantic correctness of a skill.
+- Ed25519 signatures authenticate configured keys over the transition statement. They do not prove the correctness or safety of the skill logic.
+- Rejected-proof testing now asserts that the ledger head and verified chain remain unchanged. Process-kill/power-loss crash injection, measured rollback latency, and hardware-backed durability tests remain outstanding.
+
 ## Critical engineering corrections
 
 1. **XDP is not a syscall hook.** XDP runs on the ingress packet path. It cannot intercept arbitrary `rename`, `execve`, or filesystem state swaps. Do not describe an XDP program as kernel enforcement for a local atomic state swap.
