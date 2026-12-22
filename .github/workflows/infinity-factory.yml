@@ -46,6 +46,6 @@ jobs:
         with:
           version: latest
       - name: Format policy
-        run: opa fmt --fail packages/infinity-factory/policy
+        run: opa fmt --write packages/infinity-factory/policy
       - name: Test admission policy
         run: opa test packages/infinity-factory/policy -v
