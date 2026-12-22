@@ -20,6 +20,7 @@ const META: redb::TableDefinition<&str, &str> =
 pub enum LedgerError {
     Storage(String),
     InvalidSequence,
+    StaleHead,
     InvalidQuorum,
     UntrustedSigner,
     DuplicateSigner,
@@ -49,6 +50,28 @@ pub trait TransitionProofVerifier {
 pub struct LedgerHead {
     pub sequence: u64,
     pub root: [u8; 32],
+}
+
+/// Canonical public-input digest. Callers cannot choose arbitrary public
+/// inputs: the proof statement is bound to the exact sequence, prior root,
+/// next root, verifier key, proof system, and active policy digest.
+pub fn transition_public_inputs_digest(
+    sequence: u64,
+    previous_root: &[u8; 32],
+    next_root: &[u8; 32],
+    verification_key_digest: &[u8; 32],
+    policy_digest: &[u8; 32],
+    proof_system: &str,
+) -> [u8; 32] {
+    let mut bytes = Vec::with_capacity(192);
+    bytes.extend_from_slice(b"KALKI-SKEDRP-PUBLIC-INPUTS-V1\\0");
+    bytes.extend_from_slice(&sequence.to_be_bytes());
+    bytes.extend_from_slice(previous_root);
+    bytes.extend_from_slice(next_root);
+    bytes.extend_from_slice(verification_key_digest);
+    bytes.extend_from_slice(policy_digest);
+    bytes.extend_from_slice(blake3::hash(proof_system.as_bytes()).as_bytes());
+    *blake3::hash(&bytes).as_bytes()
 }
 
 pub struct SovereignLedger {
@@ -108,6 +131,7 @@ impl SovereignLedger {
         proof_system: &str,
         verification_key_digest: [u8; 32],
         public_inputs_digest: [u8; 32],
+        policy_digest: [u8; 32],
         proof: &[u8],
         approvals: &[Approval],
         trusted_signers: &BTreeSet<[u8; 32]>,
@@ -117,10 +141,21 @@ impl SovereignLedger {
         if quorum < 3 || trusted_signers.len() < quorum {
             return Err(LedgerError::InvalidQuorum);
         }
+        let snapshot = self.head()?;
+        if sequence != snapshot.sequence.checked_add(1).ok_or(LedgerError::InvalidSequence)? {
+            return Err(LedgerError::InvalidSequence);
+        }
+        let expected_public_inputs = transition_public_inputs_digest(
+            sequence, &snapshot.root, &new_state_root, &verification_key_digest,
+            &policy_digest, proof_system,
+        );
+        if public_inputs_digest != expected_public_inputs {
+            return Err(LedgerError::InvalidProof);
+        }
         verifier.verify_transition(
             proof_system,
             &verification_key_digest,
-            &public_inputs_digest,
+            &expected_public_inputs,
             proof,
         ).map_err(|e| match e {
             ProofVerificationError::VerifierUnavailable => LedgerError::VerifierUnavailable,
@@ -144,8 +179,10 @@ impl SovereignLedger {
                 .ok_or(LedgerError::CorruptRecord)?;
             let previous_vec = hex::decode(root_text.value()).map_err(|_| LedgerError::CorruptRecord)?;
             let previous_root: [u8; 32] = previous_vec.try_into().map_err(|_| LedgerError::CorruptRecord)?;
-            if sequence != current_sequence.checked_add(1).ok_or(LedgerError::InvalidSequence)? {
-                return Err(LedgerError::InvalidSequence);
+            if sequence != current_sequence.checked_add(1).ok_or(LedgerError::InvalidSequence)?
+                || previous_root != snapshot.root
+            {
+                return Err(LedgerError::StaleHead);
             }
 
             let mut message = Vec::with_capacity(160);
