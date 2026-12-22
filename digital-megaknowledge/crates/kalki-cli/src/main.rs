@@ -96,6 +96,15 @@ fn hex(bytes: &[u8; 32]) -> String { bytes.iter().map(|b| format!("{b:02x}")).co
 mod tests {
     use super::*;
     #[test]
+    fn bounded_reader_rejects_oversized_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.bin");
+        fs::write(&path, vec![0u8; 32]).unwrap();
+        assert!(read_bounded(&path, 16).is_err());
+        assert_eq!(read_bounded(&path, 32).unwrap().len(), 32);
+    }
+
+    #[test]
     fn hash_parser_rejects_wrong_length() { assert!(parse_hash("abcd").is_err()); assert!(parse_hash("a".repeat(63).as_str()).is_err()); }
     #[test]
     fn hash_parser_round_trips() {
