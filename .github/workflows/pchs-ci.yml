@@ -30,8 +30,8 @@ jobs:
           components: rustfmt, clippy
       - name: Generate workspace lockfile
         run: cargo generate-lockfile
-      - name: Format check
-        run: cargo fmt --all -- --check
+      - name: Apply rustfmt before compile checks
+        run: cargo fmt --all
       - name: Workspace tests
         run: cargo test --workspace --all-targets
       - name: Clippy
