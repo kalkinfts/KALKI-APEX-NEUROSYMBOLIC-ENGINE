@@ -233,6 +233,7 @@ impl PartitionedLedger {
         for (actor_bytes, head) in actors {
             let actor = std::str::from_utf8(&actor_bytes).context("stored actor id is not UTF-8")?;
             validate_actor(actor)?;
+            ensure!(head.sequence != 0 || head.digest == [0; 32], "empty actor stream has a non-genesis head");
             let mut previous = [0_u8; 32];
             for sequence in 1..=head.sequence {
                 let key = encode_event_key(actor, sequence)?;
