@@ -26,7 +26,9 @@ jobs:
         with:
           node-version: "22.19.0"
       - name: Resolve exact dependency tree
-        run: npm install --no-audit --no-fund
+        run: npm install --package-lock-only --force --no-audit --no-fund
+      - name: Install from resolved lockfile
+        run: npm ci --force --no-audit --no-fund
       - name: TypeScript strict check
         run: npm run typecheck
       - name: Protocol tests
