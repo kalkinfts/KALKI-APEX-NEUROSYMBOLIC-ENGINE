@@ -365,12 +365,12 @@ mod tests {
     fn duplicate_reports_first_retained_occurrence_and_survives_first_prune() {
         let mut observer = ObserverEngine::new(spec()).unwrap();
         observer.ingest(1, "payments", key(4), key(9), 0, false).unwrap();
-        observer.ingest(2, "payments", key(4), key(9), 0, false).unwrap();
-        let third = observer.ingest(3, "payments", key(4), key(9), 0, false).unwrap();
+        observer.ingest(900, "payments", key(4), key(9), 0, false).unwrap();
+        let third = observer.ingest(950, "payments", key(4), key(9), 0, false).unwrap();
         assert!(matches!(third.violations[0].kind,
             ViolationKind::DuplicateIdempotencyKey { first_sequence: 1 }));
-        observer.ingest(2_000, "payments", key(6), key(9), 0, false).unwrap();
-        let fourth = observer.ingest(2_001, "payments", key(4), key(9), 0, false).unwrap();
+        observer.ingest(1_500, "payments", key(6), key(9), 0, false).unwrap();
+        let fourth = observer.ingest(1_501, "payments", key(4), key(9), 0, false).unwrap();
         assert!(matches!(fourth.violations[0].kind,
             ViolationKind::DuplicateIdempotencyKey { first_sequence: 2 }));
     }
