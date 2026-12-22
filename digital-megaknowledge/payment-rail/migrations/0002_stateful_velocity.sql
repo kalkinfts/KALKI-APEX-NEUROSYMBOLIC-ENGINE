@@ -139,3 +139,8 @@ BEGIN
     RETURN v_rows = 1;
 END;
 $$;
+
+-- Do not expose policy reservation or release primitives to arbitrary DB roles.
+-- Deployment must explicitly GRANT EXECUTE to the narrowly scoped intake service role.
+REVOKE ALL ON FUNCTION kalki_reserve_stateful_velocity(text, text, numeric, numeric, integer) FROM PUBLIC;
+REVOKE ALL ON FUNCTION kalki_release_velocity_reservation(text, text) FROM PUBLIC;
