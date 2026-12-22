@@ -1,0 +1,21 @@
+[package]
+name = "kalki"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "kalki"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+blake3.workspace = true
+bincode.workspace = true
+clap.workspace = true
+kalki-ast-wit = { path = "../kalki-ast-wit" }
+kalki-merkle-db = { path = "../kalki-merkle-db" }
+kalki-sandbox = { path = "../kalki-sandbox" }
+
+[lints]
+workspace = true
