@@ -14,7 +14,7 @@
           buildInfo = pkgs.writeText "build-info.json" (builtins.toJSON {
             lineage = "01101983";
             version = "0.1.0";
-            revision = self.rev or "dirty";
+            revision = self.rev or (self.dirtyRev or "unknown");
             system = pkgs.stdenv.hostPlatform.system;
             artifactKind = "source-bundle";
           });
