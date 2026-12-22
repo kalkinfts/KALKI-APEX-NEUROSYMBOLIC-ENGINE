@@ -21,10 +21,16 @@ const encoder = new TextEncoder();
 const HEX = /^[0-9a-f]+$/;
 
 function canonical(value: unknown): string {
-  if (value === null || typeof value === "string" || typeof value === "boolean") return JSON.stringify(value);
+  if (value === null || typeof value === "string" || typeof value === "boolean") {
+    const encoded = JSON.stringify(value);
+    if (encoded === undefined) throw new Error("unsupported canonical primitive");
+    return encoded;
+  }
   if (typeof value === "number") {
     if (!Number.isFinite(value)) throw new Error("non-finite number");
-    return JSON.stringify(value);
+    const encoded = JSON.stringify(value);
+    if (encoded === undefined) throw new Error("unsupported canonical number");
+    return encoded;
   }
   if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
   if (typeof value === "object") {
