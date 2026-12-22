@@ -1,0 +1,9 @@
+# Merge the following service override into the existing smtp service.
+# Keep the normal smtpd process chrooted. The socket path is relative to the
+# Postfix chroot and maps to /var/spool/postfix/kalki/milter.sock on the host.
+smtp      inet  n       -       y       -       -       smtpd
+  -o smtpd_milters=unix:/kalki/milter.sock
+  -o milter_default_action=tempfail
+  -o milter_connect_timeout=5s
+  -o milter_command_timeout=10s
+  -o milter_content_timeout=30s
