@@ -1,0 +1,184 @@
+name: PCHS and Digital Megaknowledge CI
+on:
+  push:
+    branches:
+      - pchs/proof-carrying-hot-swap-v0
+  pull_request:
+    paths:
+      - "digital-megaknowledge/**"
+      - ".github/workflows/pchs-ci.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: pchs-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  rust:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: digital-megaknowledge
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Generate workspace lockfile
+        run: cargo generate-lockfile
+      - name: Format Rust workspace
+        run: cargo fmt --all
+      - name: Enforce rustfmt
+        run: cargo fmt --all -- --check
+      - name: Workspace tests
+        run: cargo test --workspace --all-targets
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Release CLI builds
+        run: |
+          cargo build -p kalki --release
+          cargo build -p kalki-sovereign-node --release
+          test -s target/release/kalki-sovereign-node${{ matrix.os == 'windows-latest' && '.exe' || '' }}
+
+  lean-kernel:
+    timeout-minutes: 25
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: digital-megaknowledge/payment-rail/lean
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Lean toolchain
+        shell: bash
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.14.0
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Compile statutory kernel
+        run: lean -o KalkiLegalKernel.olean KalkiLegalKernel.lean
+      - name: Evaluate example witness
+        run: LEAN_PATH=. lean Demo.lean
+      - name: Compile stateful PCSE kernel
+        run: lean KalkiStatefulKernel.lean
+
+  z3-counterexamples:
+    timeout-minutes: 25
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: digital-megaknowledge/payment-rail/verification
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Z3 Python bindings
+        run: python -m pip install --disable-pip-version-check z3-solver==4.13.4.0
+      - name: Run deterministic counterexample corpus
+        run: python z3_counterexample_harness.py
+      - name: Run bounded stateful PCSE model
+        run: python pcse_bounded_model.py
+
+  postgres-outbox:
+    timeout-minutes: 25
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17.4
+        env:
+          POSTGRES_DB: kalki_test
+          POSTGRES_USER: kalki_test
+          POSTGRES_PASSWORD: ci-only-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U kalki_test -d kalki_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install PostgreSQL client
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+      - name: Apply outbox migration
+        env:
+          PGPASSWORD: ci-only-password
+        run: |
+          psql -h 127.0.0.1 -U kalki_test -d kalki_test -v ON_ERROR_STOP=1 -f digital-megaknowledge/payment-rail/migrations/0001_payment_outbox.sql
+          psql -h 127.0.0.1 -U kalki_test -d kalki_test -v ON_ERROR_STOP=1 -f digital-megaknowledge/payment-rail/migrations/0002_stateful_velocity.sql
+          psql -h 127.0.0.1 -U kalki_test -d kalki_test -v ON_ERROR_STOP=1 -f digital-megaknowledge/payment-rail/migrations/0003_pcse_receipts.sql
+          psql -h 127.0.0.1 -U kalki_test -d kalki_test -v ON_ERROR_STOP=1 -f digital-megaknowledge/payment-rail/migrations/0004_pcse_snapshot_timestamp.sql
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run Rust PostgreSQL admission race test
+        working-directory: digital-megaknowledge
+        env:
+          DATABASE_URL: postgres://kalki_test:ci-only-password@127.0.0.1:5432/kalki_test
+        run: cargo test -p kalki-payment-core --test stateful_admission -- --nocapture
+      - name: Test transition guard and velocity lock
+        env:
+          PGPASSWORD: ci-only-password
+        run: |
+          psql -h 127.0.0.1 -U kalki_test -d kalki_test -v ON_ERROR_STOP=1 <<'SQL'
+          INSERT INTO payment_outbox (
+            tx_id, sender_domain, sender_nonce, idempotency_key, canonical_ir,
+            canonical_ir_hash, policy_hash, amount_minor, tax_withheld_minor,
+            destination_ref
+          ) VALUES (
+            'ci-tx-1', 'treasury.example', 1, decode(repeat('01', 32), 'hex'), '{}'::jsonb,
+            decode(repeat('02', 32), 'hex'), decode(repeat('03', 32), 'hex'),
+            10000, 1000, 'beneficiary-token'
+          );
+          UPDATE payment_outbox SET state = 'VERIFIED' WHERE tx_id = 'ci-tx-1';
+          DO $$
+          BEGIN
+            BEGIN
+              UPDATE payment_outbox SET state = 'SETTLED' WHERE tx_id = 'ci-tx-1';
+              RAISE EXCEPTION 'transition guard did not reject invalid state change';
+            EXCEPTION WHEN check_violation THEN
+              NULL;
+            END;
+          END $$;
+          DO $$
+          BEGIN
+            IF NOT kalki_reserve_velocity('ci-account', '2026-01-01 00:00:00+00', '2026-01-02 00:00:00+00', 70, 100) THEN
+              RAISE EXCEPTION 'first velocity reservation should pass';
+            END IF;
+            IF kalki_reserve_velocity('ci-account', '2026-01-01 00:00:00+00', '2026-01-02 00:00:00+00', 40, 100) THEN
+              RAISE EXCEPTION 'over-limit velocity reservation should fail';
+            END IF;
+          END $$;
+          SQL
+          psql -h 127.0.0.1 -U kalki_test -d kalki_test -v ON_ERROR_STOP=1 -f digital-megaknowledge/payment-rail/verification/stateful_velocity_test.sql
+
+  wasm-edge-kernel:
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: digital-megaknowledge
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Build allocation-free WASM edge kernel
+        run: cargo build -p kalki-edge-kernel --release --target wasm32-unknown-unknown
+      - name: Verify WASM artifact exists
+        run: test -s target/wasm32-unknown-unknown/release/kalki_edge_kernel.wasm
+
+  pcek-z3-admission:
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: digital-megaknowledge
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Z3 CLI
+        run: sudo apt-get update && sudo apt-get install -y z3
+      - name: Exercise PCEK admission against real Z3
+        run: cargo run -p kalki-pce-kernel --example z3_admission

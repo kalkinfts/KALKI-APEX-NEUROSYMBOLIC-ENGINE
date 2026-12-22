@@ -1,0 +1,13 @@
+# Include these settings in main.cf after creating /var/spool/postfix/kalki.
+# The Rust milter performs bounded durable intake only; no solver or bank calls in EOM.
+smtpd_milters = unix:/kalki/milter.sock
+milter_protocol = 6
+milter_default_action = tempfail
+milter_connect_timeout = 5s
+milter_command_timeout = 10s
+milter_content_timeout = 30s
+message_size_limit = 10485760
+
+# Do not trust sender-controlled Authentication-Results headers.
+# Configure OpenDKIM/OpenDMARC upstream to remove/overwrite untrusted auth headers.
+# Restrict this milter to the payment-intake recipient/domain policy at the MTA layer.

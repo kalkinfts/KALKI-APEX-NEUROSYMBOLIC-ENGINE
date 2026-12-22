@@ -16,6 +16,7 @@ clap.workspace = true
 kalki-ast-wit = { path = "../kalki-ast-wit" }
 kalki-merkle-db = { path = "../kalki-merkle-db" }
 kalki-sandbox = { path = "../kalki-sandbox" }
+kalki-pchs = { path = "../kalki-pchs" }
 
 [lints]
 workspace = true

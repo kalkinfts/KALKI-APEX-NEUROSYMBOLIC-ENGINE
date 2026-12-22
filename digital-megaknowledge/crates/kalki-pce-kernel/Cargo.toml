@@ -1,0 +1,14 @@
+[package]
+name = "kalki-pce-kernel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+blake3.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+kalki-pchs = { path = "../kalki-pchs" }
+
+[lints]
+workspace = true
