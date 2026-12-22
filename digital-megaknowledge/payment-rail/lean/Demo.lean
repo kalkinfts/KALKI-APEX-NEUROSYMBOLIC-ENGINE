@@ -5,6 +5,7 @@ open Kalki.LegalKernel
 
 def demoPolicy : Policy := {
   allowedCountries := [480, 250, 276, 702, 826],
+  trustedSenderDomains := ["treasury.example"],
   maxAmountMinor := 50000000,
   thresholdMinor := 1000000,
   signaturesBelow := 1,
@@ -16,6 +17,7 @@ def demoPolicy : Policy := {
 def validDemo : PaymentIR := {
   txId := "demo-001",
   senderDomain := "treasury.example",
+  dkimDmarcPass := true,
   nonce := 1,
   createdAtMs := 1000,
   expiresAtMs := 60000,
