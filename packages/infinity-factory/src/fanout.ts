@@ -28,6 +28,7 @@ export function planFanout(peers: PeerTelemetry[], policy: FanoutPolicy): Fanout
       !Number.isSafeInteger(policy.minIntervalMs) || policy.minIntervalMs < 1 ||
       policy.maxIntervalMs < policy.minIntervalMs || policy.maxIntervalMs > 1_000_000_000 || !Number.isSafeInteger(policy.nowMs) || policy.nowMs < 0 || !Number.isSafeInteger(policy.tokenBudget) || policy.tokenBudget < 0)
     throw new Error("invalid fanout policy");
+  if (peers.length > 1024 || new Set(peers.map(peer => peer.nodeId)).size !== peers.length) throw new Error("peer set exceeds bounds or contains duplicate IDs");
   for (const peer of peers) {
     if (!/^[a-zA-Z0-9._-]{1,64}$/.test(peer.nodeId) ||
         !Number.isSafeInteger(peer.utilityMilli) || peer.utilityMilli < 0 || peer.utilityMilli > 1_000_000 ||
@@ -41,7 +42,7 @@ export function planFanout(peers: PeerTelemetry[], policy: FanoutPolicy): Fanout
     Math.floor((p.utilityMilli * Math.max(0, 1_000_000 - p.errorRatePpm)) / (p.p99LatencyMs + 1)) +
     Math.floor(p.utilityMilli * Math.min(1_000_000, Math.floor(Math.min(policy.maxIntervalMs, Math.max(0, policy.nowMs - p.lastSyncMs)) * 1_000_000 / policy.maxIntervalMs)) / 1_000_000);
   healthy.sort((a,b) => score(b) - score(a) || a.nodeId.localeCompare(b.nodeId));
-  const tokensConsumed = Math.min(policy.tokenBudget, policy.maxFanout);
+  const tokensConsumed = Math.min(policy.tokenBudget, policy.maxFanout, healthy.length);
   const selected = healthy.slice(0, tokensConsumed);
   const deferred = peers.filter(p => !selected.some(s => s.nodeId === p.nodeId)).map(p => p.nodeId).sort();
   const worstP99 = peers.reduce((m,p) => Math.max(m,p.p99LatencyMs), 0);
