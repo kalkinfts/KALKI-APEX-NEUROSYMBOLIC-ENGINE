@@ -4,7 +4,7 @@
 //! chain. redb commits each frame and the head pointer in one write transaction.
 //! Segment export is immutable (create-new), fsynced, and independently verifiable.
 
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use redb::{Database, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
@@ -126,15 +126,15 @@ impl EventLedger {
         ensure!(actor.len() <= MAX_ACTOR_BYTES, "actor exceeds limit");
         ensure!(payload.len() <= MAX_PAYLOAD_BYTES, "payload exceeds limit");
         let tx = self.db.begin_write()?;
-        let frame;
         {
+
             let mut events = tx.open_table(EVENTS)?;
             let mut meta = tx.open_table(META)?;
             let head_guard = meta.get("head")?.context("missing ledger head")?;
             let current = decode_head(head_guard.value())?;
             drop(head_guard);
             let sequence = current.sequence.checked_add(1).context("sequence overflow")?;
-            frame = CausalFrame {
+            let mut sealed = CausalFrame {
                 magic: FRAME_MAGIC,
                 version: FRAME_VERSION,
                 epoch: self.epoch,
@@ -145,21 +145,23 @@ impl EventLedger {
                 payload: payload.to_vec(),
                 hash: [0; 32],
             };
-            let mut sealed = frame;
+            ensure!(events.get(&sequence)?.is_none(), "next sequence already exists; refusing to overwrite ledger history");
             sealed.hash = sealed.calculate_hash()?;
             let encoded = bincode::serialize(&sealed)?;
             events.insert(&sequence, encoded.as_slice())?;
             let next = encode_head(LedgerHead { sequence, hash: sealed.hash });
             meta.insert("head", next.as_slice())?;
-            frame = sealed;
+            let result = sealed;
+            drop(events);
+            drop(meta);
+            tx.commit()?;
+            return Ok(result);
         }
-        tx.commit()?;
-        Ok(frame)
     }
 
     pub fn replay_range(&self, first: u64, last: u64) -> Result<Vec<CausalFrame>> {
         ensure!(first > 0 && last >= first, "invalid replay range");
-        ensure!(last - first < MAX_REPLAY_FRAMES, "replay range exceeds limit");
+        ensure!(last - first + 1 <= MAX_REPLAY_FRAMES, "replay range exceeds limit");
         let tx = self.db.begin_read()?;
         let table = tx.open_table(EVENTS)?;
         let mut frames = Vec::with_capacity((last - first + 1) as usize);
