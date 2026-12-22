@@ -3,7 +3,7 @@
 `kalki-provenance` provides the PCAS provenance layer for Wasm modules, model
 weights, tools, container images and build recipes.
 
-- A signed manifest binds subject/version/kind, source revision, BLAKE3 artifact
+- A signed manifest binds subject/version/kind, source revision, SHA-256 artifact
   digest, toolchain digest, build-recipe digest and optional canonical OCI
   `sha256:<digest>`.
 - Manifest signatures are Ed25519 and verified against an explicit trusted
