@@ -14,11 +14,16 @@ pub const MAX_DESTINATION_REF_BYTES: usize = 128;
 pub struct PaymentIntent {
     pub tx_id: String,
     pub sender_domain: String,
+    /// Set only from receiving-MTA DKIM+DMARC verification, never message headers.
+    pub authentication_passed: bool,
     pub nonce: u64,
     pub created_at_ms: u64,
     pub expires_at_ms: u64,
     pub amount_minor: u128,
     pub tax_withheld_minor: u128,
+    pub vat_exempt: bool,
+    /// Count of distinct trusted signatures already verified over this IR digest.
+    pub verified_signer_count: u32,
     pub payer_country_numeric: u16,
     pub payee_country_numeric: u16,
     /// Opaque token/reference only; never store raw account credentials here.
@@ -29,8 +34,12 @@ pub struct PaymentIntent {
 pub struct Policy {
     /// Explicitly configured codes; this is not a statutory allowlist.
     pub allowed_countries: Vec<u16>,
+    pub trusted_sender_domains: Vec<String>,
     pub max_amount_minor: u128,
     pub tax_rate_bps: u32,
+    pub threshold_minor: u128,
+    pub signatures_below: u32,
+    pub signatures_at_or_above: u32,
     pub max_envelope_ttl_ms: u64,
 }
 
@@ -38,6 +47,8 @@ pub struct Policy {
 pub enum RejectReason {
     InvalidTransactionId,
     InvalidSenderDomain,
+    AuthenticationFailed,
+    InsufficientSignatures,
     InvalidNonce,
     InvalidTimeWindow,
     Expired,
@@ -61,6 +72,12 @@ impl PaymentIntent {
             || !self.sender_domain.is_ascii()
             || self.sender_domain.bytes().any(|b| b.is_ascii_whitespace())
         {
+            return Err(RejectReason::InvalidSenderDomain);
+        }
+        if !self.authentication_passed {
+            return Err(RejectReason::AuthenticationFailed);
+        }
+        if !policy.trusted_sender_domains.iter().any(|d| d.eq_ignore_ascii_case(&self.sender_domain)) {
             return Err(RejectReason::InvalidSenderDomain);
         }
         if self.nonce == 0 {
@@ -87,10 +104,18 @@ impl PaymentIntent {
         {
             return Err(RejectReason::CountryNotAllowed);
         }
+        let required_signers = if self.amount_minor >= policy.threshold_minor {
+            policy.signatures_at_or_above
+        } else {
+            policy.signatures_below
+        };
+        if self.verified_signer_count < required_signers {
+            return Err(RejectReason::InsufficientSignatures);
+        }
         if self.tax_withheld_minor >= self.amount_minor {
             return Err(RejectReason::TaxExceedsAmount);
         }
-        let expected_tax = if self.payer_country_numeric == self.payee_country_numeric {
+        let expected_tax = if self.payer_country_numeric == self.payee_country_numeric || self.vat_exempt {
             0
         } else {
             self.amount_minor
@@ -119,11 +144,14 @@ impl PaymentIntent {
         out.extend_from_slice(policy_hash);
         push_string(&mut out, &self.tx_id);
         push_string(&mut out, &self.sender_domain);
+        out.push(u8::from(self.authentication_passed));
         out.extend_from_slice(&self.nonce.to_be_bytes());
         out.extend_from_slice(&self.created_at_ms.to_be_bytes());
         out.extend_from_slice(&self.expires_at_ms.to_be_bytes());
         out.extend_from_slice(&self.amount_minor.to_be_bytes());
         out.extend_from_slice(&self.tax_withheld_minor.to_be_bytes());
+        out.push(u8::from(self.vat_exempt));
+        out.extend_from_slice(&self.verified_signer_count.to_be_bytes());
         out.extend_from_slice(&self.payer_country_numeric.to_be_bytes());
         out.extend_from_slice(&self.payee_country_numeric.to_be_bytes());
         push_string(&mut out, &self.destination_ref);
@@ -192,8 +220,12 @@ mod tests {
     fn policy() -> Policy {
         Policy {
             allowed_countries: vec![480, 250, 276, 702, 826],
+            trusted_sender_domains: vec!["treasury.example".into()],
             max_amount_minor: 50_000_000,
             tax_rate_bps: 2_000,
+            threshold_minor: 1_000_000,
+            signatures_below: 1,
+            signatures_at_or_above: 2,
             max_envelope_ttl_ms: 300_000,
         }
     }
@@ -202,11 +234,14 @@ mod tests {
         PaymentIntent {
             tx_id: "tx-001".into(),
             sender_domain: "treasury.example".into(),
+            authentication_passed: true,
             nonce: 1,
             created_at_ms: 1_000,
             expires_at_ms: 60_000,
             amount_minor: 100_000,
             tax_withheld_minor: 20_000,
+            vat_exempt: false,
+            verified_signer_count: 1,
             payer_country_numeric: 480,
             payee_country_numeric: 250,
             destination_ref: "beneficiary-token-01".into(),
