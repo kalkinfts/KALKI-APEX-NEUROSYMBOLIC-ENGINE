@@ -22,7 +22,7 @@ export interface FanoutPlan {
 }
 /** Deterministic integer-only peer scoring and bounded SLO-aware sync planning. */
 export function planFanout(peers: PeerTelemetry[], policy: FanoutPolicy): FanoutPlan {
-  if (!Number.isSafeInteger(policy.maxFanout) || policy.maxFanout < 0 ||
+  if (!Number.isSafeInteger(policy.maxFanout) || policy.maxFanout < 0 || policy.maxFanout > 128 ||
       !Number.isSafeInteger(policy.p99BudgetMs) || policy.p99BudgetMs < 1 ||
       !Number.isSafeInteger(policy.errorBudgetPpm) || policy.errorBudgetPpm < 0 ||
       !Number.isSafeInteger(policy.minIntervalMs) || policy.minIntervalMs < 1 ||
@@ -39,7 +39,7 @@ export function planFanout(peers: PeerTelemetry[], policy: FanoutPolicy): Fanout
   const healthy = peers.filter(p => p.p99LatencyMs <= policy.p99BudgetMs && p.errorRatePpm <= policy.errorBudgetPpm);
   const score = (p: PeerTelemetry) =>
     Math.floor((p.utilityMilli * Math.max(0, 1_000_000 - p.errorRatePpm)) / (p.p99LatencyMs + 1)) +
-    Math.floor(p.utilityMilli * Math.min(1_000_000, Math.floor(Math.max(0, policy.nowMs - p.lastSyncMs) * 1_000_000 / policy.maxIntervalMs)) / 1_000_000);
+    Math.floor(p.utilityMilli * Math.min(1_000_000, Math.floor(Math.min(policy.maxIntervalMs, Math.max(0, policy.nowMs - p.lastSyncMs)) * 1_000_000 / policy.maxIntervalMs)) / 1_000_000);
   healthy.sort((a,b) => score(b) - score(a) || a.nodeId.localeCompare(b.nodeId));
   const tokensConsumed = Math.min(policy.tokenBudget, policy.maxFanout);
   const selected = healthy.slice(0, tokensConsumed);
