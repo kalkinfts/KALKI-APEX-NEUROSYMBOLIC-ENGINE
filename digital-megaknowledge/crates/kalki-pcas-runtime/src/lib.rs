@@ -55,7 +55,7 @@ impl PcasRuntime {
     pub fn open(path: impl AsRef<Path>, epoch: u32, spec: InvariantSpec) -> Result<Self> {
         let ledger = EventLedger::open(path, epoch)?;
         ledger.verify_chain().context("verify PCAS ledger before replay")?;
-        let mut observer = ObserverEngine::new(spec)?;
+        let mut observer = ObserverEngine::new(spec).map_err(|error| anyhow::anyhow!("invalid observer specification: {error:?}"))?;
         let head = ledger.head()?;
         let mut pending: Option<(u64, std::result::Result<ObservationReport, String>)> = None;
         let mut first = 1_u64;
