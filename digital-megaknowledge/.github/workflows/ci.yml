@@ -1,0 +1,69 @@
+name: Digital Megaknowledge CI
+on:
+  pull_request:
+    paths:
+      - "digital-megaknowledge/**"
+      - ".github/workflows/digital-megaknowledge.yml"
+  push:
+    branches: [main]
+    paths:
+      - "digital-megaknowledge/**"
+      - ".github/workflows/digital-megaknowledge.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: megaknowledge-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: digital-megaknowledge
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Resolve workspace lockfile
+        run: cargo generate-lockfile
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Test
+        run: cargo test --workspace --locked
+      - name: Lint
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Build release CLI
+        run: cargo build -p kalki --release --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kalki-cli-${{ runner.os }}-${{ github.sha }}
+          path: |
+            digital-megaknowledge/target/release/kalki*
+          if-no-files-found: error
+          retention-days: 14
+  release:
+    if: startsWith(github.ref, 'refs/tags/megaknowledge-v')
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build locked release
+        working-directory: digital-megaknowledge
+        run: |
+          cargo generate-lockfile
+          cargo build -p kalki --release --locked
+          sha256sum target/release/kalki > target/release/SHA256SUMS
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            digital-megaknowledge/target/release/kalki
+            digital-megaknowledge/target/release/SHA256SUMS
