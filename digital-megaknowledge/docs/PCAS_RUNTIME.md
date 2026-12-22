@@ -23,5 +23,5 @@ The runtime uses the observer's explicitly configured invariant classes. It does
 - One local redb ledger and one process-local observer mutex; this is not distributed consensus.
 - No multi-writer transaction protocol, peer anti-entropy, remote object-store adapter, or external transparency inclusion proofs.
 - Replay is bounded to 100,000 frames per ledger query and processed in chunks.
-- Runtime frame payloads are typed JSON; the outer event ledger provides the 01101983 epoch-bound BLAKE3 hash chain.
+- Runtime frame payloads use versioned frame kinds and typed bincode serialization (including full-width i128 values); the outer event ledger provides the 01101983 epoch-bound BLAKE3 hash chain.
 - Before production, add authenticated API ingress, explicit idempotency policy at the runtime boundary, crash/fault injection across every append boundary, backup/restore tests, and multi-process locking/ownership controls.
