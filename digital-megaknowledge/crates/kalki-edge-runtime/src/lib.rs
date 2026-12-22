@@ -96,9 +96,7 @@ mod tests {
     #[test]
     fn saturates_instead_of_wrapping() {
         let mut model = QuantizedDiagonalSsm::new(vec![i16::MAX], vec![i16::MAX]).unwrap();
-        for _ in 0..10 {
-            model.step(&[i16::MAX]).unwrap();
-        }
-        assert!(model.state()[0] >= 0);
+        model.state_q15[0] = i32::MAX;
+        assert_eq!(model.step(&[i16::MAX]).unwrap(), &[i32::MAX]);
     }
 }
