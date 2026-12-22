@@ -13,6 +13,8 @@ on:
 
 permissions:
   contents: read
+  id-token: write
+  attestations: write
 
 jobs:
   edge-protocol:
@@ -41,6 +43,10 @@ jobs:
         run: npm test
       - name: Build edge worker bundle without deployment
         run: npm run build
+      - name: Attest built Worker bundle provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: packages/infinity-factory/dist/*
       - name: Verify lineage and disabled pilot defaults
         run: |
           node -e 'const d=require("./domains.json"); if(d.lineage!=="01101983" || d.pilot.length!==5 || d.pilot.some(x=>x.enabled)) process.exit(1)'
