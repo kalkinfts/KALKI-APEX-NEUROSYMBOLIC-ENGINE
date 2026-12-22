@@ -158,7 +158,7 @@ mod tests {
     }
 
     #[test]
-    fn 963_hz_deadlines_use_rational_integer_arithmetic() {
+    fn reference_963_hz_deadlines_use_rational_integer_arithmetic() {
         assert_eq!(reference_deadline_ns(963).unwrap(), 1_000_000_000);
         assert_eq!(reference_deadline_ns(1926).unwrap(), 2_000_000_000);
         assert_eq!(reference_phase_error_ns(963, 1_000_000_100).unwrap(), 100);
