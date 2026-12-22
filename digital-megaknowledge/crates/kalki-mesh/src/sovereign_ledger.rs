@@ -64,7 +64,7 @@ pub fn transition_public_inputs_digest(
     proof_system: &str,
 ) -> [u8; 32] {
     let mut bytes = Vec::with_capacity(192);
-    bytes.extend_from_slice(b"KALKI-SKEDRP-PUBLIC-INPUTS-V1\\0");
+    bytes.extend_from_slice(b"KALKI-SKEDRP-PUBLIC-INPUTS-V1\0");
     bytes.extend_from_slice(&sequence.to_be_bytes());
     bytes.extend_from_slice(previous_root);
     bytes.extend_from_slice(next_root);
