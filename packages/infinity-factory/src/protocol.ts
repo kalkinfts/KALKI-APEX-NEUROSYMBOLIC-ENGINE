@@ -37,15 +37,17 @@ export function canonicalJson(value: unknown): string { return canonical(value);
 
 export function validCctld(value: string): boolean { return /^[a-z]{2,3}$/.test(value); }
 export function validHlc(value: Hlc): boolean {
-  return Number.isSafeInteger(value.wallMs) && value.wallMs >= 0 &&
+  return value !== null && typeof value === "object" &&
+    Number.isSafeInteger(value.wallMs) && value.wallMs >= 0 &&
     Number.isSafeInteger(value.counter) && value.counter >= 0 &&
-    /^[a-zA-Z0-9._-]{1,64}$/.test(value.nodeId);
+    typeof value.nodeId === "string" && /^[a-zA-Z0-9._-]{1,64}$/.test(value.nodeId);
 }
+function compareAscii(a: string, b: string): number { return a < b ? -1 : a > b ? 1 : 0; }
 export function compareHlc(a: Hlc, b: Hlc): number {
-  return a.wallMs - b.wallMs || a.counter - b.counter || a.nodeId.localeCompare(b.nodeId);
+  return a.wallMs - b.wallMs || a.counter - b.counter || compareAscii(a.nodeId, b.nodeId);
 }
 export function compareEnvelope(a: PillarEnvelope, b: PillarEnvelope): number {
-  return compareHlc(a.hlc, b.hlc) || a.eventId.localeCompare(b.eventId);
+  return compareHlc(a.hlc, b.hlc) || compareAscii(a.eventId, b.eventId);
 }
 export function mergeEnvelope(a: PillarEnvelope, b: PillarEnvelope): PillarEnvelope {
   if (a.cctld !== b.cctld || a.key !== b.key) throw new Error("CRDT key scope mismatch");
