@@ -26,7 +26,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Format root workspace
-        run: cargo fmt --all
+        run: cargo fmt --all -- --check
       - name: Test root workspace
         run: cargo test --workspace --locked
       - name: Lint root workspace
@@ -107,7 +107,7 @@ jobs:
       - name: Resolve workspace lockfile
         run: cargo generate-lockfile
       - name: Format Megaknowledge workspace
-        run: cargo fmt --all
+        run: cargo fmt --all -- --check
       - name: Test Megaknowledge workspace
         run: cargo test --workspace --locked
       - name: Lint Megaknowledge workspace
