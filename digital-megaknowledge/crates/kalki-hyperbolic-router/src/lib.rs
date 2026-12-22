@@ -5,7 +5,7 @@
 //! paths for arbitrary topologies. Such bounds require a graph-generation
 //! model and embedding-quality assumptions that must be measured separately.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 const DISK_EPSILON: f64 = 1.0e-12;
 
@@ -70,7 +70,7 @@ pub enum RouteError {
 #[derive(Debug, Clone)]
 struct Node {
     point: DiskPoint,
-    neighbors: HashSet<String>,
+    neighbors: BTreeSet<String>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -100,7 +100,7 @@ impl HyperbolicTopology {
         if self.nodes.contains_key(&id) {
             return Err(RouteError::DuplicateNode);
         }
-        self.nodes.insert(id, Node { point, neighbors: HashSet::new() });
+        self.nodes.insert(id, Node { point, neighbors: BTreeSet::new() });
         Ok(())
     }
 
