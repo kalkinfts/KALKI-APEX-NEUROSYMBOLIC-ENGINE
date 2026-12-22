@@ -55,6 +55,7 @@ pub struct PcasRuntime {
 impl PcasRuntime {
     /// Open and deterministically recover the observer from the durable ledger.
     pub fn open(path: impl AsRef<Path>, epoch: u32, spec: InvariantSpec) -> Result<Self> {
+        let mut observer = ObserverEngine::new(spec.clone()).map_err(|error| anyhow::anyhow!("invalid observer specification: {error:?}"))?;
         let ledger = EventLedger::open(path, epoch)?;
         ledger.verify_chain().context("verify PCAS ledger before replay")?;
         let mut head = ledger.head()?;
@@ -67,7 +68,6 @@ impl PcasRuntime {
             let stored_spec: InvariantSpec = bincode::deserialize(&frame.payload)?;
             ensure!(stored_spec == spec, "active invariant specification differs from the durable ledger contract");
         }
-        let mut observer = ObserverEngine::new(spec).map_err(|error| anyhow::anyhow!("invalid observer specification: {error:?}"))?;
         let mut pending: Option<(u64, std::result::Result<ObservationReport, String>)> = None;
         let mut first = 2_u64;
         while first <= head.sequence {
@@ -217,7 +217,7 @@ mod tests {
         ledger.append("edge-mu", INPUT_KIND, &bincode::serialize(&event).unwrap()).unwrap();
         drop(ledger);
         let recovered = PcasRuntime::open(&path, 1983, spec()).unwrap();
-        assert_eq!(recovered.head().unwrap().sequence, 2);
+        assert_eq!(recovered.head().unwrap().sequence, 3);
         drop(recovered);
         let reopened = PcasRuntime::open(&path, 1983, spec()).unwrap();
         assert_eq!(reopened.head().unwrap().sequence, 3, "recovery must not append duplicate verdicts");
@@ -239,6 +239,17 @@ mod tests {
         assert!(!verdict.report.accepted);
         assert_eq!(verdict.report.violations[0].counterexample.len(), 2);
         assert_ne!(verdict.report.violations[0].trace_digest, [0; 32]);
+    }
+
+    #[test]
+    fn reopening_with_a_different_invariant_spec_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pcas.redb");
+        let runtime = PcasRuntime::open(&path, 1983, spec()).unwrap();
+        drop(runtime);
+        let mut changed = spec();
+        changed.max_abs_delta = 99;
+        assert!(PcasRuntime::open(&path, 1983, changed).is_err());
     }
 
     #[test]
