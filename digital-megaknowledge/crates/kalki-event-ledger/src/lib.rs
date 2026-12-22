@@ -111,8 +111,9 @@ impl EventLedger {
                 meta.insert("head", genesis.as_slice())?;
             }
             let epoch_bytes = epoch.to_be_bytes();
-            match meta.get("epoch")? {
-                Some(stored) => ensure!(stored.value() == epoch_bytes.as_slice(), "ledger epoch mismatch"),
+            let stored_epoch = meta.get("epoch")?.map(|stored| stored.value().to_vec());
+            match stored_epoch {
+                Some(stored) => ensure!(stored.as_slice() == epoch_bytes.as_slice(), "ledger epoch mismatch"),
                 None => { meta.insert("epoch", epoch_bytes.as_slice())?; }
             }
         }
