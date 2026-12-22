@@ -79,7 +79,7 @@ pub struct ObserverEngine {
 impl ObserverEngine {
     pub fn new(spec: InvariantSpec) -> Result<Self, ObserverError> {
         if spec.window_ns == 0 || spec.max_events_per_window == 0
-            || spec.max_abs_delta < 0 || spec.max_retained_events == 0
+            || spec.max_abs_delta < 0 || spec.max_retained_events < spec.max_events_per_window
         {
             return Err(ObserverError::InvalidSpec);
         }
@@ -96,7 +96,7 @@ impl ObserverEngine {
     /// silently mutate policy; callers must explicitly approve spec replacement.
     pub fn diff_spec(&self, candidate: &InvariantSpec) -> Result<Vec<SpecDrift>, ObserverError> {
         if candidate.window_ns == 0 || candidate.max_events_per_window == 0
-            || candidate.max_abs_delta < 0 || candidate.max_retained_events == 0
+            || candidate.max_abs_delta < 0 || candidate.max_retained_events < candidate.max_events_per_window
         {
             return Err(ObserverError::InvalidSpec);
         }
@@ -151,7 +151,9 @@ impl ObserverEngine {
         let cutoff = timestamp_ns.saturating_sub(self.spec.window_ns);
         while self.events.front().is_some_and(|old| old.timestamp_ns < cutoff) {
             if let Some(old) = self.events.pop_front() {
-                self.idempotency.remove(&old.idempotency_key);
+                if self.idempotency.get(&old.idempotency_key) == Some(&old.sequence) {
+                    self.idempotency.remove(&old.idempotency_key);
+                }
             }
         }
         while self.events.len() >= self.spec.max_retained_events {
@@ -327,5 +329,23 @@ mod tests {
         observer.ingest(10, "mesh", key(1), key(1), 0, false).unwrap();
         assert_eq!(observer.ingest(9, "mesh", key(2), key(1), 0, false),
             Err(ObserverError::TimestampRegression { previous_ns: 10, received_ns: 9 }));
+    } 
+    #[test]
+    fn duplicate_key_remains_tracked_until_its_latest_retained_event_expires() {
+        let mut observer = ObserverEngine::new(spec()).unwrap();
+        observer.ingest(1, "payments", key(5), key(9), 0, false).unwrap();
+        let duplicate = observer.ingest(2, "payments", key(5), key(9), 0, false).unwrap();
+        assert!(!duplicate.accepted);
+        observer.ingest(2_000, "payments", key(6), key(9), 0, false).unwrap();
+        let reused_after_horizon = observer.ingest(2_001, "payments", key(5), key(9), 0, false).unwrap();
+        assert!(reused_after_horizon.accepted);
     }
+
+    #[test]
+    fn retained_capacity_must_cover_the_rate_window_bound() {
+        let mut invalid = spec();
+        invalid.max_retained_events = 2;
+        assert!(matches!(ObserverEngine::new(invalid), Err(ObserverError::InvalidSpec)));
+    }
+
 }
