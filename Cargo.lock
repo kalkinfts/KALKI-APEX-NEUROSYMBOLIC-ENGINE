@@ -53,6 +53,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "apex-district"
+version = "0.1.0"
+
+[[package]]
 name = "apex-egraph"
 version = "0.1.0"
 dependencies = [
