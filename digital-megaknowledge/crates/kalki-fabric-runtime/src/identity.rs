@@ -19,7 +19,7 @@ pub struct FrameBody {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SignedFrame {
     pub body: FrameBody,
-    pub signature: [u8; 64],
+    pub signature: Vec<u8>,
 }
 
 impl SignedFrame {
@@ -28,7 +28,7 @@ impl SignedFrame {
         let mut message = Vec::with_capacity(PROTOCOL_DOMAIN.len() + bytes.len());
         message.extend_from_slice(PROTOCOL_DOMAIN);
         message.extend_from_slice(&bytes);
-        Ok(Self { body, signature: key.sign(&message).to_bytes() })
+        Ok(Self { body, signature: key.sign(&message).to_bytes().to_vec() })
     }
 
     pub fn verify_signature(&self, key: &VerifyingKey) -> Result<(), IdentityError> {
@@ -38,8 +38,8 @@ impl SignedFrame {
         let mut message = Vec::with_capacity(PROTOCOL_DOMAIN.len() + bytes.len());
         message.extend_from_slice(PROTOCOL_DOMAIN);
         message.extend_from_slice(&bytes);
-        key.verify(&message, &Signature::from_bytes(&self.signature))
-            .map_err(|_| IdentityError::BadSignature)
+        let signature = Signature::from_slice(&self.signature).map_err(|_| IdentityError::BadSignature)?;
+        key.verify(&message, &signature).map_err(|_| IdentityError::BadSignature)
     }
 
     pub fn digest(&self) -> Result<[u8; 32], IdentityError> {
@@ -70,7 +70,7 @@ impl SignedKeyRotation {
     pub fn sign(body: KeyRotationBody, old_key: &SigningKey) -> Result<Self, postcard::Error> {
         let mut bytes = b"KALKI-01101983-KEY-ROTATION-V1\0".to_vec();
         bytes.extend_from_slice(&postcard::to_allocvec(&body)?);
-        Ok(Self { body, signature: old_key.sign(&bytes).to_bytes() })
+        Ok(Self { body, signature: old_key.sign(&bytes).to_bytes().to_vec() })
     }
 }
 
@@ -125,8 +125,8 @@ impl PeerKeyring {
         let old_key = peer.keys.get(&peer.active_epoch).ok_or(IdentityError::WrongEpoch)?;
         let mut bytes = b"KALKI-01101983-KEY-ROTATION-V1\0".to_vec();
         bytes.extend_from_slice(&postcard::to_allocvec(b).map_err(|_| IdentityError::Encoding)?);
-        old_key.verify(&bytes, &Signature::from_bytes(&rotation.signature))
-            .map_err(|_| IdentityError::BadSignature)?;
+        let signature = Signature::from_slice(&rotation.signature).map_err(|_| IdentityError::BadSignature)?;
+        old_key.verify(&bytes, &signature).map_err(|_| IdentityError::BadSignature)?;
         let new_key = VerifyingKey::from_bytes(&b.new_public_key).map_err(|_| IdentityError::InvalidRotation)?;
         peer.keys.insert(b.new_epoch, new_key);
         peer.active_epoch = b.new_epoch;
