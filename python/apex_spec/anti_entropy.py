@@ -290,7 +290,11 @@ class AntiEntropyPeer:
                 raise ProtocolError("INVALID_INVENTORY_SEQUENCE")
             if remote_seq > local_seq:
                 continue
-            if remote_seq == local_seq and remote.get("digest") != self._heads[actor][1]:
+            if remote_seq == 0:
+                expected_remote_digest = _genesis(actor)
+            else:
+                expected_remote_digest = self._by_actor_seq.get((actor, remote_seq))
+            if expected_remote_digest is None or remote.get("digest") != expected_remote_digest:
                 raise ProtocolError("ACTOR_FORK")
             if remote_seq < local_seq:
                 requests.append({
