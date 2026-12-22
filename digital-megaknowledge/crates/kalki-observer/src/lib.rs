@@ -6,6 +6,7 @@
 //! This is a deterministic observer, not a claim of universal invariant
 //! inference: invariant classes and thresholds are explicitly configured.
 
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, VecDeque};
 
