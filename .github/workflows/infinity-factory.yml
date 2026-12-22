@@ -34,7 +34,7 @@ jobs:
         with:
           node-version: "22.19.0"
       - name: Resolve exact dependency tree
-        run: npm install --package-lock-only --force --no-audit --no-fund
+        run: npm install --force --no-audit --no-fund
       - name: Preserve generated npm lock candidate
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
