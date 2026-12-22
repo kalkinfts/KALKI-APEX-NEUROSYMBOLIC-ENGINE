@@ -62,7 +62,8 @@ mod tests {
         assert!(p.authorize("https://api.example.test/v1/items").is_ok());
         assert!(p.authorize("https://api.example.test/v10/items").is_err());
         assert!(p.authorize("https://evil.example.test/v1").is_err());
-        assert!(p.authorize("http://api.example.test/v1").is_err());\n        assert!(p.authorize("https://api.example.test/v1%2f..%2fadmin").is_err());
+        assert!(p.authorize("http://api.example.test/v1").is_err());
+        assert!(p.authorize("https://api.example.test/v1%2f..%2fadmin").is_err());
     }
 
     #[test]
