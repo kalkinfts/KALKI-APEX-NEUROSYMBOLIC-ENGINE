@@ -3,7 +3,7 @@
 //! Input frames are persisted before observer state is mutated. A crash after
 //! input persistence is recovered by replaying the input and completing its
 //! missing verdict frame. Existing verdicts are compared byte-semantically
-//! (after typed JSON decoding) against deterministic replay output.
+//! (after typed binary decoding) against deterministic replay output.
 
 use anyhow::{bail, ensure, Context, Result};
 use kalki_event_ledger::{CausalFrame, EventLedger, LedgerHead};
@@ -107,11 +107,11 @@ impl PcasRuntime {
         match outcome {
             Ok(report) => {
                 let record = VerdictRecord { input_frame_sequence, report };
-                ledger.append("pcas-runtime", VERDICT_KIND, &serde_json::to_vec(&record)?)
+                ledger.append("pcas-runtime", VERDICT_KIND, &bincode::serialize(&record)?)
             }
             Err(error) => {
                 let record = RejectionRecord { input_frame_sequence, error };
-                ledger.append("pcas-runtime", REJECTION_KIND, &serde_json::to_vec(&record)?)
+                ledger.append("pcas-runtime", REJECTION_KIND, &bincode::serialize(&record)?)
             }
         }
     }
@@ -130,7 +130,7 @@ impl PcasRuntime {
             }
             VERDICT_KIND => {
                 let (input_sequence, expected) = pending.take().context("verdict without preceding input")?;
-                let actual: VerdictRecord = serde_json::from_slice(&frame.payload)?;
+                let actual: VerdictRecord = bincode::deserialize(&frame.payload)?;
                 ensure!(actual.input_frame_sequence == input_sequence, "verdict input sequence mismatch");
                 match expected {
                     Ok(report) => ensure!(actual.report == report, "deterministic replay verdict mismatch at frame {}", frame.sequence),
@@ -139,7 +139,7 @@ impl PcasRuntime {
             }
             REJECTION_KIND => {
                 let (input_sequence, expected) = pending.take().context("rejection without preceding input")?;
-                let actual: RejectionRecord = serde_json::from_slice(&frame.payload)?;
+                let actual: RejectionRecord = bincode::deserialize(&frame.payload)?;
                 ensure!(actual.input_frame_sequence == input_sequence, "rejection input sequence mismatch");
                 match expected {
                     Err(error) => ensure!(actual.error == error, "deterministic replay rejection mismatch at frame {}", frame.sequence),
@@ -198,7 +198,7 @@ mod tests {
         let path = dir.path().join("pcas.redb");
         let event = input(10, 1, 40, false);
         let ledger = EventLedger::open(&path, 1983).unwrap();
-        ledger.append("edge-mu", INPUT_KIND, &serde_json::to_vec(&event).unwrap()).unwrap();
+        ledger.append("edge-mu", INPUT_KIND, &bincode::serialize(&event).unwrap()).unwrap();
         drop(ledger);
         let recovered = PcasRuntime::open(&path, 1983, spec()).unwrap();
         assert_eq!(recovered.head().unwrap().sequence, 2);
@@ -219,7 +219,7 @@ mod tests {
             RuntimeOutcome::Rejected { .. } => {}
         }
         let frames = runtime.ledger.replay_range(1, 4).unwrap();
-        let verdict: VerdictRecord = serde_json::from_slice(&frames[3].payload).unwrap();
+        let verdict: VerdictRecord = bincode::deserialize(&frames[3].payload).unwrap();
         assert!(!verdict.report.accepted);
         assert_eq!(verdict.report.violations[0].counterexample.len(), 2);
         assert_ne!(verdict.report.violations[0].trace_digest, [0; 32]);
