@@ -8,7 +8,7 @@ const NODES: TableDefinition<&[u8; 32], &[u8]> = TableDefinition::new("kalki_nod
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DagArtifact {
     pub wit_spec: String,
-    pub source_markdown: String,
+    pub source_reference: String,
     pub source_code: String,
     pub wasm_bytes: Vec<u8>,
     pub dependencies: Vec<[u8; 32]>,
@@ -70,7 +70,7 @@ mod tests {
     fn inserts_deduplicates_by_content_and_resolves_under_guard() {
         let dir = tempfile::tempdir().unwrap();
         let store = MerkleGraphStore::open(dir.path().join("graph.redb")).unwrap();
-        let item = DagArtifact { wit_spec: "wit".into(), source_markdown: "md".into(),
+        let item = DagArtifact { wit_spec: "wit".into(), source_reference: "md".into(),
             source_code: "code".into(), wasm_bytes: vec![], dependencies: vec![] };
         let a = store.insert_artifact(&item).unwrap();
         let b = store.insert_artifact(&item).unwrap();
@@ -86,7 +86,7 @@ mod tests {
     fn rejects_artifacts_with_missing_dependencies() {
         let dir = tempfile::tempdir().unwrap();
         let store = MerkleGraphStore::open(dir.path().join("graph.redb")).unwrap();
-        let item = DagArtifact { wit_spec: "wit".into(), source_markdown: "md".into(),
+        let item = DagArtifact { wit_spec: "wit".into(), source_reference: "md".into(),
             source_code: "dependent".into(), wasm_bytes: vec![], dependencies: vec![[9; 32]] };
         assert!(store.insert_artifact(&item).is_err());
     }
