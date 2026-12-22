@@ -92,6 +92,7 @@ pub struct VerifiedApprovalReceipt {
 pub struct AdmissionReceipt {
     pub schema_version: u32,
     pub transaction_id: String,
+    pub entity_id: String,
     pub idempotency_digest_hex: String,
     pub envelope_digest_hex: String,
     pub state_before_digest_hex: String,
@@ -117,6 +118,7 @@ pub struct AdmissionResult {
     pub receipt_digest: [u8; 32],
     pub receipt_signature: Vec<u8>,
     pub receipt_key_id: String,
+    pub receipt: AdmissionReceipt,
 }
 
 pub struct StatefulAdmissionService<K, S> {
@@ -146,6 +148,89 @@ fn state_digest(
     bytes.extend_from_slice(&nonce.to_be_bytes());
     bytes.extend_from_slice(policy_hash);
     *blake3::hash(&bytes).as_bytes()
+}
+
+
+/// Independently verifies the receipt signature, canonical envelope, state
+/// transition, and every distinct Ed25519 approval recorded in the receipt.
+pub fn verify_admission_receipt(
+    receipt: &AdmissionReceipt,
+    receipt_signature: &[u8],
+    receipt_verifying_key: &VerifyingKey,
+    intent: &PaymentIntent,
+    policy_hash: &[u8; 32],
+    trusted_signers: &HashMap<String, VerifyingKey>,
+) -> Result<[u8; 32], AdmissionError> {
+    if receipt.schema_version != 1
+        || receipt.decision != "ADMITTED"
+        || receipt.transaction_id != intent.tx_id
+        || receipt.policy_digest_hex != hex::encode(policy_hash)
+        || receipt.rolling_window_ms != 86_400_000
+        || receipt.theorem_id.is_empty()
+    {
+        return Err(AdmissionError::SerializationFailure);
+    }
+
+    let envelope_digest = *blake3::hash(&intent.canonical_bytes(policy_hash)).as_bytes();
+    if receipt.envelope_digest_hex != hex::encode(envelope_digest)
+        || receipt.idempotency_digest_hex != hex::encode(envelope_digest)
+    {
+        return Err(AdmissionError::SerializationFailure);
+    }
+
+    let before_volume: u128 = receipt.rolling_volume_before_minor.parse()
+        .map_err(|_| AdmissionError::SerializationFailure)?;
+    let amount: u128 = receipt.transaction_amount_minor.parse()
+        .map_err(|_| AdmissionError::SerializationFailure)?;
+    let after_volume: u128 = receipt.rolling_volume_after_minor.parse()
+        .map_err(|_| AdmissionError::SerializationFailure)?;
+    if amount != intent.amount_minor
+        || before_volume.checked_add(amount) != Some(after_volume)
+        || receipt.nonce_after != receipt.nonce_before.checked_add(1)
+            .ok_or(AdmissionError::ArithmeticOverflow)?
+    {
+        return Err(AdmissionError::SerializationFailure);
+    }
+
+    let before = state_digest(&receipt.entity_id, before_volume, receipt.nonce_before, policy_hash);
+    let after = state_digest(&receipt.entity_id, after_volume, receipt.nonce_after, policy_hash);
+    if receipt.state_before_digest_hex != hex::encode(before)
+        || receipt.state_after_digest_hex != hex::encode(after)
+    {
+        return Err(AdmissionError::SerializationFailure);
+    }
+
+    let mut seen = HashSet::new();
+    for approval in &receipt.verified_approvals {
+        if !seen.insert(approval.signer_id.clone()) {
+            return Err(AdmissionError::InvalidApprovalSignature);
+        }
+        let key = trusted_signers.get(&approval.signer_id)
+            .ok_or(AdmissionError::InvalidApprovalSignature)?;
+        let bytes = hex::decode(&approval.signature_hex)
+            .map_err(|_| AdmissionError::InvalidApprovalSignature)?;
+        let signature = Signature::from_slice(&bytes)
+            .map_err(|_| AdmissionError::InvalidApprovalSignature)?;
+        key.verify(&envelope_digest, &signature)
+            .map_err(|_| AdmissionError::InvalidApprovalSignature)?;
+    }
+    let mut receipt_ids = receipt.verified_signer_ids.clone();
+    receipt_ids.sort();
+    let mut approval_ids: Vec<String> = receipt.verified_approvals.iter()
+        .map(|a| a.signer_id.clone()).collect();
+    approval_ids.sort();
+    if receipt_ids != approval_ids || receipt_ids.len() != seen.len() {
+        return Err(AdmissionError::InvalidApprovalSignature);
+    }
+
+    let bytes = serde_json::to_vec(receipt)
+        .map_err(|_| AdmissionError::SerializationFailure)?;
+    let digest = *blake3::hash(&bytes).as_bytes();
+    let signature = Signature::from_slice(receipt_signature)
+        .map_err(|_| AdmissionError::ReceiptSigningFailure("invalid receipt signature encoding".into()))?;
+    receipt_verifying_key.verify(&digest, &signature)
+        .map_err(|_| AdmissionError::ReceiptSigningFailure("receipt signature mismatch".into()))?;
+    Ok(digest)
 }
 
 impl<K: StatefulKernel, S: ReceiptSigner> StatefulAdmissionService<K, S> {
@@ -283,6 +368,7 @@ impl<K: StatefulKernel, S: ReceiptSigner> StatefulAdmissionService<K, S> {
         let receipt = AdmissionReceipt {
             schema_version: 1,
             transaction_id: intent.tx_id.clone(),
+            entity_id: entity_id.to_owned(),
             idempotency_digest_hex: hex::encode(idempotency_digest),
             envelope_digest_hex: hex::encode(envelope_digest),
             state_before_digest_hex: hex::encode(before_digest),
@@ -378,6 +464,7 @@ impl<K: StatefulKernel, S: ReceiptSigner> StatefulAdmissionService<K, S> {
             receipt_digest,
             receipt_signature,
             receipt_key_id: signer_key_id,
+            receipt,
         })
     }
 }
