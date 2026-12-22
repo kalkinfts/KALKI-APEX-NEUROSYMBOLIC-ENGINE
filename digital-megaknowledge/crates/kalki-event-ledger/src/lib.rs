@@ -333,6 +333,16 @@ mod tests {
     }
 
     #[test]
+    fn refuses_reopening_ledger_under_a_different_schema_epoch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("events.redb");
+        let ledger = EventLedger::open(&path, 1983).unwrap();
+        ledger.append("observer", 1, b"epoch-bound").unwrap();
+        drop(ledger);
+        assert!(EventLedger::open(&path, 1984).is_err());
+    }
+
+    #[test]
     fn rejects_invalid_actor_and_oversized_payload() {
         let dir = tempfile::tempdir().unwrap();
         let ledger = EventLedger::open(dir.path().join("events.redb"), 1).unwrap();
