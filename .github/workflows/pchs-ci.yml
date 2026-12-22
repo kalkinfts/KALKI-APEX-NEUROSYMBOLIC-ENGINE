@@ -40,6 +40,7 @@ jobs:
         run: cargo build -p kalki --release
 
   lean-kernel:
+    timeout-minutes: 25
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -57,6 +58,7 @@ jobs:
         run: LEAN_PATH=. lean Demo.lean
 
   z3-counterexamples:
+    timeout-minutes: 25
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -72,6 +74,7 @@ jobs:
         run: python z3_counterexample_harness.py
 
   postgres-outbox:
+    timeout-minutes: 25
     runs-on: ubuntu-latest
     services:
       postgres:
