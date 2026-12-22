@@ -112,10 +112,12 @@ atomic: no partial prefix is committed if a later frame fails validation.
 
 ### CHECKPOINT_PROOF (membership evidence)
 
-`CHECKPOINT_PROOF { checkpoint_root, leaf_count, entries: [{ event_digest, siblings: [{ hash, side }] }] }`
+`CHECKPOINT_PROOF { checkpoint_root, leaf_count, entries: [{ event_digest, leaf_index, siblings: [{ hash, sibling_is_left }] }] }`
 
-Each proof reconstructs the domain-separated Merkle root from one event digest
-and its ordered sibling path. A valid inclusion proof establishes membership in
+Each proof reconstructs the domain-separated Merkle root from one event digest,
+its leaf index, the total leaf count, and its ordered sibling path. The root
+commitment includes the leaf count; proof verification checks path direction,
+width reduction, and duplicate-last padding. A valid inclusion proof establishes membership in
 that checkpoint's event set; it does not establish checkpoint freshness,
 signer authority, or global consensus. The checkpoint itself must be signed by
 an authorized key and compared against the receiver's monotonic trusted
