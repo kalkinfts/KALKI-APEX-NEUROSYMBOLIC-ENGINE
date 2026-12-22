@@ -1,4 +1,4 @@
-import { MAX_BATCH_EVENTS, LINEAGE, mergeEnvelope, verifyEnvelope, type PillarEnvelope } from "./protocol";
+import { MAX_BATCH_EVENTS, LINEAGE, canonicalJson, mergeEnvelope, verifyEnvelope, type PillarEnvelope } from "./protocol";
 import { buildMerkleCommitment, verifyMerkleInclusion, type MerkleStep } from "./merkle";
 
 export interface Env {
@@ -34,6 +34,7 @@ export class PillarState implements DurableObject {
         const eventKey = `event:${event.eventId}`;
         const priorEvent = await tx.get<PillarEnvelope>(eventKey);
         if (priorEvent) {
+          if (canonicalJson(priorEvent) !== canonicalJson(event)) throw new Error("event ID collision or altered replay");
           duplicates.push(event.eventId);
           continue;
         }
@@ -44,13 +45,21 @@ export class PillarState implements DurableObject {
         await tx.put(eventKey, event);
         accepted.push(event.eventId);
       }
-      await tx.put("checkpoint:" + body.merkleRoot, {
-        rootHex: body.merkleRoot,
-        eventIds: body.events!.map(event => event.eventId).sort(),
-        inclusionProofs: body.inclusionProofs,
-        createdAtMs: Date.now(),
-        scope: "single-key-request-batch"
-      });
+      const checkpointKey = "checkpoint:" + body.merkleRoot;
+      const eventIds = body.events!.map(event => event.eventId).sort();
+      const priorCheckpoint = await tx.get<{ rootHex: string; eventIds: string[] }>(checkpointKey);
+      if (priorCheckpoint) {
+        if (priorCheckpoint.rootHex !== body.merkleRoot || canonicalJson(priorCheckpoint.eventIds) !== canonicalJson(eventIds))
+          throw new Error("checkpoint root collision");
+      } else {
+        await tx.put(checkpointKey, {
+          rootHex: body.merkleRoot,
+          eventIds,
+          inclusionProofs: body.inclusionProofs,
+          createdAtMs: Date.now(),
+          scope: "single-key-request-batch"
+        });
+      }
     });
     return Response.json({ accepted, duplicates, count: accepted.length, merkleRoot: body.merkleRoot, inclusionProofs: body.inclusionProofs });
   }
