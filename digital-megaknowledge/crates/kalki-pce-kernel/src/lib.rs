@@ -18,6 +18,14 @@ const MAX_MEMORY_CELLS_HARD: usize = 8 * 1024;
 const MAX_STEPS_HARD: u64 = 16 * 1024;
 const MAX_STACK_HARD: usize = 1024;
 
+impl std::fmt::Display for KernelError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{self:?}")
+    }
+}
+
+impl std::error::Error for KernelError {}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct StateHash([u8; 32]);
 
