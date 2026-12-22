@@ -75,10 +75,11 @@ def decideCompliance (p : PaymentIR) (policy : Policy) (nowMs : Nat) : Bool :=
 
 theorem compliance_soundness (p : PaymentIR) (policy : Policy) (nowMs : Nat) :
     decideCompliance p policy nowMs = true → LegalInvariant p policy nowMs := by
-  exact decide_eq_true_eq.mpr h_eq.mp h
+  intro h
+  exact decide_eq_true_eq.mp h
 
 theorem compliance_completeness (p : PaymentIR) (policy : Policy) (nowMs : Nat) :
     LegalInvariant p policy nowMs → decideCompliance p policy nowMs = true := by
-  exact decide_eq_true
-
+  intro h
+  exact decide_eq_true_eq.mpr h
 end Kalki.LegalKernel
