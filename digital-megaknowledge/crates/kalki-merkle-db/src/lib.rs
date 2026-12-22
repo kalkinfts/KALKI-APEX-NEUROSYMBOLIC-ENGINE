@@ -31,6 +31,10 @@ impl MerkleGraphStore {
         let tx = self.db.begin_write()?;
         {
             let mut table = tx.open_table(NODES)?;
+            for dependency in &artifact.dependencies {
+                anyhow::ensure!(table.get(dependency)?.is_some(),
+                    "DAG dependency {} is missing", dependency.iter().map(|b| format!("{b:02x}")).collect::<String>());
+            }
             table.insert(&hash, bytes.as_slice())?;
         }
         tx.commit()?;
@@ -76,6 +80,15 @@ mod tests {
             Ok(decoded.source_code)
         }).unwrap();
         assert_eq!(value.unwrap(), Some("code".into()));
+    }
+
+    #[test]
+    fn rejects_artifacts_with_missing_dependencies() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MerkleGraphStore::open(dir.path().join("graph.redb")).unwrap();
+        let item = DagArtifact { wit_spec: "wit".into(), source_markdown: "md".into(),
+            source_code: "dependent".into(), wasm_bytes: vec![], dependencies: vec![[9; 32]] };
+        assert!(store.insert_artifact(&item).is_err());
     }
 
     #[test]
