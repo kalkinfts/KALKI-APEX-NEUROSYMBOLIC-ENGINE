@@ -248,14 +248,14 @@ impl ObserverEngine {
         let mut hasher = Sha256::new();
         hasher.update(b"KALKI-PCAS-OBSERVATION-TRACE-V1\0");
         for event in &counterexample {
-            hasher.update(&event.sequence.to_be_bytes());
-            hasher.update(&event.timestamp_ns.to_be_bytes());
-            hasher.update(&(event.stream_id.len() as u64).to_be_bytes());
+            hasher.update(event.sequence.to_be_bytes());
+            hasher.update(event.timestamp_ns.to_be_bytes());
+            hasher.update((event.stream_id.len() as u64).to_be_bytes());
             hasher.update(event.stream_id.as_bytes());
-            hasher.update(&event.idempotency_key);
-            hasher.update(&event.flow_id);
-            hasher.update(&event.delta.to_be_bytes());
-            hasher.update(&[u8::from(event.closes_flow)]);
+            hasher.update(event.idempotency_key);
+            hasher.update(event.flow_id);
+            hasher.update(event.delta.to_be_bytes());
+            hasher.update([u8::from(event.closes_flow)]);
         }
         InvariantViolation {
             kind,
