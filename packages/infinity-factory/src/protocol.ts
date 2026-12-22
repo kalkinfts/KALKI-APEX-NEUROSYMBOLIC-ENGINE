@@ -1,0 +1,82 @@
+export const LINEAGE = "01101983" as const;
+export const MAX_VALUE_BYTES = 16 * 1024;
+export const MAX_BATCH_EVENTS = 128;
+
+export interface Hlc { wallMs: number; counter: number; nodeId: string }
+export interface PillarEnvelope {
+  schema: 1;
+  cctld: string;
+  key: string;
+  value: string | null;
+  lineage: typeof LINEAGE;
+  hlc: Hlc;
+  eventId: string;
+  publicKeyHex: string;
+  signatureHex: string;
+}
+export interface UnsignedEnvelope extends Omit<PillarEnvelope, "signatureHex"> {}
+
+const encoder = new TextEncoder();
+const HEX = /^[0-9a-f]+$/;
+
+function canonical(value: unknown): string {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return JSON.stringify(value);
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) throw new Error("non-finite number");
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  if (typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record).sort().map(k => `${JSON.stringify(k)}:${canonical(record[k])}`).join(",")}}`;
+  }
+  throw new Error("unsupported canonical JSON value");
+}
+export function canonicalJson(value: unknown): string { return canonical(value); }
+
+export function validCctld(value: string): boolean { return /^[a-z]{2,3}$/.test(value); }
+export function validHlc(value: Hlc): boolean {
+  return Number.isSafeInteger(value.wallMs) && value.wallMs >= 0 &&
+    Number.isSafeInteger(value.counter) && value.counter >= 0 &&
+    /^[a-zA-Z0-9._-]{1,64}$/.test(value.nodeId);
+}
+export function compareHlc(a: Hlc, b: Hlc): number {
+  return a.wallMs - b.wallMs || a.counter - b.counter || a.nodeId.localeCompare(b.nodeId);
+}
+export function compareEnvelope(a: PillarEnvelope, b: PillarEnvelope): number {
+  return compareHlc(a.hlc, b.hlc) || a.eventId.localeCompare(b.eventId);
+}
+export function mergeEnvelope(a: PillarEnvelope, b: PillarEnvelope): PillarEnvelope {
+  if (a.cctld !== b.cctld || a.key !== b.key) throw new Error("CRDT key scope mismatch");
+  return compareEnvelope(a, b) >= 0 ? a : b;
+}
+export async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(digest)].map(x => x.toString(16).padStart(2, "0")).join("");
+}
+export async function eventDigest(event: UnsignedEnvelope): Promise<string> {
+  return sha256Hex(encoder.encode(canonicalJson(event)));
+}
+export function isHex(value: string, bytes: number): boolean {
+  return value.length === bytes * 2 && HEX.test(value);
+}
+export async function verifyEnvelope(event: PillarEnvelope, trustedKeys: Record<string, string>): Promise<boolean> {
+  if (event.schema !== 1 || event.lineage !== LINEAGE || !validCctld(event.cctld) ||
+      event.key.length < 1 || event.key.length > 256 || !validHlc(event.hlc) ||
+      event.hlc.nodeId.length > 64 || !isHex(event.eventId, 32) ||
+      !isHex(event.publicKeyHex, 32) || !isHex(event.signatureHex, 64) ||
+      encoder.encode(event.value ?? "").length > MAX_VALUE_BYTES) return false;
+  if (trustedKeys[event.hlc.nodeId]?.toLowerCase() !== event.publicKeyHex) return false;
+  const unsigned: UnsignedEnvelope = {
+    schema: event.schema, cctld: event.cctld, key: event.key, value: event.value,
+    lineage: event.lineage, hlc: event.hlc, eventId: event.eventId, publicKeyHex: event.publicKeyHex
+  };
+  if (await eventDigest(unsigned) !== event.eventId) return false;
+  const key = await crypto.subtle.importKey("raw", fromHex(event.publicKeyHex), { name: "Ed25519" }, false, ["verify"]);
+  return crypto.subtle.verify({ name: "Ed25519" }, key, fromHex(event.signatureHex), encoder.encode(canonicalJson(unsigned)));
+}
+function fromHex(hex: string): Uint8Array {
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
