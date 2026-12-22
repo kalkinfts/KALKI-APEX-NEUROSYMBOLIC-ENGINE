@@ -30,7 +30,7 @@ pub struct Policy {
     /// Explicitly configured codes; this is not a statutory allowlist.
     pub allowed_countries: Vec<u16>,
     pub max_amount_minor: u128,
-    pub max_tax_rate_bps: u32,
+    pub tax_rate_bps: u32,
     pub max_envelope_ttl_ms: u64,
 }
 
@@ -46,7 +46,7 @@ pub enum RejectReason {
     AmountOverPolicyLimit,
     CountryNotAllowed,
     TaxExceedsAmount,
-    TaxRateOverPolicyLimit,
+    TaxMismatch,
     InvalidDestinationReference,
     ArithmeticOverflow,
 }
@@ -90,13 +90,17 @@ impl PaymentIntent {
         if self.tax_withheld_minor >= self.amount_minor {
             return Err(RejectReason::TaxExceedsAmount);
         }
-        let rate_scaled = self.tax_withheld_minor.checked_mul(10_000)
-            .ok_or(RejectReason::ArithmeticOverflow)?;
-        let max_tax_scaled = self.amount_minor
-            .checked_mul(u128::from(policy.max_tax_rate_bps))
-            .ok_or(RejectReason::ArithmeticOverflow)?;
-        if rate_scaled > max_tax_scaled {
-            return Err(RejectReason::TaxRateOverPolicyLimit);
+        let expected_tax = if self.payer_country_numeric == self.payee_country_numeric {
+            0
+        } else {
+            self.amount_minor
+                .checked_mul(u128::from(policy.tax_rate_bps))
+                .and_then(|value| value.checked_add(9_999))
+                .ok_or(RejectReason::ArithmeticOverflow)?
+                / 10_000
+        };
+        if self.tax_withheld_minor != expected_tax {
+            return Err(RejectReason::TaxMismatch);
         }
         if self.destination_ref.is_empty()
             || self.destination_ref.len() > MAX_DESTINATION_REF_BYTES
@@ -189,7 +193,7 @@ mod tests {
         Policy {
             allowed_countries: vec![480, 250, 276, 702, 826],
             max_amount_minor: 50_000_000,
-            max_tax_rate_bps: 2_000,
+            tax_rate_bps: 2_000,
             max_envelope_ttl_ms: 300_000,
         }
     }
@@ -202,7 +206,7 @@ mod tests {
             created_at_ms: 1_000,
             expires_at_ms: 60_000,
             amount_minor: 100_000,
-            tax_withheld_minor: 1_500,
+            tax_withheld_minor: 20_000,
             payer_country_numeric: 480,
             payee_country_numeric: 250,
             destination_ref: "beneficiary-token-01".into(),
@@ -237,7 +241,7 @@ mod tests {
         let mut p = intent();
         p.amount_minor = 10_000;
         p.tax_withheld_minor = 2_001;
-        assert_eq!(p.validate(&policy(), 2_000), Err(RejectReason::TaxRateOverPolicyLimit));
+        assert_eq!(p.validate(&policy(), 2_000), Err(RejectReason::TaxMismatch));
     }
 
     #[test]
