@@ -52,7 +52,9 @@ password, HKDF key, signing key, or authority token.
 The production binary encoding is deterministic CBOR (RFC 8949, preferred
 serialization). The current Python harness uses strict canonical JSON only to
 keep its simulation dependency-free; its digests are model digests, not
-wire-compatible production event hashes.
+wire-compatible production event hashes. It models one active epoch per actor;
+production event identity includes (actor, epoch, sequence), with a separately
+authorized key for each epoch.
 
 Required event fields:
 
@@ -107,6 +109,17 @@ Events are ordered by sequence and must be contiguous. The receiver verifies
 the batch size, each event's canonical encoding, authorized epoch, signature,
 sequence, predecessor chain, and digest before applying any event. A batch is
 atomic: no partial prefix is committed if a later frame fails validation.
+
+### CHECKPOINT_PROOF (membership evidence)
+
+`CHECKPOINT_PROOF { checkpoint_root, leaf_count, entries: [{ event_digest, siblings: [{ hash, side }] }] }`
+
+Each proof reconstructs the domain-separated Merkle root from one event digest
+and its ordered sibling path. A valid inclusion proof establishes membership in
+that checkpoint's event set; it does not establish checkpoint freshness,
+signer authority, or global consensus. The checkpoint itself must be signed by
+an authorized key and compared against the receiver's monotonic trusted
+checkpoint policy.
 
 ### ACK / NACK
 
@@ -192,7 +205,8 @@ Run:
 `python -m pytest tests/test_anti_entropy_recovery.py -q`
 
 The harness covers duplicate delivery, atomic rejection of gaps, actor forks,
-event/byte budgets, snapshot tamper detection, restart recovery, packet loss,
+event/byte budgets, Merkle inclusion-proof verification, snapshot tamper
+detection, restart recovery, packet loss,
 duplication, reordering, partition healing, and deterministic convergence.
 It models transport faults in one process; it does not prove QUIC behavior,
 crash-consistency of redb/RocksDB, cryptographic interoperability, or BFT safety.
