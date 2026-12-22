@@ -10,7 +10,7 @@ use kalki_event_ledger::{CausalFrame, EventLedger, LedgerHead};
 use kalki_observer::{InvariantSpec, ObservationReport, ObserverEngine};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{atomic::{AtomicBool, Ordering}, Mutex};
 
 pub const INPUT_KIND: u16 = 0x1001;
 pub const VERDICT_KIND: u16 = 0x1002;
@@ -48,6 +48,7 @@ pub enum RuntimeOutcome {
 pub struct PcasRuntime {
     ledger: EventLedger,
     observer: Mutex<ObserverEngine>,
+    poisoned: AtomicBool,
 }
 
 impl PcasRuntime {
@@ -69,16 +70,20 @@ impl PcasRuntime {
         if let Some((input_frame_sequence, outcome)) = pending {
             Self::append_outcome(&ledger, input_frame_sequence, outcome)?;
         }
-        Ok(Self { ledger, observer: Mutex::new(observer) })
+        Ok(Self { ledger, observer: Mutex::new(observer), poisoned: AtomicBool::new(false) })
     }
 
     /// Persist the input first, then evaluate, then persist the exact verdict.
     pub fn ingest(&self, actor: &str, input: ObservationInput) -> Result<RuntimeOutcome> {
+        ensure!(!self.poisoned.load(Ordering::Acquire), "runtime is poisoned after an incomplete durable verdict; reopen to recover");
         let mut observer = self.observer.lock().map_err(|_| anyhow::anyhow!("observer mutex poisoned"))?;
         let payload = bincode::serialize(&input)?;
         let input_frame = self.ledger.append(actor, INPUT_KIND, &payload)?;
         let outcome = Self::evaluate(&mut observer, &input);
-        Self::append_outcome(&self.ledger, input_frame.sequence, outcome.clone())?;
+        if let Err(error) = Self::append_outcome(&self.ledger, input_frame.sequence, outcome.clone()) {
+            self.poisoned.store(true, Ordering::Release);
+            return Err(error).context("persist verdict; runtime marked poisoned until recovery");
+        }
         Ok(match outcome {
             Ok(report) => RuntimeOutcome::Accepted { input_frame_sequence: input_frame.sequence, report },
             Err(error) => RuntimeOutcome::Rejected { input_frame_sequence: input_frame.sequence, error },
