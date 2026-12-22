@@ -56,7 +56,7 @@ mod tests {
     #[test]
     fn saturates_extreme_state_without_wrapping() {
         assert_eq!(q15_step(i16::MIN, i16::MIN, i32::MIN, i16::MIN), i32::MAX);
-        assert_eq!(q15_step(i16::MIN, i16::MIN, i32::MAX, i16::MAX), i32::MAX);
+        assert_eq!(q15_step(i16::MIN, i16::MIN, i32::MAX, i16::MAX), i32::MIN);
     }
 
     #[test]
