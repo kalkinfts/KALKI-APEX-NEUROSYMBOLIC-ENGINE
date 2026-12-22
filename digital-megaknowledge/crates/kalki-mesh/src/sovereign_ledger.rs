@@ -445,17 +445,27 @@ mod tests {
 
     #[test]
     fn rejects_invalid_proof_without_mutating_durable_state() {
-        let key = SigningKey::from_bytes(&[4;32]);
-        let public = key.verifying_key().to_bytes();
-        let trusted = BTreeSet::from([public]);
-        let path = std::env::temp_dir().join(format!("kalki-ledger-reject-{}.redb", std::process::id()));
+        let keys: Vec<_> = (1_u8..=3).map(|v| SigningKey::from_bytes(&[v; 32])).collect();
+        let trusted = keys.iter().map(|key| key.verifying_key().to_bytes()).collect();
+        let path = rejection_test_path("invalid-proof");
         let ledger = SovereignLedger::open(&path).unwrap();
         let before = ledger.head().unwrap();
-        let approval = Approval { public_key: public, signature: vec![0;64] };
-        assert_eq!(ledger.append_transition(1, [1;32], "x", [2;32], [3;32], [4;32], b"bad",
-            &[approval.clone(), approval], &trusted, 3, &AcceptProof), Err(LedgerError::InvalidProof));
-        let after = ledger.head().unwrap();
-        assert_eq!(after, before, "a rejected proof must not mutate the durable head");
+        let approvals = vec![
+            Approval { public_key: keys[0].verifying_key().to_bytes(), signature: vec![0; 64] },
+            Approval { public_key: keys[1].verifying_key().to_bytes(), signature: vec![0; 64] },
+            Approval { public_key: keys[2].verifying_key().to_bytes(), signature: vec![0; 64] },
+        ];
+        let public_inputs = transition_public_inputs_digest(
+            1, &before.root, &[1; 32], &[2; 32], &[4; 32], "x",
+        );
+        assert_eq!(
+            ledger.append_transition(
+                1, [1; 32], "x", [2; 32], public_inputs, [4; 32],
+                b"bad", &approvals, &trusted, 3, &AcceptProof,
+            ),
+            Err(LedgerError::InvalidProof)
+        );
+        assert_eq!(ledger.head().unwrap(), before, "a rejected proof must not mutate the durable head");
         assert_eq!(ledger.verify_chain().unwrap(), before);
         drop(ledger);
         let _ = std::fs::remove_file(path);
