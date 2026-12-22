@@ -25,8 +25,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22.14.0"
-      - name: Install pinned direct dependencies
+      - name: Resolve exact dependency tree
         run: npm install --no-audit --no-fund
+      - name: Reinstall from generated lock
+        run: npm ci --no-audit --no-fund
       - name: TypeScript strict check
         run: npm run typecheck
       - name: Protocol tests
@@ -37,6 +39,12 @@ jobs:
       - name: Reject obvious placeholders in release configuration
         run: |
           ! grep -RInE '(:stub|TODO|FIXME|placeholder)' src k8s policy
+      - name: Preserve npm lockfile candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: infinity-factory-package-lock
+          path: packages/infinity-factory/package-lock.json
+          if-no-files-found: error
 
   opa-policy:
     runs-on: ubuntu-latest
@@ -49,3 +57,26 @@ jobs:
         run: opa fmt --write packages/infinity-factory/policy
       - name: Test admission policy
         run: opa test packages/infinity-factory/policy -v
+
+  nix-source-bundle:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/infinity-factory
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+        with:
+          install_url: https://releases.nixos.org/nix/nix-2.35.1/install
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: Resolve pinned flake lock
+        run: nix flake lock
+      - name: Build lineage-stamped source bundle
+        run: nix build .#default --print-build-logs
+      - name: Preserve generated Nix lockfile candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: infinity-factory-flake-lock
+          path: packages/infinity-factory/flake.lock
+          if-no-files-found: error
