@@ -243,4 +243,16 @@ mod tests {
         let hello = PeerHello::sign(&key, 1, 1_000, [0_u8; 32]);
         assert_eq!(hello.verify(&key.verifying_key().to_bytes(), 10_000, 100), Err(MeshError::ClockSkew));
     }
+
+    #[test]
+    fn compute_receipt_binds_task_code_input_output_and_policy() {
+        let key = key();
+        let public = key.verifying_key().to_bytes();
+        let mut receipt = ComputeReceipt::sign(
+            &key, 3, 10_000, [1; 32], [2; 32], [3; 32], [4; 32], [5; 32],
+        );
+        assert_eq!(receipt.verify(&public), Ok(()));
+        receipt.output_digest = [9; 32];
+        assert_eq!(receipt.verify(&public), Err(MeshError::InvalidSignature));
+    }
 }
