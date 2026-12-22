@@ -1,5 +1,3 @@
-pub mod spec_compiler;
-
 //! KALKI Proof-Carrying Execution Kernel (PCEK).
 //!
 //! This crate implements a deliberately small, straight-line bytecode machine.
@@ -8,6 +6,8 @@ pub mod spec_compiler;
 //! operations or ambient I/O. Z3 is used only for explicitly supplied
 //! arithmetic obligations; an UNSAT result proves that obligation, not the
 //! correctness of arbitrary source code or the intent of an LLM prompt.
+
+pub mod spec_compiler;
 
 use kalki_pchs::{SsaObligation, SolverOutcome, Z3Runner};
 use std::{path::PathBuf, time::Duration};
