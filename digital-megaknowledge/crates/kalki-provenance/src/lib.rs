@@ -130,6 +130,7 @@ pub enum ProvenanceError {
     ArtifactDigestMismatch,
     InsufficientIndependentBuilders,
     DuplicateBuilder,
+    DuplicateBuilderKey,
     AttestationMismatch,
     InvalidQuorum,
 }
@@ -171,6 +172,7 @@ pub fn verify_reproducible_build(
         return Err(ProvenanceError::InsufficientIndependentBuilders);
     }
     let mut seen = BTreeSet::new();
+    let mut seen_public_keys = BTreeSet::new();
     let mut environments = BTreeSet::new();
     for signed in attestations {
         let attestation = &signed.attestation;
@@ -179,6 +181,9 @@ pub fn verify_reproducible_build(
         }
         let key = trusted_builders.get(&attestation.builder_id)
             .ok_or(ProvenanceError::UnknownSigner)?;
+        if !seen_public_keys.insert(key.to_bytes()) {
+            return Err(ProvenanceError::DuplicateBuilderKey);
+        }
         key.verify(
             &attestation.canonical_bytes()?,
             &Signature::from_bytes(&signed.signature),
@@ -288,12 +293,29 @@ mod tests {
         let trust = BTreeMap::from([("builder-a".into(), a.verifying_key())]);
         assert_eq!(verify_reproducible_build(&m, &[signed.clone(), signed], &trust, 2),
             Err(ProvenanceError::DuplicateBuilder));
+        let b = key(21);
         let mut altered = attestation;
+        altered.builder_id = "builder-b".into();
         altered.toolchain_digest = [9; 32];
         let signed_altered = SignedBuilderAttestation {
-            signature: altered.sign(&a).unwrap(), attestation: altered,
+            signature: altered.sign(&b).unwrap(), attestation: altered,
         };
-        assert_eq!(verify_reproducible_build(&m, &[signed_altered], &trust, 1),
-            Err(ProvenanceError::InsufficientIndependentBuilders));
+        let two_builder_trust = BTreeMap::from([
+            ("builder-a".into(), a.verifying_key()),
+            ("builder-b".into(), b.verifying_key()),
+        ]);
+        assert_eq!(verify_reproducible_build(&m, &[signed.clone(), signed_altered],
+            &two_builder_trust, 2), Err(ProvenanceError::AttestationMismatch));
+        let same_key_trust = BTreeMap::from([
+            ("builder-a".into(), a.verifying_key()),
+            ("builder-b".into(), a.verifying_key()),
+        ]);
+        let mut b_attestation = signed.attestation.clone();
+        b_attestation.builder_id = "builder-b".into();
+        let b_signed = SignedBuilderAttestation {
+            signature: b_attestation.sign(&a).unwrap(), attestation: b_attestation,
+        };
+        assert_eq!(verify_reproducible_build(&m, &[signed, b_signed], &same_key_trust, 2),
+            Err(ProvenanceError::DuplicateBuilderKey));
     }
 }
