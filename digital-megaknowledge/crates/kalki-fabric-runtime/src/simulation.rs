@@ -130,3 +130,88 @@ mod tests {
         assert!(first.disk_torn_writes > 0);
     }
 }
+
+
+/// In-memory crash model for the exact WAL framing used by this crate's tests.
+/// A short final header/payload is a torn tail and may be truncated. A complete
+/// record with a bad CRC is corruption and fails closed; it is never silently
+/// discarded as though it were a power-loss tail.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SimWal { bytes: Vec<u8> }
+
+impl SimWal {
+    pub fn append(&mut self, payload: &[u8]) -> Result<(), &'static str> {
+        if payload.len() > 1_048_576 { return Err("WAL payload budget exceeded"); }
+        let len = u32::try_from(payload.len()).map_err(|_| "WAL payload length overflow")?;
+        let crc = crc32c::crc32c(payload);
+        self.bytes.extend_from_slice(&len.to_le_bytes());
+        self.bytes.extend_from_slice(&crc.to_le_bytes());
+        self.bytes.extend_from_slice(payload);
+        Ok(())
+    }
+
+    pub fn raw_bytes(&self) -> &[u8] { &self.bytes }
+    pub fn from_bytes(bytes: Vec<u8>) -> Self { Self { bytes } }
+
+    pub fn recover(&mut self) -> Result<Vec<Vec<u8>>, &'static str> {
+        let original_len = self.bytes.len();
+        let mut offset = 0usize;
+        let mut records = Vec::new();
+        while offset < original_len {
+            let remaining = original_len - offset;
+            if remaining < 8 { self.bytes.truncate(offset); break; }
+            let len = u32::from_le_bytes(self.bytes[offset..offset+4].try_into().unwrap()) as usize;
+            let expected_crc = u32::from_le_bytes(self.bytes[offset+4..offset+8].try_into().unwrap());
+            if len > 1_048_576 { return Err("WAL record exceeds maximum frame size"); }
+            let end = offset.checked_add(8).and_then(|n| n.checked_add(len))
+                .ok_or("WAL record length overflow")?;
+            if end > original_len { self.bytes.truncate(offset); break; }
+            let payload = &self.bytes[offset+8..end];
+            let actual_crc = crc32c::crc32c(payload);
+            if actual_crc != expected_crc { return Err("complete WAL record CRC mismatch"); }
+            records.push(payload.to_vec());
+            offset = end;
+        }
+        Ok(records)
+    }
+}
+
+#[cfg(test)]
+mod wal_recovery_tests {
+    use super::*;
+
+    #[test]
+    fn every_incomplete_tail_cut_recovers_exact_committed_prefix() {
+        let mut complete = SimWal::default();
+        complete.append(b"committed-one").unwrap();
+        let prefix_len = complete.raw_bytes().len();
+        complete.append(b"committed-two").unwrap();
+        let all = complete.raw_bytes().to_vec();
+        for cut in prefix_len..all.len() {
+            let mut crashed = SimWal::from_bytes(all[..cut].to_vec());
+            let recovered = crashed.recover().unwrap();
+            assert_eq!(recovered, vec![b"committed-one".to_vec()]);
+            assert_eq!(crashed.raw_bytes().len(), prefix_len);
+        }
+    }
+
+    #[test]
+    fn complete_crc_corruption_fails_closed_without_truncation() {
+        let mut wal = SimWal::default();
+        wal.append(b"durable").unwrap();
+        let mut bytes = wal.raw_bytes().to_vec();
+        bytes[8] ^= 0x40;
+        let mut corrupt = SimWal::from_bytes(bytes.clone());
+        assert!(corrupt.recover().is_err());
+        assert_eq!(corrupt.raw_bytes(), bytes.as_slice());
+    }
+
+    #[test]
+    fn rejects_oversized_wal_record_before_allocation() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&(1_048_577_u32).to_le_bytes());
+        bytes.extend_from_slice(&0_u32.to_le_bytes());
+        let mut wal = SimWal::from_bytes(bytes);
+        assert!(wal.recover().is_err());
+    }
+}
