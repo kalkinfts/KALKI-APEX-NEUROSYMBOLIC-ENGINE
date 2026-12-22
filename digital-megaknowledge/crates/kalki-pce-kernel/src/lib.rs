@@ -201,6 +201,7 @@ impl BoundObligation {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SolverEvidence {
     pub code_digest: [u8; 32],
     pub obligation_digest: [u8; 32],
@@ -256,34 +257,11 @@ impl ProofCarryingCapsule {
     /// caller's original state.
     pub fn execute(self) -> Result<ExecutionResult, KernelError> {
         let mut memory = self.validated.initial_memory.clone();
-        let mut stack: Vec<i64> = Vec::with_capacity(self.validated.program.max_stack_depth);
-        let mut executed = 0_u64;
-
-        for instruction in &self.validated.program.instructions {
-            executed += 1;
-            if executed > self.validated.max_steps {
-                return Err(KernelError::StepLimitExceeded);
-            }
-            match *instruction {
-                Instruction::Push(value) => stack.push(value),
-                Instruction::Add => {
-                    let rhs = stack.pop().ok_or(KernelError::StackUnderflow)?;
-                    let lhs = stack.pop().ok_or(KernelError::StackUnderflow)?;
-                    stack.push(lhs.checked_add(rhs).ok_or(KernelError::ArithmeticOverflow)?);
-                }
-                Instruction::Load(index) => {
-                    let value = *memory.get(index).ok_or(KernelError::MemoryOutOfBounds)?;
-                    stack.push(value);
-                }
-                Instruction::Store(index) => {
-                    let value = stack.pop().ok_or(KernelError::StackUnderflow)?;
-                    let slot = memory.get_mut(index).ok_or(KernelError::MemoryOutOfBounds)?;
-                    *slot = value;
-                }
-                Instruction::Halt => break,
-            }
-        }
-
+        let executed = run_program(
+            &self.validated.program,
+            &mut memory,
+            self.validated.max_steps,
+        )?;
         let next_state_root = state_root(&memory);
         Ok(ExecutionResult {
             capsule_id: self.validated.capsule_id,
@@ -369,6 +347,40 @@ impl Program {
         if !halted { return Err(KernelError::MissingHalt); }
         Ok(Self { instructions, max_stack_depth: peak })
     }
+}
+
+fn run_program(
+    program: &Program,
+    memory: &mut [i64],
+    max_steps: u64,
+) -> Result<u64, KernelError> {
+    let mut stack: Vec<i64> = Vec::with_capacity(program.max_stack_depth);
+    let mut executed = 0_u64;
+    for instruction in &program.instructions {
+        executed += 1;
+        if executed > max_steps {
+            return Err(KernelError::StepLimitExceeded);
+        }
+        match *instruction {
+            Instruction::Push(value) => stack.push(value),
+            Instruction::Add => {
+                let rhs = stack.pop().ok_or(KernelError::StackUnderflow)?;
+                let lhs = stack.pop().ok_or(KernelError::StackUnderflow)?;
+                stack.push(lhs.checked_add(rhs).ok_or(KernelError::ArithmeticOverflow)?);
+            }
+            Instruction::Load(index) => {
+                let value = *memory.get(index).ok_or(KernelError::MemoryOutOfBounds)?;
+                stack.push(value);
+            }
+            Instruction::Store(index) => {
+                let value = stack.pop().ok_or(KernelError::StackUnderflow)?;
+                let slot = memory.get_mut(index).ok_or(KernelError::MemoryOutOfBounds)?;
+                *slot = value;
+            }
+            Instruction::Halt => break,
+        }
+    }
+    Ok(executed)
 }
 
 /// Merkle root over indexed, domain-separated state leaves. Odd levels duplicate
@@ -527,6 +539,31 @@ mod tests {
         assert!(smt.contains("pcek_code_digest_0"));
         assert!(smt.contains("pcek_code_digest_3"));
         assert!(smt.contains("(assert (not (>= safe 0)))"));
+    }
+
+
+    #[test]
+    fn interpreter_executes_checked_add_and_store_deterministically() {
+        let mut code = Vec::new();
+        push(20, &mut code);
+        push(22, &mut code);
+        code.extend_from_slice(&[0x02, 0x04, 0x00, 0x00, 0xff]);
+        let program = Program::decode(&code, 5, 8, 1).unwrap();
+        let mut memory = [0_i64];
+        assert_eq!(run_program(&program, &mut memory, 5), Ok(5));
+        assert_eq!(memory, [42]);
+    }
+
+    #[test]
+    fn interpreter_rejects_integer_overflow_without_emitting_state() {
+        let mut code = Vec::new();
+        push(i64::MAX, &mut code);
+        push(1, &mut code);
+        code.extend_from_slice(&[0x02, 0x04, 0x00, 0x00, 0xff]);
+        let program = Program::decode(&code, 5, 8, 1).unwrap();
+        let mut memory = [77_i64];
+        assert_eq!(run_program(&program, &mut memory, 5), Err(KernelError::ArithmeticOverflow));
+        assert_eq!(memory, [77]);
     }
 
     #[test]
