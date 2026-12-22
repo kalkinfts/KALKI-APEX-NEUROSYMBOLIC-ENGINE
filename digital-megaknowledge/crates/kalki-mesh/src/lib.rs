@@ -340,3 +340,7 @@ mod durable_replay_tests {
         let _ = std::fs::remove_file(path);
     }
 }
+
+
+pub mod sovereign_ledger;
+pub use sovereign_ledger::{Approval, LedgerError, LedgerHead, SovereignLedger, TransitionProofVerifier};
