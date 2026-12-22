@@ -35,6 +35,9 @@ structure PaymentEnvelope where
   deriving Repr, DecidableEq
 
 def validEnvelope (p : PaymentEnvelope) (s : LedgerSnapshot) (nowMs : Nat) : Prop :=
+  s.rolling24hVolumeMinor ≤ 340282366920938463463374607431768211455 ∧
+  s.rollingCapMinor ≤ 340282366920938463463374607431768211455 ∧
+  s.multisigThresholdMinor ≤ 340282366920938463463374607431768211455 ∧
   p.txId.length > 0 ∧ p.txId.length ≤ 128 ∧
   p.senderDomain ∈ s.trustedSenderDomains ∧
   p.dkimDmarcPass = true ∧
