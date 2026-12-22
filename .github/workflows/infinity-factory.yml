@@ -27,6 +27,12 @@ jobs:
           node-version: "22.19.0"
       - name: Resolve exact dependency tree
         run: npm install --package-lock-only --force --no-audit --no-fund
+      - name: Preserve generated npm lock candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: infinity-factory-package-lock
+          path: packages/infinity-factory/package-lock.json
+          if-no-files-found: error
       - name: Install from resolved lockfile
         run: npm ci --force --no-audit --no-fund
       - name: TypeScript strict check
@@ -41,12 +47,6 @@ jobs:
       - name: Reject obvious placeholders in release configuration
         run: |
           ! grep -RInE '(:stub|TODO|FIXME|placeholder)' src k8s policy
-      - name: Preserve npm lockfile candidate
-        uses: actions/upload-artifact@v4
-        with:
-          name: infinity-factory-package-lock
-          path: packages/infinity-factory/package-lock.json
-          if-no-files-found: error
 
   opa-policy:
     runs-on: ubuntu-latest
@@ -71,13 +71,9 @@ jobs:
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
-      - name: Resolve pinned flake lock
-        run: nix flake lock
+      - name: Check locked flake metadata
+        run: nix flake check --no-update-lock-file --print-build-logs
       - name: Build lineage-stamped source bundle
-        run: nix build .#default --print-build-logs
-      - name: Preserve generated Nix lockfile candidate
-        uses: actions/upload-artifact@v4
-        with:
-          name: infinity-factory-flake-lock
-          path: packages/infinity-factory/flake.lock
-          if-no-files-found: error
+        run: nix build .#default --no-update-lock-file --print-build-logs
+      - name: Ensure the lockfile remained unchanged
+        run: git diff --exit-code -- flake.lock
