@@ -2,7 +2,7 @@
 
 The sandbox now accepts a short-lived Ed25519-signed `CapabilityGrant` bound to:
 - exact module subject and runtime audience;
-- BLAKE3 digest of the exact Wasm bytes;
+- SHA-256 digest of the exact Wasm bytes;
 - issued-at and expiry Unix timestamps;
 - explicit syscall and egress-host capability sets;
 - maximum linear-memory bytes and Wasmtime fuel.
