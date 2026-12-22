@@ -64,3 +64,11 @@ mod tests {
         assert_eq!(kalki_q15_step(16_384, 8_192, 4_000, 2_000), q15_step(16_384, 8_192, 4_000, 2_000));
     }
 }
+
+#[cfg(target_arch = "wasm32")]
+#[panic_handler]
+fn wasm_panic(_info: &core::panic::PanicInfo<'_>) -> ! {
+    loop {
+        core::hint::spin_loop();
+    }
+}
