@@ -23,3 +23,10 @@ deny contains msg if {
 }
 
 allow if count(deny) == 0
+
+deny contains msg if {
+  input.kind == "Deployment"
+  some container in input.spec.template.spec.containers
+  not contains(container.image, "@sha256:")
+  msg := sprintf("image must be digest-pinned: %s", [container.name])
+}
