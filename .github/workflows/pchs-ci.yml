@@ -70,3 +70,62 @@ jobs:
         run: python -m pip install --disable-pip-version-check z3-solver==4.13.4.0
       - name: Run deterministic counterexample corpus
         run: python z3_counterexample_harness.py
+
+  postgres-outbox:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17.4
+        env:
+          POSTGRES_DB: kalki_test
+          POSTGRES_USER: kalki_test
+          POSTGRES_PASSWORD: ci-only-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U kalki_test -d kalki_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install PostgreSQL client
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+      - name: Apply outbox migration
+        env:
+          PGPASSWORD: ci-only-password
+        run: psql -h 127.0.0.1 -U kalki_test -d kalki_test -v ON_ERROR_STOP=1 -f digital-megaknowledge/payment-rail/migrations/0001_payment_outbox.sql
+      - name: Test transition guard and velocity lock
+        env:
+          PGPASSWORD: ci-only-password
+        run: |
+          psql -h 127.0.0.1 -U kalki_test -d kalki_test -v ON_ERROR_STOP=1 <<'SQL'
+          INSERT INTO payment_outbox (
+            tx_id, sender_domain, sender_nonce, idempotency_key, canonical_ir,
+            canonical_ir_hash, policy_hash, amount_minor, tax_withheld_minor,
+            destination_ref
+          ) VALUES (
+            'ci-tx-1', 'treasury.example', 1, decode(repeat('01', 32), 'hex'), '{}'::jsonb,
+            decode(repeat('02', 32), 'hex'), decode(repeat('03', 32), 'hex'),
+            10000, 1000, 'beneficiary-token'
+          );
+          UPDATE payment_outbox SET state = 'VERIFIED' WHERE tx_id = 'ci-tx-1';
+          DO $$
+          BEGIN
+            BEGIN
+              UPDATE payment_outbox SET state = 'SETTLED' WHERE tx_id = 'ci-tx-1';
+              RAISE EXCEPTION 'transition guard did not reject invalid state change';
+            EXCEPTION WHEN check_violation THEN
+              NULL;
+            END;
+          END $$;
+          DO $$
+          BEGIN
+            IF NOT kalki_reserve_velocity('ci-account', '2026-01-01Z', '2026-01-02Z', 70, 100) THEN
+              RAISE EXCEPTION 'first velocity reservation should pass';
+            END IF;
+            IF kalki_reserve_velocity('ci-account', '2026-01-01Z', '2026-01-02Z', 40, 100) THEN
+              RAISE EXCEPTION 'over-limit velocity reservation should fail';
+            END IF;
+          END $$;
+          SQL
