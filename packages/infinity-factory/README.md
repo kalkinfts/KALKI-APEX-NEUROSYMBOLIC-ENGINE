@@ -15,10 +15,12 @@ Cloudflare Worker + Durable Object (SQLite-backed storage) is the managed edge a
 - HLC order is numeric tuple order (wall time, counter, node ID), not string comparison.
 - LWW conflict resolution is deterministic; tombstones are represented by `value: null`.
 - Durable Object IDs shard each ccTLD/key pair; a merge batch is restricted to one key scope.
+- Each accepted request batch is committed with a domain-separated SHA-256 Merkle root and inclusion proofs; the checkpoint is persisted atomically with the batch state. This is a per-key request-batch commitment, not yet a globally append-only transparency log.
+- A deterministic integer-only fanout planner ranks healthy peers under p99/error budgets and hard token/fanout caps; it plans sync selection but does not itself perform peer gossip.
 - Input size, batch size, key length, value size and future clock skew are bounded.
 
 ## Local checks
 `npm install`, `npm run typecheck`, `npm test`, `npm run build`. The CI job generates a lockfile candidate and uploads it for review; commit the verified lockfile before declaring reproducible npm builds. Configure `TRUSTED_NODE_KEYS` as a Worker secret containing a JSON object mapping node IDs to 32-byte Ed25519 public keys in lowercase hex. Never commit private keys.
 
 ## Deployment blockers
-Before production: commit reviewed `package-lock.json` and `flake.lock`; verify two clean builds produce byte-identical output; implement peer anti-entropy and signed checkpoints; add event transparency inclusion proofs; enforce key rotation/revocation and per-node clock bounds; add rate limits, metrics, backup/restore drills, OPA/Kyverno integration tests and SLSA provenance; verify all dependencies and GitHub Actions by immutable digest; complete data protection/residency review; and obtain explicit domain/operator approvals. Cloudflare deployment requires account access and an authorized operator. Do not enable any pilot cohort target before these gates pass.
+Before production: commit reviewed `package-lock.json` and `flake.lock`; verify two clean builds produce byte-identical output; implement peer anti-entropy and global signed transparency checkpoints; extend batch proofs into a retained cross-region transparency log; enforce key rotation/revocation and per-node clock bounds; add rate limits, metrics, backup/restore drills, OPA/Kyverno integration tests and SLSA provenance; verify all dependencies and GitHub Actions by immutable digest; complete data protection/residency review; and obtain explicit domain/operator approvals. Cloudflare deployment requires account access and an authorized operator. Do not enable any pilot cohort target before these gates pass.
