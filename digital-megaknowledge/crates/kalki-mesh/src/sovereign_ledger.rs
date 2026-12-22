@@ -95,7 +95,8 @@ impl SovereignLedger {
                 .map_err(|e| LedgerError::Storage(e.to_string()))?;
             if meta.get("sequence").map_err(|e| LedgerError::Storage(e.to_string()))?.is_none() {
                 meta.insert("sequence", "0").map_err(|e| LedgerError::Storage(e.to_string()))?;
-                meta.insert("root", &hex::encode([0_u8; 32]))
+                let genesis_root = hex::encode([0_u8; 32]);
+                meta.insert("root", genesis_root.as_str())
                     .map_err(|e| LedgerError::Storage(e.to_string()))?;
             }
         }
@@ -174,10 +175,13 @@ impl SovereignLedger {
                 .map_err(|e| LedgerError::Storage(e.to_string()))?
                 .ok_or(LedgerError::CorruptRecord)?
                 .value().parse().map_err(|_| LedgerError::CorruptRecord)?;
-            let root_text = meta.get("root")
-                .map_err(|e| LedgerError::Storage(e.to_string()))?
-                .ok_or(LedgerError::CorruptRecord)?;
-            let previous_vec = hex::decode(root_text.value()).map_err(|_| LedgerError::CorruptRecord)?;
+            let previous_root_text = {
+                let root_text = meta.get("root")
+                    .map_err(|e| LedgerError::Storage(e.to_string()))?
+                    .ok_or(LedgerError::CorruptRecord)?;
+                root_text.value().to_owned()
+            };
+            let previous_vec = hex::decode(previous_root_text).map_err(|_| LedgerError::CorruptRecord)?;
             let previous_root: [u8; 32] = previous_vec.try_into().map_err(|_| LedgerError::CorruptRecord)?;
             if sequence != current_sequence.checked_add(1).ok_or(LedgerError::InvalidSequence)?
                 || previous_root != snapshot.root
@@ -224,9 +228,11 @@ impl SovereignLedger {
             let record_hex = hex::encode(record);
             records.insert(sequence, record_hex.as_str())
                 .map_err(|e| LedgerError::Storage(e.to_string()))?;
-            meta.insert("sequence", sequence.to_string().as_str())
+            let sequence_text = sequence.to_string();
+            let next_root_text = hex::encode(next_root);
+            meta.insert("sequence", sequence_text.as_str())
                 .map_err(|e| LedgerError::Storage(e.to_string()))?;
-            meta.insert("root", hex::encode(next_root).as_str())
+            meta.insert("root", next_root_text.as_str())
                 .map_err(|e| LedgerError::Storage(e.to_string()))?;
             result = LedgerHead { sequence, root: next_root };
         }
