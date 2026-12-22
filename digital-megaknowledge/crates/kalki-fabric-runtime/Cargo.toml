@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 anyhow.workspace = true
 blake3.workspace = true
+crc32c = "0.6"
 serde.workspace = true
 postcard = { version = "1.0", features = ["alloc"] }
 tokio = { version = "1.40", features = ["rt-multi-thread", "macros", "io-util"] }
