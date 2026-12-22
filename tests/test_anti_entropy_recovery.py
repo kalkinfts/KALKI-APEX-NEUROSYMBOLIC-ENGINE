@@ -108,3 +108,23 @@ def test_merkle_inclusion_proof_binds_event_to_snapshot_root() -> None:
     assert verify_merkle_inclusion(target.digest, proof, "0" * 64) is False
     altered = {**proof, "leaf_index": 0}
     assert verify_merkle_inclusion(target.digest, altered, peer.state_root) is False
+
+def test_wire_frame_round_trip_and_noncanonical_encoding_rejection() -> None:
+    event = Event.create("actor-a", 1, Event.create(
+        "actor-a", 1, "0" * 64, {"seed": True}
+    ).previous_digest, {"value": "canonical"})
+    assert Event.from_wire(event.wire_bytes()) == event
+
+    noncanonical = json.dumps(event.body() | {"digest": event.digest}).encode("utf-8")
+    with pytest.raises(ProtocolError, match="EVENT_INTEGRITY"):
+        Event.from_wire(noncanonical)
+
+
+def test_merkle_state_root_is_independent_of_event_arrival_order() -> None:
+    left = AntiEntropyPeer("LEFT")
+    right = AntiEntropyPeer("RIGHT")
+    left_a = left.append("actor-a", {"value": "a"})
+    left_b = left.append("actor-b", {"value": "b"})
+    right.apply_batch([left_b, left_a])
+
+    assert left.state_root == right.state_root
