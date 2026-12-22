@@ -6,7 +6,7 @@ Lineage namespace: `01101983`. This package is a pilot edge service, not a publi
 Mauritius (.mu), India (.in), Germany (.de), Japan (.jp), Singapore (.sg). All targets are disabled until their operator, legal authority, domain, key custody, data residency and service-level approvals are independently established.
 
 ## Runtime
-Cloudflare Worker + Durable Object (SQLite-backed storage) is the initial managed edge adapter. The Rust event ledger remains the local durable provenance/replay core. Kubernetes manifests and OPA policy provide the self-hosted admission path. This commit does not yet ship a Fastly adapter or a Kubernetes controller.
+Cloudflare Worker + Durable Object (SQLite-backed storage) is the managed edge adapter. The Rust `kalki-pcas-runtime` composes the local redb event ledger with the bounded `kalki-observer`, persisting each observation before evaluation and completing interrupted verdict writes during deterministic recovery. Kubernetes manifests and OPA/Kyverno policies provide the self-hosted admission path. Fastly adapter and production Kubernetes controller are not implemented.
 
 ## Protocol
 - Canonical JSON recursively sorts object keys and rejects unsupported values.
@@ -15,10 +15,10 @@ Cloudflare Worker + Durable Object (SQLite-backed storage) is the initial manage
 - HLC order is numeric tuple order (wall time, counter, node ID), not string comparison.
 - LWW conflict resolution is deterministic; tombstones are represented by `value: null`.
 - Durable Object IDs shard each ccTLD/key pair; a merge batch is restricted to one key scope.
-- Input size, batch size, key length and value size are bounded.
+- Input size, batch size, key length, value size and future clock skew are bounded.
 
 ## Local checks
-`npm ci`, `npm test`, `npm run typecheck`. Configure `TRUSTED_NODE_KEYS` as a Worker secret containing a JSON object mapping node IDs to 32-byte Ed25519 public keys in lowercase hex. Never commit private keys.
+`npm install`, `npm run typecheck`, `npm test`, `npm run build`. The CI job generates a lockfile candidate and uploads it for review; commit the verified lockfile before declaring reproducible npm builds. Configure `TRUSTED_NODE_KEYS` as a Worker secret containing a JSON object mapping node IDs to 32-byte Ed25519 public keys in lowercase hex. Never commit private keys.
 
 ## Deployment blockers
-Before production: implement durable event inbox/outbox with event-ID uniqueness and replay cursors; persist peer replication acknowledgements and anti-entropy; add cross-region conflict tests; add OPA tests and signed image/SLSA verification; configure authenticated operator onboarding, rate limiting, observability, backups/restore drills, key rotation/revocation, data protection and residency controls, and domain-specific approvals. Cloudflare deployment requires account access and an authorized operator. Do not enable any pilot cohort target before these gates pass.
+Before production: commit reviewed `package-lock.json` and `flake.lock`; verify two clean builds produce byte-identical output; implement peer anti-entropy and signed checkpoints; add event transparency inclusion proofs; enforce key rotation/revocation and per-node clock bounds; add rate limits, metrics, backup/restore drills, OPA/Kyverno integration tests and SLSA provenance; verify all dependencies and GitHub Actions by immutable digest; complete data protection/residency review; and obtain explicit domain/operator approvals. Cloudflare deployment requires account access and an authorized operator. Do not enable any pilot cohort target before these gates pass.
