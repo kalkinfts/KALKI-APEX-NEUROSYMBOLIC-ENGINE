@@ -1,0 +1,53 @@
+name: Infinity Factory
+
+on:
+  pull_request:
+    paths:
+      - "packages/infinity-factory/**"
+      - ".github/workflows/infinity-factory.yml"
+  push:
+    branches: [main]
+    paths:
+      - "packages/infinity-factory/**"
+      - ".github/workflows/infinity-factory.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  edge-protocol:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/infinity-factory
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.14.0"
+          cache: npm
+          cache-dependency-path: packages/infinity-factory/package.json
+      - name: Install pinned direct dependencies
+        run: npm install --no-audit --no-fund
+      - name: TypeScript strict check
+        run: npm run typecheck
+      - name: Protocol tests
+        run: npm test
+      - name: Verify lineage and disabled pilot defaults
+        run: |
+          node -e 'const d=require("./domains.json"); if(d.lineage!=="01101983" || d.pilot.length!==5 || d.pilot.some(x=>x.enabled)) process.exit(1)'
+      - name: Reject obvious placeholders in release configuration
+        run: |
+          ! grep -RInE '(:stub|TODO|FIXME|placeholder)' src k8s policy
+
+  opa-policy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: open-policy-agent/setup-opa@v2
+        with:
+          version: latest
+      - name: Format policy
+        run: opa fmt --fail packages/infinity-factory/policy
+      - name: Test admission policy
+        run: opa test packages/infinity-factory/policy -v
