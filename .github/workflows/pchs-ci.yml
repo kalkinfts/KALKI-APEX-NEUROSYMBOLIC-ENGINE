@@ -39,7 +39,7 @@ jobs:
       - name: Zero-stub changed-source gate
         env:
           BASE_REF: ${{ github.event.pull_request.base.ref || 'main' }}
-        run: python zero_stub_gate.py "$BASE_REF"
+        run: python zero_stub_gate.py
       - name: Workspace tests
         run: cargo test --workspace --all-targets
       - name: Clippy
