@@ -43,6 +43,8 @@ jobs:
           if-no-files-found: error
       - name: Install from resolved lockfile
         run: npm ci --force --no-audit --no-fund
+      - name: Audit locked dependency tree
+        run: npm audit --audit-level=moderate
       - name: Commit validated npm lockfile to the draft branch
         if: github.event_name == 'pull_request'
         run: |
