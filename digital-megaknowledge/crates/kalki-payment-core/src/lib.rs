@@ -25,8 +25,6 @@ pub struct PaymentIntent {
     pub amount_minor: u128,
     pub tax_withheld_minor: u128,
     pub vat_exempt: bool,
-    /// Count of distinct trusted signatures already verified over this IR digest.
-    pub verified_signer_count: u32,
     pub payer_country_numeric: u16,
     pub payee_country_numeric: u16,
     /// Opaque token/reference only; never store raw account credentials here.
@@ -79,7 +77,7 @@ fn valid_dns_domain(domain: &str) -> bool {
 }
 
 impl PaymentIntent {
-    pub fn validate(&self, policy: &Policy, now_ms: u64) -> Result<(), RejectReason> {
+    pub fn validate(&self, policy: &Policy, now_ms: u64, verified_signer_count: u32) -> Result<(), RejectReason> {
         if self.tx_id.is_empty() || self.tx_id.len() > MAX_TX_ID_BYTES {
             return Err(RejectReason::InvalidTransactionId);
         }
@@ -121,7 +119,7 @@ impl PaymentIntent {
         } else {
             policy.signatures_below
         };
-        if self.verified_signer_count < required_signers {
+        if verified_signer_count < required_signers {
             return Err(RejectReason::InsufficientSignatures);
         }
         if self.tax_withheld_minor >= self.amount_minor {
@@ -163,7 +161,6 @@ impl PaymentIntent {
         out.extend_from_slice(&self.amount_minor.to_be_bytes());
         out.extend_from_slice(&self.tax_withheld_minor.to_be_bytes());
         out.push(u8::from(self.vat_exempt));
-        out.extend_from_slice(&self.verified_signer_count.to_be_bytes());
         out.extend_from_slice(&self.payer_country_numeric.to_be_bytes());
         out.extend_from_slice(&self.payee_country_numeric.to_be_bytes());
         push_string(&mut out, &self.destination_ref);
@@ -253,7 +250,6 @@ mod tests {
             amount_minor: 100_000,
             tax_withheld_minor: 20_000,
             vat_exempt: false,
-            verified_signer_count: 1,
             payer_country_numeric: 480,
             payee_country_numeric: 250,
             destination_ref: "beneficiary-token-01".into(),
@@ -262,7 +258,7 @@ mod tests {
 
     #[test]
     fn accepts_valid_fixed_point_intent() {
-        assert_eq!(intent().validate(&policy(), 2_000), Ok(()));
+        assert_eq!(intent().validate(&policy(), 2_000, 1), Ok(()));
     }
 
     #[test]
@@ -313,10 +309,8 @@ mod tests {
         let mut p = intent();
         p.amount_minor = 1_000_000;
         p.tax_withheld_minor = 200_000;
-        p.verified_signer_count = 1;
-        assert_eq!(p.validate(&policy(), 2_000), Err(RejectReason::InsufficientSignatures));
-        p.verified_signer_count = 2;
-        assert_eq!(p.validate(&policy(), 2_000), Ok(()));
+        assert_eq!(p.validate(&policy(), 2_000, 1), Err(RejectReason::InsufficientSignatures));
+        assert_eq!(p.validate(&policy(), 2_000, 2), Ok(()));
     }
 
     #[test]
