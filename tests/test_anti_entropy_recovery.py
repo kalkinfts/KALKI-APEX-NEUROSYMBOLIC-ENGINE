@@ -138,3 +138,11 @@ def test_ambiguous_numeric_payloads_and_unknown_wire_fields_are_rejected() -> No
     wire["unrecognized"] = "must-not-be-ignored"
     with pytest.raises(ProtocolError, match="EVENT_SCHEMA"):
         Event.from_wire(json.dumps(wire, sort_keys=True, separators=(",", ":")).encode())
+
+def test_inventory_with_divergent_actor_prefix_is_quarantined() -> None:
+    source = AntiEntropyPeer("SOURCE")
+    source.append("actor-a", {"n": 1})
+    source.append("actor-a", {"n": 2})
+
+    with pytest.raises(ProtocolError, match="ACTOR_FORK"):
+        source.missing_ranges({"actor-a": {"seq": 1, "digest": "0" * 64}})
