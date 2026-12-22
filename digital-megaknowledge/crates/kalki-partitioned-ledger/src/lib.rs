@@ -98,9 +98,10 @@ impl PartitionedLedger {
             let mut meta = tx.open_table(META)?;
             let key = b"epoch".as_slice();
             let stored = meta.get(key)?.map(|guard| guard.value().to_vec());
+            let expected_epoch = epoch.to_be_bytes();
             match stored {
-                Some(bytes) => ensure!(bytes.as_slice() == epoch.to_be_bytes(), "ledger epoch mismatch"),
-                None => { meta.insert(key, epoch.to_be_bytes().as_slice())?; }
+                Some(bytes) => ensure!(bytes.as_slice() == expected_epoch.as_slice(), "ledger epoch mismatch"),
+                None => { meta.insert(key, expected_epoch.as_slice())?; }
             }
         }
         tx.commit()?;
@@ -246,6 +247,24 @@ impl PartitionedLedger {
             root.update(&actor_bytes);
             root.update(&head.sequence.to_be_bytes());
             root.update(&head.digest);
+        }
+        // Detect orphaned, malformed, or beyond-head event rows as well.
+        for item in events.iter()? {
+            let (key, value) = item?;
+            let encoded_key = key.value();
+            ensure!(encoded_key.len() >= 10, "malformed actor event key");
+            let actor_len = u16::from_be_bytes([encoded_key[0], encoded_key[1]]) as usize;
+            ensure!(encoded_key.len() == 2 + actor_len + 8, "malformed actor event key length");
+            let actor_bytes = &encoded_key[2..2 + actor_len];
+            let actor = std::str::from_utf8(actor_bytes).context("event key actor is not UTF-8")?;
+            validate_actor(actor)?;
+            let sequence = u64::from_be_bytes(encoded_key[2 + actor_len..].try_into()?);
+            ensure!(sequence > 0, "zero sequence event row");
+            let head_guard = heads.get(actor_bytes)?.context("event row has no actor head")?;
+            let actor_head: ActorHead = bincode::deserialize(head_guard.value())?;
+            ensure!(sequence <= actor_head.sequence, "orphan event exists beyond actor head");
+            let stored: ActorEvent = bincode::deserialize(value.value())?;
+            ensure!(stored.actor == actor && stored.sequence == sequence, "event key and row identity differ");
         }
         Ok(*root.finalize().as_bytes())
     }
