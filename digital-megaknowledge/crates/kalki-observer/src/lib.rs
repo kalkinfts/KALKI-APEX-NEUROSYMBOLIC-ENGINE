@@ -71,7 +71,7 @@ pub struct SpecDrift {
 pub struct ObserverEngine {
     spec: InvariantSpec,
     events: VecDeque<Observation>,
-    idempotency: BTreeMap<[u8; 16], u64>,
+    idempotency: BTreeMap<[u8; 16], VecDeque<u64>>,
     last_timestamp_ns: Option<u64>,
     next_sequence: u64,
 }
@@ -151,9 +151,7 @@ impl ObserverEngine {
         let cutoff = timestamp_ns.saturating_sub(self.spec.window_ns);
         while self.events.front().is_some_and(|old| old.timestamp_ns < cutoff) {
             if let Some(old) = self.events.pop_front() {
-                if self.idempotency.get(&old.idempotency_key) == Some(&old.sequence) {
-                    self.idempotency.remove(&old.idempotency_key);
-                }
+                self.remove_idempotency_sequence(old.idempotency_key, old.sequence);
             }
         }
         while self.events.len() >= self.spec.max_retained_events {
@@ -162,8 +160,9 @@ impl ObserverEngine {
             }
         }
 
-        let duplicate = self.idempotency.get(&idempotency_key).copied();
-        self.idempotency.insert(idempotency_key, sequence);
+        let duplicate = self.idempotency.get(&idempotency_key)
+            .and_then(|sequences| sequences.front()).copied();
+        self.idempotency.entry(idempotency_key).or_default().push_back(sequence);
         self.events.push_back(event.clone());
         self.last_timestamp_ns = Some(timestamp_ns);
 
@@ -224,6 +223,20 @@ impl ObserverEngine {
             violations,
             active_window_events: window_events.len(),
         })
+    }
+
+
+    fn remove_idempotency_sequence(&mut self, key: [u8; 16], sequence: u64) {
+        let mut remove_key = false;
+        if let Some(sequences) = self.idempotency.get_mut(&key) {
+            if sequences.front() == Some(&sequence) {
+                sequences.pop_front();
+            }
+            remove_key = sequences.is_empty();
+        }
+        if remove_key {
+            self.idempotency.remove(&key);
+        }
     }
 
     fn violation(&self, kind: ViolationKind, sequences: Vec<u64>) -> InvariantViolation {
@@ -346,6 +359,20 @@ mod tests {
         let mut invalid = spec();
         invalid.max_retained_events = 2;
         assert!(matches!(ObserverEngine::new(invalid), Err(ObserverError::InvalidSpec)));
+    }
+
+    #[test]
+    fn duplicate_reports_first_retained_occurrence_and_survives_first_prune() {
+        let mut observer = ObserverEngine::new(spec()).unwrap();
+        observer.ingest(1, "payments", key(4), key(9), 0, false).unwrap();
+        observer.ingest(2, "payments", key(4), key(9), 0, false).unwrap();
+        let third = observer.ingest(3, "payments", key(4), key(9), 0, false).unwrap();
+        assert!(matches!(third.violations[0].kind,
+            ViolationKind::DuplicateIdempotencyKey { first_sequence: 1 }));
+        observer.ingest(2_000, "payments", key(6), key(9), 0, false).unwrap();
+        let fourth = observer.ingest(2_001, "payments", key(4), key(9), 0, false).unwrap();
+        assert!(matches!(fourth.violations[0].kind,
+            ViolationKind::DuplicateIdempotencyKey { first_sequence: 2 }));
     }
 
 }
