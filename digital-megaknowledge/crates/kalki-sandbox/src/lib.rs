@@ -292,7 +292,7 @@ mod tests {
         let wasm = wat::parse_str(r#"(module (func (export "verify") (result i32) i32.const 1))"#).unwrap();
         let grant = CapabilityGrant {
             subject: "module-a".into(), audience: "wasm".into(),
-            artifact_digest: *blake3::hash(&wasm).as_bytes(),
+            artifact_digest: Sha256::digest(&wasm).into(),
             issued_at_unix: 10, expires_at_unix: 20,
             allowed_syscalls: BTreeSet::new(), egress_hosts: BTreeSet::new(),
             max_memory_bytes: 65_536, max_fuel: 100,
