@@ -38,8 +38,11 @@ jobs:
         run: cargo test --workspace --all-targets
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Release CLI build
-        run: cargo build -p kalki --release
+      - name: Release CLI builds
+        run: |
+          cargo build -p kalki --release
+          cargo build -p kalki-sovereign-node --release
+          test -s target/release/kalki-sovereign-node${{ matrix.os == 'windows-latest' && '.exe' || '' }}
 
   lean-kernel:
     timeout-minutes: 25
