@@ -159,16 +159,7 @@ impl<K: StatefulKernel, S: ReceiptSigner> StatefulAdmissionService<K, S> {
                    p.signers_at_threshold,
                    p.last_nonce::text AS last_nonce,
                    encode(p.policy_hash, 'hex') AS policy_hash_hex,
-                   p.enabled,
-                   COALESCE((
-                       SELECT SUM(r.amount_minor)
-                       FROM entity_velocity_reservation r
-                       WHERE r.entity_id = p.entity_id
-                         AND r.active = true
-                         AND r.reserved_at > clock_timestamp() - INTERVAL '24 hours'
-                         AND r.reserved_at <= clock_timestamp()
-                   ), 0)::text AS rolling_volume,
-                   (extract(epoch FROM clock_timestamp()) * 1000)::bigint AS now_ms
+                   p.enabled
             FROM entity_velocity_policy p
             WHERE p.entity_id = $1
             FOR UPDATE OF p
@@ -188,12 +179,23 @@ impl<K: StatefulKernel, S: ReceiptSigner> StatefulAdmissionService<K, S> {
             return Err(AdmissionError::PolicyMismatch);
         }
 
-        let rolling = parse_u128(row.try_get("rolling_volume")?)?;
+        let time_row = sqlx::query("SELECT clock_timestamp()::text AS admission_time")
+            .fetch_one(&mut *tx).await?;
+        let admission_time: String = time_row.try_get("admission_time")?;
+        let snapshot_row = sqlx::query(
+            r#"SELECT COALESCE(SUM(amount_minor), 0)::text AS rolling_volume,
+                      (extract(epoch FROM $1::timestamptz) * 1000)::bigint AS now_ms
+               FROM entity_velocity_reservation
+               WHERE entity_id = $2 AND active = true
+                 AND reserved_at > $1::timestamptz - INTERVAL '24 hours'
+                 AND reserved_at <= $1::timestamptz"#,
+        ).bind(&admission_time).bind(entity_id).fetch_one(&mut *tx).await?;
+        let rolling = parse_u128(snapshot_row.try_get("rolling_volume")?)?;
         let cap = parse_u128(row.try_get("rolling_cap")?)?;
         let threshold = parse_u128(row.try_get("multisig_threshold")?)?;
         let last_nonce: u64 = row.try_get::<String, _>("last_nonce")?
             .parse().map_err(|_| AdmissionError::InvalidInput("invalid ledger nonce"))?;
-        let now_ms: i64 = row.try_get("now_ms")?;
+        let now_ms: i64 = snapshot_row.try_get("now_ms")?;
         let current_time_ms = u64::try_from(now_ms)
             .map_err(|_| AdmissionError::InvalidInput("database clock before Unix epoch"))?;
 
@@ -267,7 +269,7 @@ impl<K: StatefulKernel, S: ReceiptSigner> StatefulAdmissionService<K, S> {
         let signer_key_id = self.signer.key_id().to_owned();
 
         let reserved: bool = sqlx::query_scalar(
-            "SELECT kalki_reserve_stateful_velocity($1, $2, $3::numeric, $4::numeric, $5)",
+            "SELECT kalki_reserve_stateful_velocity($1, $2, $3::numeric, $4::numeric, $5, $6::timestamptz)",
         )
         .bind(entity_id)
         .bind(&intent.tx_id)
@@ -275,6 +277,7 @@ impl<K: StatefulKernel, S: ReceiptSigner> StatefulAdmissionService<K, S> {
         .bind(intent.amount_minor.to_string())
         .bind(i32::try_from(intent.verified_signer_count)
             .map_err(|_| AdmissionError::InvalidInput("signer count exceeds database integer"))?)
+        .bind(&admission_time)
         .fetch_one(&mut *tx)
         .await?;
         if !reserved { return Err(AdmissionError::ReservationRejected); }
