@@ -100,7 +100,7 @@ pub struct EventLedger {
 impl EventLedger {
     pub fn open(path: impl AsRef<Path>, epoch: u32) -> Result<Self> {
         let path = path.as_ref();
-        if let Some(parent) = path.parent() { std::fs::create_dir_all(parent)?; }
+        ensure_parent_dir(path)?;
         let db = Database::create(path).context("open PCAS redb event ledger")?;
         let tx = db.begin_write()?;
         {
@@ -134,8 +134,7 @@ impl EventLedger {
         ensure!(actor.len() <= MAX_ACTOR_BYTES, "actor exceeds limit");
         ensure!(payload.len() <= MAX_PAYLOAD_BYTES, "payload exceeds limit");
         let tx = self.db.begin_write()?;
-        {
-
+        let result = {
             let mut events = tx.open_table(EVENTS)?;
             let mut meta = tx.open_table(META)?;
             let head_guard = meta.get("head")?.context("missing ledger head")?;
@@ -159,17 +158,17 @@ impl EventLedger {
             events.insert(&sequence, encoded.as_slice())?;
             let next = encode_head(LedgerHead { sequence, hash: sealed.hash });
             meta.insert("head", next.as_slice())?;
-            let result = sealed;
             drop(events);
             drop(meta);
             tx.commit()?;
-            return Ok(result);
-        }
+            sealed
+        };
+        Ok(result)
     }
 
     pub fn replay_range(&self, first: u64, last: u64) -> Result<Vec<CausalFrame>> {
         ensure!(first > 0 && last >= first, "invalid replay range");
-        ensure!(last - first + 1 <= MAX_REPLAY_FRAMES, "replay range exceeds limit");
+        ensure!(last - first < MAX_REPLAY_FRAMES, "replay range exceeds limit");
         let tx = self.db.begin_read()?;
         let table = tx.open_table(EVENTS)?;
         let mut frames = Vec::with_capacity((last - first + 1) as usize);
@@ -224,7 +223,7 @@ impl EventLedger {
         let bytes = bincode::serialize(&segment)?;
         let digest = *blake3::hash(&bytes).as_bytes();
         let path = path.as_ref();
-        if let Some(parent) = path.parent() { fs::create_dir_all(parent)?; }
+        ensure_parent_dir(path)?;
         let mut file = OpenOptions::new().write(true).create_new(true).open(path)
             .with_context(|| format!("create immutable segment {}", path.display()))?;
         file.write_all(&bytes)?;
@@ -262,6 +261,15 @@ impl EventLedger {
     }
 }
 
+fn ensure_parent_dir(path: &Path) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    Ok(())
+}
+
 fn encode_head(head: LedgerHead) -> [u8; 40] {
     let mut bytes = [0_u8; 40];
     bytes[..8].copy_from_slice(&head.sequence.to_be_bytes());
@@ -280,6 +288,12 @@ fn decode_head(bytes: &[u8]) -> Result<LedgerHead> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn parent_directory_helper_accepts_bare_relative_paths() {
+        assert!(ensure_parent_dir(Path::new("events.redb")).is_ok());
+        assert!(ensure_parent_dir(Path::new("segments/events.redb")).is_ok());
+    }
 
     #[test]
     fn append_reopen_verify_and_replay_is_deterministic() {
