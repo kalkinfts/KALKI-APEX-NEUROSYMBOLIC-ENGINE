@@ -142,26 +142,52 @@ def _merkle_levels(digests: Iterable[str]) -> tuple[list[str], list[list[str]]]:
 
 
 def _merkle_root(digests: Iterable[str]) -> str:
-    _, levels = _merkle_levels(digests)
-    return levels[-1][0] if levels else _hash(DOMAIN + b"EMPTY:", b"")
+    leaves, levels = _merkle_levels(digests)
+    top = bytes.fromhex(levels[-1][0]) if levels else b""
+    return _hash(DOMAIN + b"ROOT:", len(leaves).to_bytes(8, "big") + top)
 
 
 def verify_merkle_inclusion(
-    event_digest: str, proof: list[dict[str, Any]], expected_root: str
+    event_digest: str, proof: dict[str, Any], expected_root: str
 ) -> bool:
     if not _is_digest(event_digest) or not _is_digest(expected_root):
         return False
+    if not isinstance(proof, dict):
+        return False
+    leaf_count = proof.get("leaf_count")
+    leaf_index = proof.get("leaf_index")
+    siblings = proof.get("siblings")
+    if (
+        not isinstance(leaf_count, int)
+        or isinstance(leaf_count, bool)
+        or leaf_count < 1
+        or not isinstance(leaf_index, int)
+        or isinstance(leaf_index, bool)
+        or not 0 <= leaf_index < leaf_count
+        or not isinstance(siblings, list)
+    ):
+        return False
     current = _hash(DOMAIN + b"LEAF:", bytes.fromhex(event_digest))
-    for item in proof:
-        if not isinstance(item, dict) or not _is_digest(item.get("sibling")):
+    width = leaf_count
+    index = leaf_index
+    for item in siblings:
+        if not isinstance(item, dict) or not _is_digest(item.get("hash")):
             return False
-        sibling = bytes.fromhex(item["sibling"])
-        if not isinstance(item.get("sibling_is_left"), bool):
+        expected_left = index % 2 == 1
+        if item.get("sibling_is_left") is not expected_left:
             return False
+        sibling = bytes.fromhex(item["hash"])
         current_bytes = bytes.fromhex(current)
-        pair = sibling + current_bytes if item["sibling_is_left"] else current_bytes + sibling
+        if width % 2 and index == width - 1 and sibling != current_bytes:
+            return False
+        pair = sibling + current_bytes if expected_left else current_bytes + sibling
         current = _hash(DOMAIN + b"NODE:", pair)
-    return current == expected_root
+        index //= 2
+        width = (width + 1) // 2
+    if width != 1 or index != 0:
+        return False
+    root_bytes = leaf_count.to_bytes(8, "big")
+    return _hash(DOMAIN + b"ROOT:", root_bytes + bytes.fromhex(current)) == expected_root
 
 
 class AntiEntropyPeer:
@@ -196,22 +222,23 @@ class AntiEntropyPeer:
         self.apply_batch([event])
         return event
 
-    def inclusion_proof(self, event_digest: str) -> list[dict[str, Any]]:
+    def inclusion_proof(self, event_digest: str) -> dict[str, Any]:
         if event_digest not in self._events:
             raise ProtocolError("EVENT_NOT_IN_SNAPSHOT")
         leaves, levels = _merkle_levels(self._events)
         index = leaves.index(event_digest)
+        leaf_index = index
         proof: list[dict[str, Any]] = []
         for level in levels[:-1]:
             sibling_index = index ^ 1
             if sibling_index >= len(level):
                 sibling_index = index
             proof.append({
-                "sibling": level[sibling_index],
+                "hash": level[sibling_index],
                 "sibling_is_left": sibling_index < index,
             })
             index //= 2
-        return proof
+        return {"leaf_count": len(leaves), "leaf_index": leaf_index, "siblings": proof}
 
     def inventory(self) -> dict[str, dict[str, Any]]:
         return {
