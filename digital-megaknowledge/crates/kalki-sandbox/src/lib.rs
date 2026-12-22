@@ -21,7 +21,10 @@ impl CapabilityPolicy {
         let url = Url::parse(candidate)?;
         ensure!(url.scheme() == "https", "only HTTPS requests are permitted");
         ensure!(url.username().is_empty() && url.password().is_none(), "userinfo is forbidden");
-        let normalized_path = url.path().to_ascii_lowercase();\n        ensure!(!normalized_path.contains("%2f") && !normalized_path.contains("%5c")\n            && !normalized_path.contains("%2e"), "encoded path separators and dot segments are forbidden");\n        let origin = format!("{}://{}{}", url.scheme(), url.host_str().unwrap_or_default(),
+        let normalized_path = url.path().to_ascii_lowercase();
+        ensure!(!normalized_path.contains("%2f") && !normalized_path.contains("%5c")
+            && !normalized_path.contains("%2e"), "encoded path separators and dot segments are forbidden");
+        let origin = format!("{}://{}{}", url.scheme(), url.host_str().unwrap_or_default(),
             url.port().map(|p| format!(":{p}")).unwrap_or_default());
         if origin != self.origin || !(url.path() == self.path_prefix.trim_end_matches('/')
             || url.path().starts_with(&self.path_prefix)) {
