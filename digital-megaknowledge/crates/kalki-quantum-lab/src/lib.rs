@@ -133,7 +133,7 @@ pub struct ToricCode {
 
 impl ToricCode {
     pub fn new(size: usize) -> Result<Self, QuantumError> {
-        if size < 2 || size > 64 { return Err(QuantumError::InvalidLatticeSize); }
+        if !(2..=64).contains(&size) { return Err(QuantumError::InvalidLatticeSize); }
         let edge_count = 2 * size * size;
         Ok(Self {
             size,
