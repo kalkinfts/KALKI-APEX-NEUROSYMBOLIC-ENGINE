@@ -106,3 +106,5 @@ def test_merkle_inclusion_proof_binds_event_to_snapshot_root() -> None:
     assert verify_merkle_inclusion(target.digest, proof, peer.state_root) is True
     assert verify_merkle_inclusion(events[0].digest, proof, peer.state_root) is False
     assert verify_merkle_inclusion(target.digest, proof, "0" * 64) is False
+    altered = {**proof, "leaf_index": 0}
+    assert verify_merkle_inclusion(target.digest, altered, peer.state_root) is False
