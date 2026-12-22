@@ -5,7 +5,7 @@ UNSAT is evidence only for the selected bound and assumptions; it is not an
 unbounded proof of the Rust service, PostgreSQL isolation, legal compliance,
 or arbitrary SMTP traffic.
 """
-from z3 import And, If, Int, Solver, Sum, sat, unsat
+from z3 import And, If, Int, Or, Solver, Sum, sat, unsat
 
 
 def check_bounded_sequence(k: int = 8) -> None:
@@ -27,6 +27,8 @@ def check_bounded_sequence(k: int = 8) -> None:
         solver.add(signer_counts[i] >= 0, signer_counts[i] <= 3)
         solver.add(nonces[i] == i + 1)
         solver.add(times[i] >= 0, times[i] <= 86_400_000)
+        if i > 0:
+            solver.add(times[i] >= times[i - 1])
         solver.add(taxes[i] == (amounts[i] * vat_bps + 9_999) / 10_000)
         solver.add(taxes[i] >= 0, taxes[i] < amounts[i])
 
@@ -58,5 +60,4 @@ def check_bounded_sequence(k: int = 8) -> None:
 
 
 if __name__ == "__main__":
-    from z3 import Or
     check_bounded_sequence()
