@@ -2,6 +2,7 @@
 //! Transport authentication, fault simulation and logical inference are isolated.
 //! This crate does not implement BFT consensus, UCAN authorization or key management.
 pub mod datalog;
+pub mod identity;
 pub mod simulation;
 pub mod transport;
 pub mod rules;
