@@ -55,6 +55,7 @@ pub fn execute_bounded_wasm(wasm: &[u8], max_memory_bytes: usize, max_fuel: u64)
 
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use std::collections::BTreeSet;
+use sha2::{Digest, Sha256};
 
 const CAPABILITY_DOMAIN: &[u8] = b"KALKI-WASM-CAPABILITY-V1\\0";
 const MAX_CAPABILITY_TTL_SECONDS: u64 = 300;
@@ -204,7 +205,7 @@ pub fn execute_authorized_wasm(
     policy: &ExecutionPolicy,
 ) -> Result<i32> {
     let verified = grant.verify(signature, issuer, expected_subject, now_unix, policy)?;
-    let digest = *blake3::hash(wasm).as_bytes();
+    let digest = Sha256::digest(wasm).into();
     ensure!(&digest == verified.artifact_digest(), "CAPABILITY_VIOLATION: artifact digest mismatch");
     execute_bounded_wasm(wasm, verified.max_memory_bytes(), verified.max_fuel())
 }
@@ -257,7 +258,7 @@ mod tests {
         let grant = CapabilityGrant {
             subject: "kalki.test-module".into(),
             audience: "kalki-wasm-runtime".into(),
-            artifact_digest: *blake3::hash(&wasm).as_bytes(),
+            artifact_digest: Sha256::digest(&wasm).into(),
             issued_at_unix: 100,
             expires_at_unix: 200,
             allowed_syscalls: BTreeSet::from(["clock_gettime".into()]),
