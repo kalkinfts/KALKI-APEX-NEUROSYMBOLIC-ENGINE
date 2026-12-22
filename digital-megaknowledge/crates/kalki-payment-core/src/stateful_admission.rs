@@ -83,6 +83,12 @@ pub trait ReceiptSigner: Send + Sync {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VerifiedApprovalReceipt {
+    pub signer_id: String,
+    pub signature_hex: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AdmissionReceipt {
     pub schema_version: u32,
     pub transaction_id: String,
@@ -102,6 +108,7 @@ pub struct AdmissionReceipt {
     pub decision_time_ms: u64,
     pub decision: String,
     pub verified_signer_ids: Vec<String>,
+    pub verified_approvals: Vec<VerifiedApprovalReceipt>,
 }
 
 #[derive(Debug, Clone)]
@@ -292,6 +299,10 @@ impl<K: StatefulKernel, S: ReceiptSigner> StatefulAdmissionService<K, S> {
             decision_time_ms: current_time_ms,
             decision: "ADMITTED".to_owned(),
             verified_signer_ids: verified_signer_ids.clone(),
+            verified_approvals: approvals.iter().map(|approval| VerifiedApprovalReceipt {
+                signer_id: approval.signer_id.clone(),
+                signature_hex: hex::encode(&approval.signature),
+            }).collect(),
         };
         let receipt_payload = serde_json::to_value(&receipt)
             .map_err(|_| AdmissionError::SerializationFailure)?;
