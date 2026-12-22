@@ -128,3 +128,25 @@ rolling total reaches the configured threshold. It does not retroactively add ap
 to earlier transactions. A regulated policy may instead require a pending aggregate
 batch / hold-and-release protocol; that requires separate product and legal policy
 decisions and must not be implied by this prototype.
+
+
+## Stateful Rust admission adapter
+
+`crates/kalki-payment-core/src/stateful_admission.rs` adds a SQLx transaction
+adapter. It locks the entity policy row, obtains one database timestamp after the
+lock, computes the rolling 24-hour snapshot at that exact timestamp, evaluates an
+injected stateful kernel, verifies unique Ed25519 approvals against configured
+trusted keys, rechecks the threshold in SQL, signs a canonical admission receipt,
+and inserts the receipt and outbox row before committing the same transaction.
+
+The matching `0004_pcse_snapshot_timestamp.sql` migration binds the reservation
+function to the exact timestamp used for the kernel snapshot and rejects stale
+timestamps. The receipt stores signer identities and signature bytes so an
+independent verifier can re-check the approvals.
+
+The PostgreSQL race regression runs two same-entity admissions concurrently and
+then verifies that the cumulative threshold requires two distinct valid keys.
+Its test kernel and receipt signer are test doubles only. The production Lean
+C-shim, trusted-key provisioning/rotation, PKCS#11 signer, Milter/DKIM/DMARC
+ingress, and attestation verifier remain separate release gates. No live settlement
+state is enabled; the adapter inserts only VERIFIED or CANARY_SHADOW outbox rows.
