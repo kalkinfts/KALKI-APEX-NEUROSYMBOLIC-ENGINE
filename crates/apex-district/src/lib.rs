@@ -198,17 +198,40 @@ mod tests {
 
     #[test]
     fn invalid_graphs_and_district_counts_are_rejected() {
-        assert_eq!(WeightedGraph::new(0, vec![]), Err(DistrictError::EmptyGraph));
         assert_eq!(
-            WeightedGraph::new(2, vec![Edge { left: 0, right: 2, weight: 1 }]),
+            WeightedGraph::new(0, vec![]),
+            Err(DistrictError::EmptyGraph)
+        );
+        assert_eq!(
+            WeightedGraph::new(
+                2,
+                vec![Edge {
+                    left: 0,
+                    right: 2,
+                    weight: 1
+                }]
+            ),
             Err(DistrictError::EndpointOutOfRange)
         );
         assert_eq!(
-            WeightedGraph::new(2, vec![Edge { left: 1, right: 1, weight: 1 }]),
+            WeightedGraph::new(
+                2,
+                vec![Edge {
+                    left: 1,
+                    right: 1,
+                    weight: 1
+                }]
+            ),
             Err(DistrictError::SelfLoop)
         );
-        assert_eq!(sample_graph().partition(0), Err(DistrictError::InvalidDistrictCount));
-        assert_eq!(sample_graph().partition(7), Err(DistrictError::InvalidDistrictCount));
+        assert_eq!(
+            sample_graph().partition(0),
+            Err(DistrictError::InvalidDistrictCount)
+        );
+        assert_eq!(
+            sample_graph().partition(7),
+            Err(DistrictError::InvalidDistrictCount)
+        );
     }
 
     #[test]
