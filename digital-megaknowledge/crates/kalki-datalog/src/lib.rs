@@ -234,4 +234,5 @@ mod tests {
 }
 
 
+/// Independent rule re-verification for signed derivation records.
 pub mod provenance;
