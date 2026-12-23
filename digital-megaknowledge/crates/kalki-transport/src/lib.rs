@@ -110,7 +110,7 @@ fn decode_replay_state(bytes:&[u8])->Result<(u64,[u64;4])> {
     anyhow::ensure!(bytes.len()==40,"invalid replay-window state");
     let high=u64::from_be_bytes(bytes[..8].try_into()?);
     let mut bits=[0u64;4];
-    for (i,chunk) in bytes[8..].as_chunks::<8>().0.iter().enumerate() { bits[i]=u64::from_be_bytes(chunk.try_into()?); }
+    for (i,chunk) in bytes[8..].as_chunks::<8>().0.iter().enumerate() { bits[i]=u64::from_be_bytes(*chunk); }
     Ok((high,bits))
 }
 fn encode_replay_state(state:(u64,[u64;4]))->[u8;40] {
