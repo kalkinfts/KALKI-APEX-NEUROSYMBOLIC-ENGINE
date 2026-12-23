@@ -8,6 +8,62 @@ pub const PROTOCOL_DOMAIN: &[u8] = b"KALKI-01101983-AUTH-FRAME-V1\0";
 pub const ROTATION_CONTROL_PREFIX: &[u8] = b"KALKI-01101983-ROTATION-CONTROL-V1\0";
 pub const MAX_NONCE_ADVANCE: u64 = 65_536;
 pub const MAX_REGISTERED_PEERS: usize = 4_096;
+pub const MAX_FUTURE_SKEW_MS: u64 = 300_000;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub struct HlcTimestamp {
+    pub wall_time_ms: u64,
+    pub logical_counter: u32,
+    pub node_id: [u8; 32],
+}
+
+pub fn peer_node_id(peer_id: u64) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"KALKI-01101983-PEER-NODE-ID-V1\0");
+    hasher.update(&peer_id.to_be_bytes());
+    *hasher.finalize().as_bytes()
+}
+
+#[derive(Clone, Debug)]
+pub struct HlcClock { node_id: [u8; 32], last: HlcTimestamp }
+
+impl HlcClock {
+    pub fn new(node_id: [u8; 32]) -> Self {
+        Self { node_id, last: HlcTimestamp { wall_time_ms: 0, logical_counter: 0, node_id } }
+    }
+    pub fn tick(&mut self, now_ms: u64) -> HlcTimestamp {
+        if now_ms > self.last.wall_time_ms {
+            self.last.wall_time_ms = now_ms;
+            self.last.logical_counter = 0;
+        } else { self.advance_logical(); }
+        self.last.node_id = self.node_id;
+        self.last
+    }
+    pub fn observe(&mut self, remote: HlcTimestamp, now_ms: u64) -> HlcTimestamp {
+        let wall = now_ms.max(self.last.wall_time_ms).max(remote.wall_time_ms);
+        let logical = if wall == self.last.wall_time_ms && wall == remote.wall_time_ms {
+            self.last.logical_counter.max(remote.logical_counter).checked_add(1)
+        } else if wall == self.last.wall_time_ms {
+            self.last.logical_counter.checked_add(1)
+        } else if wall == remote.wall_time_ms {
+            remote.logical_counter.checked_add(1)
+        } else { Some(0) };
+        self.last.wall_time_ms = wall;
+        self.last.logical_counter = match logical {
+            Some(value) => value,
+            None => { self.last.wall_time_ms = self.last.wall_time_ms.saturating_add(1); 0 }
+        };
+        self.last.node_id = self.node_id;
+        self.last
+    }
+    fn advance_logical(&mut self) {
+        self.last.logical_counter = match self.last.logical_counter.checked_add(1) {
+            Some(value) => value,
+            None => { self.last.wall_time_ms = self.last.wall_time_ms.saturating_add(1); 0 }
+        };
+    }
+    pub fn last(&self) -> HlcTimestamp { self.last }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FrameBody {
@@ -15,6 +71,7 @@ pub struct FrameBody {
     pub peer_id: u64,
     pub key_epoch: u64,
     pub nonce: u64,
+    pub timestamp: HlcTimestamp,
     pub previous_digest: [u8; 32],
     pub payload: Vec<u8>,
 }
@@ -97,7 +154,7 @@ pub fn decode_rotation_control(payload: &[u8]) -> Result<Option<SignedKeyRotatio
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IdentityError {
     UnknownPeer, WrongProtocol, WrongEpoch, BadSignature, Replay, InvalidRotation,
-    PayloadTooLarge, Encoding, NonceWindowExceeded, ChainMismatch, PeerLimitExceeded,
+    PayloadTooLarge, Encoding, NonceWindowExceeded, ChainMismatch, PeerLimitExceeded, PeerAlreadyRegistered, ClockRegression, ClockSkew, WrongNodeId,
 }
 impl std::fmt::Display for IdentityError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "{self:?}") }
@@ -110,6 +167,8 @@ struct PeerKeys {
     keys: BTreeMap<u64, VerifyingKey>,
     last_nonce: u64,
     last_digest: [u8; 32],
+    node_id: [u8; 32],
+    last_hlc: Option<HlcTimestamp>,
 }
 
 #[derive(Clone, Default)]
@@ -117,11 +176,17 @@ pub struct PeerKeyring { peers: BTreeMap<u64, PeerKeys> }
 
 impl PeerKeyring {
     pub fn register_peer(&mut self, peer_id: u64, epoch: u64, key: VerifyingKey) -> Result<(), IdentityError> {
-        if !self.peers.contains_key(&peer_id) && self.peers.len() >= MAX_REGISTERED_PEERS {
-            return Err(IdentityError::PeerLimitExceeded);
-        }
+        self.register_peer_with_node_id(peer_id, epoch, key, peer_node_id(peer_id))
+    }
+
+    pub fn register_peer_with_node_id(&mut self, peer_id: u64, epoch: u64, key: VerifyingKey,
+        node_id: [u8; 32]) -> Result<(), IdentityError> {
+        if self.peers.contains_key(&peer_id) { return Err(IdentityError::PeerAlreadyRegistered); }
+        if self.peers.len() >= MAX_REGISTERED_PEERS { return Err(IdentityError::PeerLimitExceeded); }
+        if epoch == 0 { return Err(IdentityError::InvalidRotation); }
         self.peers.insert(peer_id, PeerKeys {
-            active_epoch: epoch, keys: BTreeMap::from([(epoch, key)]), last_nonce: 0, last_digest: [0; 32],
+            active_epoch: epoch, keys: BTreeMap::from([(epoch, key)]), last_nonce: 0,
+            last_digest: [0; 32], node_id, last_hlc: None,
         });
         Ok(())
     }
@@ -129,6 +194,12 @@ impl PeerKeyring {
     /// Authenticate, authorize by registered peer key, then atomically advance
     /// the peer's monotonic nonce watermark. Call before WAL deserialization/append.
     pub fn validate_frame(&self, frame: &SignedFrame) -> Result<(), IdentityError> {
+        let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default().as_millis().min(u64::MAX as u128) as u64;
+        self.validate_frame_at(frame, now_ms)
+    }
+
+    pub fn validate_frame_at(&self, frame: &SignedFrame, now_ms: u64) -> Result<(), IdentityError> {
         let peer = self.peers.get(&frame.body.peer_id).ok_or(IdentityError::UnknownPeer)?;
         if frame.body.protocol != crate::PROTOCOL_ID { return Err(IdentityError::WrongProtocol); }
         if frame.body.key_epoch != peer.active_epoch { return Err(IdentityError::WrongEpoch); }
@@ -137,6 +208,13 @@ impl PeerKeyring {
             return Err(IdentityError::NonceWindowExceeded);
         }
         if frame.body.previous_digest != peer.last_digest { return Err(IdentityError::ChainMismatch); }
+        if frame.body.timestamp.node_id != peer.node_id { return Err(IdentityError::WrongNodeId); }
+        if frame.body.timestamp.wall_time_ms > now_ms.saturating_add(MAX_FUTURE_SKEW_MS) {
+            return Err(IdentityError::ClockSkew);
+        }
+        if peer.last_hlc.is_some_and(|last| frame.body.timestamp <= last) {
+            return Err(IdentityError::ClockRegression);
+        }
         let key = peer.keys.get(&peer.active_epoch).ok_or(IdentityError::WrongEpoch)?;
         frame.verify_signature(key)
     }
@@ -147,6 +225,7 @@ impl PeerKeyring {
         let peer = self.peers.get_mut(&frame.body.peer_id).ok_or(IdentityError::UnknownPeer)?;
         peer.last_nonce = frame.body.nonce;
         peer.last_digest = digest;
+        peer.last_hlc = Some(frame.body.timestamp);
         Ok(digest)
     }
 
@@ -186,20 +265,20 @@ impl PeerKeyring {
     /// been verified by the caller. The configured key for the epoch must
     /// already be present; this method never installs or trusts a new key.
     pub fn restore_watermark(
-        &mut self,
-        peer_id: u64,
-        epoch: u64,
-        nonce: u64,
-        digest: [u8; 32],
+        &mut self, peer_id: u64, epoch: u64, nonce: u64,
+        digest: [u8; 32], last_hlc: HlcTimestamp,
     ) -> Result<(), IdentityError> {
         let peer = self.peers.get_mut(&peer_id).ok_or(IdentityError::UnknownPeer)?;
+        if epoch < peer.active_epoch && nonce <= peer.last_nonce { return Ok(()); }
         if peer.active_epoch != epoch { return Err(IdentityError::WrongEpoch); }
+        if last_hlc.node_id != peer.node_id { return Err(IdentityError::WrongNodeId); }
         if nonce < peer.last_nonce { return Ok(()); }
-        if nonce == peer.last_nonce && peer.last_digest != digest {
+        if nonce == peer.last_nonce && (peer.last_digest != digest || peer.last_hlc != Some(last_hlc)) {
             return Err(IdentityError::ChainMismatch);
         }
         peer.last_nonce = nonce;
         peer.last_digest = digest;
+        peer.last_hlc = Some(last_hlc);
         Ok(())
     }
 
@@ -214,6 +293,7 @@ mod tests {
     fn key(n: u8) -> SigningKey { SigningKey::from_bytes(&[n; 32]) }
     fn body(epoch:u64, nonce:u64) -> FrameBody {
         FrameBody { protocol:crate::PROTOCOL_ID, peer_id:42, key_epoch:epoch, nonce,
+            timestamp: HlcTimestamp { wall_time_ms: nonce, logical_counter: 0, node_id: peer_node_id(42) },
             previous_digest:[0;32], payload:b"fact".to_vec() }
     }
 
@@ -242,6 +322,36 @@ mod tests {
         assert!(ring.authenticate_frame(&fresh).is_ok());
         let stale=SignedFrame::sign(body(1,7),&old).unwrap();
         assert_eq!(ring.authenticate_frame(&stale),Err(IdentityError::WrongEpoch));
+    }
+
+    #[test]
+    fn hlc_clock_survives_wall_clock_regression_and_observes_remote_time() {
+        let node = peer_node_id(42);
+        let mut clock = HlcClock::new(node);
+        let first = clock.tick(100);
+        let second = clock.tick(90);
+        assert!(second > first);
+        assert_eq!(second.wall_time_ms, 100);
+        let remote = HlcTimestamp { wall_time_ms: 100, logical_counter: 7, node_id: peer_node_id(99) };
+        let observed = clock.observe(remote, 80);
+        assert_eq!(observed.wall_time_ms, 100);
+        assert_eq!(observed.logical_counter, 8);
+        assert_eq!(observed.node_id, node);
+    }
+
+    #[test]
+    fn rejects_future_hlc_and_wrong_node_identity() {
+        let signing = key(11);
+        let mut ring = PeerKeyring::default();
+        ring.register_peer(42, 1, signing.verifying_key()).unwrap();
+        let mut future = body(1, 1);
+        future.timestamp.wall_time_ms = MAX_FUTURE_SKEW_MS + 1;
+        let frame = SignedFrame::sign(future, &signing).unwrap();
+        assert_eq!(ring.validate_frame_at(&frame, 0), Err(IdentityError::ClockSkew));
+        let mut wrong_node = body(1, 1);
+        wrong_node.timestamp.node_id = [99; 32];
+        let frame = SignedFrame::sign(wrong_node, &signing).unwrap();
+        assert_eq!(ring.validate_frame_at(&frame, 0), Err(IdentityError::WrongNodeId));
     }
 
     #[test]
