@@ -72,10 +72,13 @@ test("special object keys remain ordinary data keys", () => {
 
 test("overlapping partition membership is rejected", () => {
   const sim = createSimulation({ nodeCount: 3 });
+  sim.setPartitions([["node-0"], ["node-1", "node-2"]]);
+  const before = sim.nodes().map((node) => node.partition);
   assert.throws(
     () => sim.setPartitions([["node-0", "node-1"], ["node-1", "node-2"]]),
     /multiple partitions/
   );
+  assert.deepEqual(sim.nodes().map((node) => node.partition), before);
 });
 
 test("offline nodes cannot originate writes", () => {
