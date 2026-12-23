@@ -20,7 +20,7 @@ impl From<io::Error> for WalError { fn from(e:io::Error)->Self { Self::Io(e) } }
 
 pub struct SegmentedWal {
     directory:PathBuf, file:File, segment_index:u64, offset:u64,
-    segment_bytes:u64, next_sequence:u64, last_hash:[u8;32],
+    segment_bytes:u64, max_frame_bytes:usize, next_sequence:u64, last_hash:[u8;32],
     entries:Vec<WalEntry>, poisoned:bool,
 }
 impl SegmentedWal {
@@ -109,14 +109,15 @@ impl SegmentedWal {
 
     pub fn append(&mut self,payload:&[u8])->Result<WalEntry,WalError> {
         if self.poisoned { return Err(WalError::Poisoned); }
-        if payload.is_empty() || payload.len()>MAX_FRAME_BYTES { return Err(WalError::FrameTooLarge); }
+        if payload.is_empty() || payload.len()>self.max_frame_bytes { return Err(WalError::FrameTooLarge); }
         let frame_len=FRAME_FIXED+payload.len() as u64;
         if HEADER_LEN+frame_len>self.segment_bytes { return Err(WalError::FrameTooLarge); }
         if self.offset.checked_add(frame_len).ok_or(WalError::InvalidData("WAL offset overflow"))?>self.segment_bytes {
             let next=self.segment_index.checked_add(1).ok_or(WalError::SequenceExhausted)?;
             create_segment(&self.directory,next,self.last_hash)?;
-            self.file=OpenOptions::new().read(true).write(true).open(segment_path(&self.directory,next))?;
-            self.segment_index=next; self.offset=HEADER_LEN;
+            let mut next_file=OpenOptions::new().read(true).write(true).open(segment_path(&self.directory,next))?;
+            next_file.seek(SeekFrom::Start(HEADER_LEN))?;
+            self.file=next_file; self.segment_index=next; self.offset=HEADER_LEN;
         }
         let sequence=self.next_sequence;
         let hash=frame_hash(sequence,&self.last_hash,payload);
@@ -165,7 +166,7 @@ mod tests {
     use tempfile::tempdir;
     #[test]
     fn reopens_and_rotates_segments_in_sequence() {
-        let dir=tempdir().unwrap(); let mut wal=SegmentedWal::open_with_limits(dir.path(),180,64).unwrap();
+        let dir=tempdir().unwrap(); let mut wal=SegmentedWal::open_with_limits(dir.path(),220,64).unwrap();
         for i in 0..8 { wal.append(format!("entry-{i}").as_bytes()).unwrap(); }
         assert!(wal.active_segment()>0); let expected=wal.head(); drop(wal);
         let reopened=SegmentedWal::open_with_limits(dir.path(),180,64).unwrap();
