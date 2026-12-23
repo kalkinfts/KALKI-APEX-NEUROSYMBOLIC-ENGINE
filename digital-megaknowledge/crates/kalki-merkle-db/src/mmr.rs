@@ -30,11 +30,22 @@ impl MmrProof {
         {
             return false;
         }
+        let peak = &self.peaks[self.mountain_index];
+        if peak.height != self.mountain_height {
+            return false;
+        }
         let mut current = self.leaf_hash;
         let mut local_index = match mountain_leaf_start(&self.peaks, self.mountain_index) {
             Some(start) if self.leaf_index >= start => self.leaf_index - start,
             _ => return false,
         };
+        let mountain_width = match 1u64.checked_shl(self.mountain_height as u32) {
+            Some(width) => width,
+            None => return false,
+        };
+        if local_index >= mountain_width {
+            return false;
+        }
         for (level, sibling) in self.siblings.iter().enumerate() {
             current = if (local_index >> level) & 1 == 0 {
                 parent_hash(level as u8, &current, sibling)
@@ -260,6 +271,21 @@ fn decode_meta(raw: &[u8]) -> Result<(u64, Vec<MmrPeak>)> {
         offset += 41;
     }
     anyhow::ensure!(peaks.len() == count.count_ones() as usize, "MMR peak count invariant failed");
+    let mut start_leaf = 0u64;
+    let mut previous_height = None;
+    for peak in &peaks {
+        anyhow::ensure!(
+            previous_height.is_none_or(|height| height > peak.height),
+            "MMR peak heights are not strictly descending"
+        );
+        let width = 1u64.checked_shl(peak.height as u32).context("MMR peak width overflow")?;
+        let end_leaf = start_leaf.checked_add(width).context("MMR peak leaf range overflow")?;
+        let expected_position = mmr_size(end_leaf)?.checked_sub(1).context("MMR peak position underflow")?;
+        anyhow::ensure!(peak.position == expected_position, "MMR peak position invariant failed");
+        start_leaf = end_leaf;
+        previous_height = Some(peak.height);
+    }
+    anyhow::ensure!(start_leaf == count, "MMR peak widths do not equal leaf count");
     Ok((count, peaks))
 }
 
