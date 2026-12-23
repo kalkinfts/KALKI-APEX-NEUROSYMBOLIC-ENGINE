@@ -3,7 +3,6 @@
 use kalki_zkvm_core::{BatchInput, BatchOutput, EPOCH_DST, MAX_FRAMES, TRANSITION_VERSION};
 use risc0_zkvm::guest::env;
 use sha3::{Digest, Sha3_256};
-use std::collections::BTreeMap;
 
 fn main() {
     let input: BatchInput = env::read();
@@ -25,7 +24,6 @@ fn main() {
 
     // Replay protection is per source, not a single global sequence counter.
     // Frames must be sorted by (source_id, sequence) to make batch order unique.
-    let mut last_sequence = BTreeMap::<u64, u64>::new();
     let mut accumulator = 0_i128;
     let mut previous_order: Option<(u64, u64)> = None;
 
@@ -36,9 +34,6 @@ fn main() {
             assert!(order > previous, "frames are not strictly canonically ordered");
         }
         previous_order = Some(order);
-        if let Some(previous) = last_sequence.insert(frame.source_id, frame.sequence) {
-            assert!(frame.sequence > previous, "replayed or regressed source sequence");
-        }
         accumulator = accumulator.checked_add(frame.metric_fixed_point as i128)
             .expect("fixed-point accumulator overflow");
 
