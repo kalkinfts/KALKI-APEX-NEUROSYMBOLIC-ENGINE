@@ -87,8 +87,11 @@ pub fn encode_rotation_control(rotation: &SignedKeyRotation) -> Result<Vec<u8>, 
 
 pub fn decode_rotation_control(payload: &[u8]) -> Result<Option<SignedKeyRotation>, IdentityError> {
     if !payload.starts_with(ROTATION_CONTROL_PREFIX) { return Ok(None); }
-    postcard::from_bytes(&payload[ROTATION_CONTROL_PREFIX.len()..])
-        .map(Some).map_err(|_| IdentityError::Encoding)
+    let encoded = &payload[ROTATION_CONTROL_PREFIX.len()..];
+    let rotation: SignedKeyRotation = postcard::from_bytes(encoded).map_err(|_| IdentityError::Encoding)?;
+    let canonical = postcard::to_allocvec(&rotation).map_err(|_| IdentityError::Encoding)?;
+    if canonical != encoded { return Err(IdentityError::Encoding); }
+    Ok(Some(rotation))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
