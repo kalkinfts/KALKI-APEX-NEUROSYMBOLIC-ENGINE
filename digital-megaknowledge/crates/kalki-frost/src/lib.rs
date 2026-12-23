@@ -64,7 +64,7 @@ impl DkgRound1 {
             return Err(FrostProtocolError::InvalidConfiguration);
         }
         let mut rng = OsRng;
-        let (secret, package) = frost::keys::dkg::part1(own_id, n, threshold, &mut rng)
+        let (secret, package) = frost::keys::dkg::part1(own_id, n, threshold, rng)
             .map_err(|e| FrostProtocolError::Frost(e.to_string()))?;
         let encoded = package.serialize()
             .map_err(|e| FrostProtocolError::Serialization(e.to_string()))?;
