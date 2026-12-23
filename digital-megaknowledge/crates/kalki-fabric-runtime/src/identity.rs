@@ -146,8 +146,7 @@ impl PeerKeyring {
     pub fn restore_watermark(&mut self, peer_id: u64, epoch: u64, nonce: u64) -> Result<(), IdentityError> {
         let peer = self.peers.get_mut(&peer_id).ok_or(IdentityError::UnknownPeer)?;
         if peer.active_epoch != epoch { return Err(IdentityError::WrongEpoch); }
-        if nonce < peer.last_nonce { return Err(IdentityError::Replay); }
-        peer.last_nonce = nonce;
+        peer.last_nonce = peer.last_nonce.max(nonce);
         Ok(())
     }
 
