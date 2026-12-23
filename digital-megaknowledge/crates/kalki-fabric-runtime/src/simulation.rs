@@ -59,7 +59,7 @@ pub fn run_datalog_partition_simulation(
         let mut target = rng.gen_range(0..nodes);
         if target == source { target = (target + 1) % nodes; }
         let partitioned = tick < ticks / 3 && (source % 2 != target % 2);
-        if partitioned { continue; }
+        if partitioned { dropped += 1; continue; }
         if rng.gen_ratio(1, 7) { dropped += 1; continue; }
         let batch = engines[source].export_proofs();
         queue.push((target, batch.clone()));
