@@ -85,6 +85,8 @@ jobs:
           node-version: "22"
       - name: Test topology generator
         run: node --test visualizer/generate_galaxy.test.js
+      - name: Test multi-node replication simulator
+        run: node --test replication-studio/simulator.test.mjs
       - name: Generate topology snapshot
         run: node visualizer/generate_galaxy.js
       - uses: actions/upload-artifact@v4
