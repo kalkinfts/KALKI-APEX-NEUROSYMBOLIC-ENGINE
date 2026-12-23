@@ -506,18 +506,24 @@ pub fn persist_committed_provenance(
     batch.validate()?;
     let accepted = engine.validate_peer_proofs(batch.proofs, rules)
         .map_err(|error| anyhow::anyhow!("independent provenance verification rejected peer batch: {error}"))?;
-    if accepted.is_empty() { return Ok((None, 0)); }
+    let event = if accepted.is_empty() {
+        None
+    } else {
+        let durable_batch = ProvenanceBatch { protocol: crate::PROTOCOL_ID, proofs: accepted.clone() };
+        let payload = postcard::to_allocvec(&durable_batch).context("encode validated provenance batch")?;
+        let actor = format!("peer-{}", committed.peer_id);
+        Some(ledger.append(&actor, &payload)
+            .context("append verified proof batch to per-peer durable stream")?)
+    };
 
-    let durable_batch = ProvenanceBatch { protocol: crate::PROTOCOL_ID, proofs: accepted.clone() };
-    let payload = postcard::to_allocvec(&durable_batch).context("encode validated provenance batch")?;
-    let actor = format!("peer-{}", committed.peer_id);
-    let event = ledger.append(&actor, &payload).context("append verified proof batch to per-peer durable stream")?;
-
-    // Re-verification is deterministic and read-only validation above guarantees
-    // this import cannot reject unless local state was concurrently mutated.
+    // The durable commit precedes the deterministic local state transition.
+    // Any locally derived IDB facts are reproducible from the persisted signed
+    // EDB roots and compiled rules after restart.
     let imported = engine.import_peer_proofs(accepted, rules)
         .map_err(|error| anyhow::anyhow!("durable proof batch could not be applied to local state: {error}"))?;
-    Ok((Some(event), imported))
+    let derived = engine.evaluate(rules, 1_024)
+        .map_err(|error| anyhow::anyhow!("local Datalog transition failed after durable commit: {error}"))?;
+    Ok((event, imported + derived))
 }
 
 /// Rebuild an in-memory Datalog state from the durable actor stream. read_range
@@ -537,11 +543,15 @@ pub fn replay_provenance_range(
     for event in events {
         let batch: ProvenanceBatch = postcard::from_bytes(&event.payload)
             .context("decode durable provenance batch")?;
+        let canonical = postcard::to_allocvec(&batch).context("re-encode durable provenance batch")?;
+        ensure!(canonical == event.payload, "durable provenance batch is not canonically encoded");
         batch.validate()?;
         imported += engine.import_peer_proofs(batch.proofs, rules)
             .map_err(|error| anyhow::anyhow!("replayed provenance failed independent verification: {error}"))?;
     }
-    Ok(imported)
+    let derived = engine.evaluate(rules, 1_024)
+        .map_err(|error| anyhow::anyhow!("Datalog recovery transition failed: {error}"))?;
+    Ok(imported + derived)
 }
 
 /// End-to-end ingress: authenticated QUIC frame -> bounded receive -> durable
