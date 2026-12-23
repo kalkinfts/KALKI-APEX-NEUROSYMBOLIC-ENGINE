@@ -13,7 +13,7 @@ An approval certificate is an input to proposal validity. It is not a PREVOTE, P
 
 ## 2. Chosen protocol profile
 
-Use a **Tendermint-style, round-based Byzantine state-machine replication protocol** for the first implementation. Do not mix PBFT, HotStuff, Raft, or ad-hoc quorum rules in the same protocol version.
+Use a **Tendermint-inspired, round-based Byzantine state-machine replication protocol with the explicit ROUND_CHANGE / NEW_ROUND certificate extension defined in §5**. This is a KALKI protocol profile and is not wire-compatible with CometBFT/Tendermint. Do not mix PBFT, HotStuff, Raft, or ad-hoc quorum rules in the same protocol version. The extension requires independent safety review and model checking before implementation acceptance.
 
 ### Fault model
 
@@ -36,7 +36,7 @@ Every signed consensus message MUST bind all of:
 - validator-set hash and membership version;
 - height;
 - round;
-- step (`PROPOSAL`, `PREVOTE`, or `PRECOMMIT`);
+- step (`PROPOSAL`, `PREVOTE`, `PRECOMMIT`, or `ROUND_CHANGE`);
 - block digest, or the canonical NIL value;
 - proposer identity where applicable;
 - referenced proof/certificate digest where applicable.
@@ -60,7 +60,7 @@ Each validator maintains durable state for the current height:
 
 ### 4.1 Proposer selection
 
-Select the proposer deterministically from the committed validator set using a documented weighted round-robin rule. The selection function MUST be deterministic across implementations, bounded, and tested for overflow and membership changes. A proposer is not trusted: every proposal is independently validated by every receiving validator.
+Sort the committed validator identities by their canonical 32-byte validator ID. For the v1 unweighted profile, select index `(height + round) mod n`, with checked arithmetic and a documented zero-based height convention. Do not introduce weights in v1. The function MUST be deterministic across implementations and tested for overflow, duplicate IDs and membership changes. A proposer is not trusted: every proposal is independently validated by every receiving validator.
 
 ### 4.2 PROPOSAL
 
@@ -118,20 +118,40 @@ Execute the deterministic application transition only after commit verification.
 
 ## 5. Round changes and liveness
 
-A validator advances rounds using bounded proposal, prevote and precommit timeouts with deterministic exponential backoff and a configured maximum. Timeout messages are authenticated and scoped to chain, epoch, validator-set hash, height and target round.
+Round changes are explicit authenticated protocol messages, not implicit local clock updates.
 
-A round-change certificate is not itself a commit certificate. It only proves participation in progress toward a later round. The next proposer must include the highest valid PREVOTE certificate it knows for the height, with the associated block and round. Recipients independently verify it and apply the lock/unlock rule before voting.
+### 5.1 ROUND_CHANGE message
 
-The implementation must specify:
-- deterministic timeout progression and overflow handling;
-- how validators gossip missing votes and certificates;
-- how a new proposer obtains the highest valid-round certificate;
-- how an honest validator safely handles a proposal that omits or misstates a higher certificate it has already observed;
-- restart recovery of round, lock, valid-round and vote state;
-- bounded storage and garbage collection only after a verified checkpoint;
-- behavior when quorum is unavailable (halt finality; never lower the quorum).
+When a validator's proposal, prevote or precommit timeout expires without a commit, it may emit one signed `ROUND_CHANGE` message for the target round. The message binds chain, epoch, validator-set hash, height, target round, sender identity, the sender's highest verified non-NIL PREVOTE certificate for this height (if any), its locked round/block (if any), and a digest of its last durable vote. It is persisted before transmission. A validator MUST NOT issue conflicting ROUND_CHANGE messages for the same height and target round; retransmission is byte-identical.
 
-Do not claim liveness under permanent partitions or when more than `f` validators are faulty.
+A timeout alone never advances committed height and never authorizes a block.
+
+### 5.2 NEW_ROUND certificate
+
+A `NEW_ROUND` certificate contains at least `2f+1` distinct, valid ROUND_CHANGE messages for the same chain, epoch, validator-set hash, height and target round. A validator may enter that round after independently verifying this certificate. The certificate is not a commit certificate and cannot be used as a PREVOTE or PRECOMMIT.
+
+The next proposer constructs the certificate and selects the highest-round valid non-NIL PREVOTE certificate carried by its members. It MUST include that certificate and its block in the next proposal. If no member reports a non-NIL PREVOTE certificate, the proposal has no valid-round proof and is subject to the normal lock rule.
+
+If two valid PREVOTE certificates at the same height and round name different blocks, treat this as a safety violation: retain the conflicting signed evidence, halt finality at that height, and do not choose one by arrival order.
+
+### 5.3 Receiver checks and lock safety
+
+Every receiver independently verifies all ROUND_CHANGE signatures, membership, scope and uniqueness; verifies every referenced PREVOTE certificate; and recomputes the highest reported valid round. A proposal's included valid-round certificate MUST equal the highest certificate derivable from its NEW_ROUND certificate.
+
+A receiver that has itself observed a higher valid-round certificate than the proposal carries MUST NOT PREVOTE the proposal's block. It may PREVOTE NIL and gossip the missing certificate. A validator locked on block `L` at round `rL` may unlock for a different block only when the proposal carries a valid PREVOTE certificate for that block at a round strictly greater than `rL`. A NEW_ROUND certificate alone never unlocks a validator.
+
+The implementation must prove, by exhaustive small-state exploration and independent review, that the round-change certificate, highest-valid-round selection, receiver-side higher-certificate check and durable lock rule preserve safety for `n=4, f=1` and generalize to `n=3f+1`.
+
+### 5.4 Timeout and recovery behavior
+
+- Use deterministic bounded proposal, prevote and precommit timeouts with capped exponential backoff and checked arithmetic.
+- Gossip missing votes, PREVOTE certificates, ROUND_CHANGE messages and NEW_ROUND certificates with bounded retries and byte/queue budgets.
+- Persist current round, lock, valid-round certificate, last votes and emitted ROUND_CHANGE messages before sending dependent messages.
+- On restart, recover the exact persisted state and retransmit identical signed messages; never reconstruct a vote from volatile memory.
+- Garbage-collect old rounds only after a verified commit/checkpoint makes their safety state unnecessary.
+- If quorum is unavailable, halt finality and continue bounded evidence collection; never lower the quorum or accept an approval certificate as a substitute.
+
+Liveness is conditional on eventual synchrony, an honest proposer eventually receiving a valid NEW_ROUND certificate, functioning storage, and eventual delivery among enough honest validators. Do not claim liveness under permanent partitions or when more than `f` validators are faulty.
 
 ## 6. Membership and epoch changes
 
