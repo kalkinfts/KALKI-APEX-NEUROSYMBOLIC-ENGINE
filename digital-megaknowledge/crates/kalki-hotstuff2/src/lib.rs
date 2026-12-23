@@ -146,6 +146,7 @@ impl QuorumCertificate {
         }
         if self.votes.len() < validators.quorum() { return Err(ConsensusError::InsufficientQuorum); }
         let mut seen = BTreeSet::new();
+        let mut previous_id = None;
         for vote in &self.votes {
             if vote.body.epoch != self.epoch || vote.body.view != self.view
                 || vote.body.height != self.height || vote.body.phase != self.phase
@@ -153,6 +154,10 @@ impl QuorumCertificate {
                 return Err(ConsensusError::InvalidCertificate);
             }
             if !seen.insert(vote.body.validator_id) { return Err(ConsensusError::DuplicateVote); }
+            if previous_id.is_some_and(|previous| previous >= vote.body.validator_id) {
+                return Err(ConsensusError::InvalidCertificate);
+            }
+            previous_id = Some(vote.body.validator_id);
             validators.verify_vote(vote)?;
         }
         if seen.len() < validators.quorum() { return Err(ConsensusError::InsufficientQuorum); }
@@ -339,12 +344,15 @@ impl TimeoutCertificate {
             || self.votes.len() > MAX_VOTES_PER_CERTIFICATE {
             return Err(ConsensusError::InvalidCertificate);
         }
-        let mut seen = BTreeSet::new();
-        for vote in &self.votes {
+
             if vote.epoch != self.epoch || vote.target_view != self.target_view
                 || !seen.insert(vote.validator_id) {
                 return Err(ConsensusError::InvalidCertificate);
             }
+            if previous_id.is_some_and(|previous| previous >= vote.validator_id) {
+                return Err(ConsensusError::InvalidCertificate);
+            }
+            previous_id = Some(vote.validator_id);
             let key_bytes = validators.members.get(&vote.validator_id).ok_or(ConsensusError::UnknownValidator)?;
             let key = VerifyingKey::from_bytes(key_bytes).map_err(|_| ConsensusError::InvalidValidatorSet)?;
             let sig = Signature::from_slice(&vote.signature).map_err(|_| ConsensusError::InvalidSignature)?;
