@@ -31,6 +31,13 @@ pub struct Proof {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProvenanceMerkleProof {
+    pub leaf_index: u64,
+    pub leaf_count: u64,
+    pub siblings: Vec<[u8; 32]>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CompileError {
     Syntax(String), UnsafeNegation(String), UnstratifiedNegation, InvalidRule(String), InvalidProof(String),
 }
@@ -308,6 +315,16 @@ impl PcasEngine {
         Ok(merged)
     }
 
+    pub fn provenance_root(&self) -> [u8; 32] {
+        merkle_root(self.proofs.keys().copied().collect())
+    }
+
+    pub fn provenance_inclusion_proof(&self, hash: &[u8;32]) -> Option<ProvenanceMerkleProof> {
+        let hashes: Vec<[u8;32]> = self.proofs.keys().copied().collect();
+        let index = hashes.iter().position(|candidate| candidate == hash)?;
+        Some(build_merkle_proof(&hashes, index))
+    }
+
     pub fn facts(&self) -> Vec<Fact> { self.facts.keys().cloned().collect() }
     pub fn proofs(&self) -> Vec<Proof> { self.proofs.values().cloned().collect() }
     pub fn verify_proof(&self, hash: &[u8;32]) -> bool {
@@ -326,6 +343,77 @@ impl PcasEngine {
         visiting.remove(hash);
         valid
     }
+}
+
+const PROVENANCE_MERKLE_LEAF_DOMAIN: &[u8] = b"KALKI-01101983-PROV-MERKLE-LEAF-V1\\0";
+const PROVENANCE_MERKLE_NODE_DOMAIN: &[u8] = b"KALKI-01101983-PROV-MERKLE-NODE-V1\\0";
+const PROVENANCE_MERKLE_EMPTY_DOMAIN: &[u8] = b"KALKI-01101983-PROV-MERKLE-EMPTY-V1\\0";
+
+fn merkle_leaf(hash: [u8;32]) -> [u8;32] {
+    let mut h = blake3::Hasher::new();
+    h.update(PROVENANCE_MERKLE_LEAF_DOMAIN);
+    h.update(&hash);
+    *h.finalize().as_bytes()
+}
+fn merkle_parent(left: [u8;32], right: [u8;32]) -> [u8;32] {
+    let mut h = blake3::Hasher::new();
+    h.update(PROVENANCE_MERKLE_NODE_DOMAIN);
+    h.update(&left);
+    h.update(&right);
+    *h.finalize().as_bytes()
+}
+fn merkle_root(hashes: Vec<[u8;32]>) -> [u8;32] {
+    if hashes.is_empty() {
+        let mut h = blake3::Hasher::new();
+        h.update(PROVENANCE_MERKLE_EMPTY_DOMAIN);
+        return *h.finalize().as_bytes();
+    }
+    let mut level: Vec<[u8;32]> = hashes.into_iter().map(merkle_leaf).collect();
+    while level.len() > 1 {
+        let mut next = Vec::with_capacity((level.len()+1)/2);
+        for pair in level.chunks(2) {
+            let right = pair.get(1).copied().unwrap_or(pair[0]);
+            next.push(merkle_parent(pair[0], right));
+        }
+        level = next;
+    }
+    level[0]
+}
+fn build_merkle_proof(hashes: &[[u8;32]], index: usize) -> ProvenanceMerkleProof {
+    let mut level: Vec<[u8;32]> = hashes.iter().copied().map(merkle_leaf).collect();
+    let mut cursor = index;
+    let mut siblings = Vec::new();
+    while level.len() > 1 {
+        let sibling_index = if cursor % 2 == 0 { cursor + 1 } else { cursor - 1 };
+        siblings.push(level.get(sibling_index).copied().unwrap_or(level[cursor]));
+        let mut next = Vec::with_capacity((level.len()+1)/2);
+        for pair in level.chunks(2) {
+            next.push(merkle_parent(pair[0], pair.get(1).copied().unwrap_or(pair[0])));
+        }
+        cursor /= 2;
+        level = next;
+    }
+    ProvenanceMerkleProof { leaf_index: index as u64, leaf_count: hashes.len() as u64, siblings }
+}
+
+pub fn verify_provenance_inclusion(
+    hash: [u8;32],
+    proof: &ProvenanceMerkleProof,
+    expected_root: [u8;32],
+) -> bool {
+    if proof.leaf_count == 0 || proof.leaf_index >= proof.leaf_count { return false; }
+    let mut expected_levels = 0;
+    let mut width = proof.leaf_count;
+    while width > 1 { width = (width + 1) / 2; expected_levels += 1; }
+    if proof.siblings.len() != expected_levels { return false; }
+    let mut cursor = proof.leaf_index;
+    let mut current = merkle_leaf(hash);
+    for sibling in &proof.siblings {
+        current = if cursor % 2 == 0 { merkle_parent(current, *sibling) }
+            else { merkle_parent(*sibling, current) };
+        cursor /= 2;
+    }
+    current == expected_root
 }
 
 fn verify_semantic_proof(
@@ -452,6 +540,13 @@ mod tests {
             assert!(left.verify_proof_with_rules(&proof.hash, &rules));
         }
         assert!(left.facts().contains(&fact("path", &["a", "c"])));
+        assert_eq!(left.provenance_root(), right.provenance_root());
+        let proof_hash = left.proofs()[0].hash;
+        let inclusion = left.provenance_inclusion_proof(&proof_hash).unwrap();
+        assert!(verify_provenance_inclusion(proof_hash, &inclusion, left.provenance_root()));
+        let mut altered = inclusion.clone();
+        altered.leaf_index = altered.leaf_count;
+        assert!(!verify_provenance_inclusion(proof_hash, &altered, left.provenance_root()));
     }
 
     #[test]
