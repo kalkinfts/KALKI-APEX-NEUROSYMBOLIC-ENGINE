@@ -1003,6 +1003,21 @@ mod tests {
         assert_eq!(compile_rules("p(X) :- q(X), not r(X). r(X) :- p(X)."),
             Err(CompileError::UnstratifiedNegation));
     }
+
+    #[test]
+    fn join_expansion_budget_fails_closed_and_preserves_retry_delta() {
+        let rules = compile_rules("pair(X,Y) :- item(X), item(Y).").unwrap();
+        let (mut engine, key) = signed_engine(88);
+        for index in 0..320 {
+            let value = index.to_string();
+            let record = SignedBaseFact::sign(fact("item", &[value.as_str()]), 1, &key);
+            engine.insert_signed_base(record).unwrap();
+        }
+        let error = engine.evaluate(&rules, 8).unwrap_err();
+        assert!(matches!(error, CompileError::InvalidRule(message) if message.contains("join match budget")));
+        assert_eq!(engine.facts().len(), 320, "no partial derived state may be committed on an over-budget join");
+        assert_eq!(engine.pending_delta.len(), 320, "failed evaluation must remain retryable after the rule or budget changes");
+    }
     #[test]
     fn split_brain_positive_crdt_merge_converges_and_is_idempotent() {
         let rules = compile_rules(
