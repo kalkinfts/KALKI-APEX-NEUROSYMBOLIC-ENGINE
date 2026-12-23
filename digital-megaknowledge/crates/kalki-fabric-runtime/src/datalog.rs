@@ -1,6 +1,10 @@
 //! Semi-naive Datalog closure with deterministic BLAKE3 derivation provenance.
 use std::collections::{BTreeMap, BTreeSet};
 
+type Bindings = BTreeMap<String, String>;
+type ProofParents = Vec<[u8; 32]>;
+type JoinOutput = Vec<(Bindings, ProofParents)>;
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Atom { pub predicate: String, pub subject: String, pub object: String }
 
@@ -49,9 +53,9 @@ impl DatalogEngine {
             for rule in rules {
                 if rule.body.is_empty() || rule.body.len() > 8 { continue; }
                 for delta_position in 0..rule.body.len() {
-                    let mut output = Vec::new();
-                    self.join_body(rule, delta_position, 0, &snapshot, &delta,
-                        &mut BTreeMap::new(), &mut Vec::new(), &mut output);
+                    let mut output = JoinOutput::new();
+                    let context = JoinContext { rule, delta_position, facts: &snapshot, delta: &delta };
+                    join_body(&context, 0, &mut BTreeMap::new(), &mut Vec::new(), &mut output);
                     for (bindings, mut parents) in output {
                         let Some(atom) = instantiate(&rule.head, &bindings) else { continue };
                         parents.sort();
@@ -73,28 +77,40 @@ impl DatalogEngine {
         rounds
     }
 
-    fn join_body(&self, rule: &Rule, delta_position: usize, position: usize,
-        facts: &BTreeMap<Atom, BTreeSet<[u8; 32]>>, delta: &BTreeSet<Atom>,
-        bindings: &mut BTreeMap<String, String>, parents: &mut Vec<[u8; 32]>,
-        output: &mut Vec<(BTreeMap<String, String>, Vec<[u8; 32]>)>) {
-        if position == rule.body.len() {
-            output.push((bindings.clone(), parents.clone()));
-            return;
-        }
-        let pattern = &rule.body[position];
-        for (candidate, proofs) in facts {
-            if position == delta_position && !delta.contains(candidate) { continue; }
-            let mut next = bindings.clone();
-            if !matches_atom(pattern, candidate, &mut next) { continue; }
-            for proof in proofs {
-                parents.push(*proof);
-                self.join_body(rule, delta_position, position + 1, facts, delta,
-                    &mut next, parents, output);
-                parents.pop();
-            }
+}
+
+struct JoinContext<'a> {
+    rule: &'a Rule,
+    delta_position: usize,
+    facts: &'a BTreeMap<Atom, BTreeSet<[u8; 32]>>,
+    delta: &'a BTreeSet<Atom>,
+}
+
+fn join_body(
+    context: &JoinContext<'_>,
+    position: usize,
+    bindings: &mut Bindings,
+    parents: &mut ProofParents,
+    output: &mut JoinOutput,
+) {
+    if position == context.rule.body.len() {
+        output.push((bindings.clone(), parents.clone()));
+        return;
+    }
+    let pattern = &context.rule.body[position];
+    for (candidate, proofs) in context.facts {
+        if position == context.delta_position && !context.delta.contains(candidate) { continue; }
+        let mut next = bindings.clone();
+        if !matches_atom(pattern, candidate, &mut next) { continue; }
+        for proof in proofs {
+            parents.push(*proof);
+            join_body(context, position + 1, &mut next, parents, output);
+            parents.pop();
         }
     }
+}
 
+impl PcasEngine {
     pub fn facts(&self) -> Vec<Atom> { self.facts.keys().cloned().collect() }
 
     pub fn proofs_for(&self, atom: &Atom) -> Vec<ProvenancedFact> {
