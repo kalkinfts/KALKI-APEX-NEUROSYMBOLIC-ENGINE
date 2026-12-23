@@ -545,7 +545,7 @@ mod tests {
             FileWal::open_with_snapshot(&p, &snapshot_path, &mut restored_ring, &trusted).unwrap();
         assert_eq!(records.len(), 2);
         assert!(recovered.append_signed(&signed(&key, 1, b"replay"), &mut restored_ring).is_err());
-        recovered.append_signed(&signed(&key, 3, b"three"), &mut restored_ring).unwrap();
+        recovered.append_signed(&signed_with_previous(&key, 3, b"three", digest(&second)), &mut restored_ring).unwrap();
         drop(recovered);
         let _ = fs::remove_file(p);
         let _ = fs::remove_file(snapshot_path);
