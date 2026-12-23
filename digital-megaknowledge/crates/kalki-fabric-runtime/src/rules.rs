@@ -66,8 +66,9 @@ impl SignedBaseFact {
         let message = base_signing_bytes(&fact, epoch, &author_pubkey);
         Self { fact, epoch, author_pubkey, signature: key.sign(&message).to_bytes().to_vec() }
     }
-    pub fn verify(&self, trusted_authorities: &BTreeSet<[u8; 32]>) -> bool {
-        if !fact_within_bounds(&self.fact) || !trusted_authorities.contains(&self.author_pubkey) || self.signature.len() != 64 { return false; }
+    pub fn verify(&self, trusted_authorities: &BTreeMap<[u8; 32], u64>) -> bool {
+        let Some(minimum_epoch) = trusted_authorities.get(&self.author_pubkey) else { return false; };
+        if !fact_within_bounds(&self.fact) || self.epoch < *minimum_epoch || self.signature.len() != 64 { return false; }
         let Ok(key) = VerifyingKey::from_bytes(&self.author_pubkey) else { return false };
         let Ok(bytes) = <[u8; 64]>::try_from(self.signature.as_slice()) else { return false };
         key.verify(&base_signing_bytes(&self.fact, self.epoch, &self.author_pubkey), &Signature::from_bytes(&bytes)).is_ok()
@@ -247,15 +248,57 @@ fn assign_strata(rules: &mut [Rule]) -> Result<(), CompileError> {
 pub struct PcasEngine {
     facts: BTreeMap<Fact, BTreeSet<[u8; 32]>>,
     proofs: BTreeMap<[u8; 32], Proof>,
-    trusted_authorities: BTreeSet<[u8; 32]>,
+    trusted_authorities: BTreeMap<[u8; 32], u64>,
     pending_delta: BTreeSet<Fact>,
     rule_set_digest: Option<[u8; 32]>,
 }
 impl PcasEngine {
-    /// Add a source key before accepting signed EDB facts from it.
-    pub fn register_source_authority(&mut self, public_key: [u8; 32]) { self.trusted_authorities.insert(public_key); }
+    /// Register a source key at epoch 1 unless a stricter minimum is already configured.
+    pub fn register_source_authority(&mut self, public_key: [u8; 32]) {
+        self.trusted_authorities.entry(public_key).or_insert(1);
+    }
 
-    /// Verify authority allowlisting and Ed25519 signature before mutating state.
+    /// Set a monotonically increasing minimum source epoch. Advancing the
+    /// minimum removes stale EDB roots and all derived proofs; callers then
+    /// re-run the local rules over the remaining trusted roots.
+    pub fn register_source_authority_at_epoch(
+        &mut self,
+        public_key: [u8; 32],
+        minimum_epoch: u64,
+    ) -> Result<usize, CompileError> {
+        if minimum_epoch == 0 {
+            return Err(CompileError::InvalidProof("source authority epoch must be non-zero".into()));
+        }
+        if let Some(existing) = self.trusted_authorities.get(&public_key) {
+            if minimum_epoch < *existing {
+                return Err(CompileError::InvalidProof("source authority minimum epoch cannot move backwards".into()));
+            }
+        }
+        self.trusted_authorities.insert(public_key, minimum_epoch);
+        Ok(self.rebuild_after_authority_change())
+    }
+
+    /// Revoke a source key and invalidate all EDB/IDB records derived from it.
+    pub fn revoke_source_authority(&mut self, public_key: [u8; 32]) -> usize {
+        self.trusted_authorities.remove(&public_key);
+        self.rebuild_after_authority_change()
+    }
+
+    fn rebuild_after_authority_change(&mut self) -> usize {
+        let before = self.proofs.len();
+        self.proofs.retain(|_, proof| {
+            proof.base_record.as_ref().is_some_and(|record| record.verify(&self.trusted_authorities))
+        });
+        self.facts.clear();
+        for (hash, proof) in &self.proofs {
+            self.facts.entry(proof.fact.clone()).or_default().insert(*hash);
+        }
+        self.pending_delta = self.facts.keys().cloned().collect();
+        self.rule_set_digest = None;
+        before - self.proofs.len()
+    }
+
+    /// Verify authority allowlisting, minimum epoch and Ed25519 signature before mutating state.
     pub fn insert_signed_base(&mut self, record: SignedBaseFact) -> Result<[u8; 32], CompileError> {
         if !record.verify(&self.trusted_authorities) {
             return Err(CompileError::InvalidProof("base fact signature or source authority rejected".into()));
@@ -589,7 +632,7 @@ fn verify_semantic_proof(
     hash: [u8;32],
     proofs: &BTreeMap<[u8;32], Proof>,
     rules: &[Rule],
-    trusted_authorities: &BTreeSet<[u8; 32]>,
+    trusted_authorities: &BTreeMap<[u8; 32], u64>,
     visiting: &mut BTreeSet<[u8;32]>,
     verified: &mut BTreeSet<[u8;32]>,
 ) -> bool {
@@ -777,6 +820,32 @@ mod tests {
     fn add_base(engine: &mut PcasEngine, key: &SigningKey, p: &str, terms: &[&str]) {
         engine.insert_signed_base(SignedBaseFact::sign(fact(p, terms), 1, key)).unwrap();
     }
+    #[test]
+    fn source_authority_minimum_epoch_and_revocation_prune_derived_state() {
+        let key = SigningKey::from_bytes(&[71; 32]);
+        let rules = compile_rules("path(X,Y) :- edge(X,Y).").unwrap();
+        let mut engine = PcasEngine::default();
+        engine.register_source_authority_at_epoch(key.verifying_key().to_bytes(), 2).unwrap();
+
+        let stale = SignedBaseFact::sign(fact("edge", &["a", "b"]), 1, &key);
+        assert!(engine.insert_signed_base(stale).is_err());
+        let current = SignedBaseFact::sign(fact("edge", &["a", "b"]), 2, &key);
+        engine.insert_signed_base(current).unwrap();
+        assert_eq!(engine.evaluate(&rules, 8).unwrap(), 1);
+        assert!(engine.facts().iter().any(|f| f.predicate == "path"));
+
+        let removed = engine.register_source_authority_at_epoch(key.verifying_key().to_bytes(), 3).unwrap();
+        assert_eq!(removed, 2, "epoch advance removes base and derived proof");
+        assert!(engine.facts().is_empty());
+        assert!(engine.register_source_authority_at_epoch(key.verifying_key().to_bytes(), 2).is_err());
+
+        engine.register_source_authority(key.verifying_key().to_bytes());
+        let valid_again = SignedBaseFact::sign(fact("edge", &["c", "d"]), 3, &key);
+        engine.insert_signed_base(valid_again).unwrap();
+        assert_eq!(engine.revoke_source_authority(key.verifying_key().to_bytes()), 1);
+        assert!(engine.facts().is_empty());
+    }
+
     #[test]
     fn signed_base_and_peer_proofs_enforce_structural_bounds() {
         let key = SigningKey::from_bytes(&[67; 32]);
