@@ -1,3 +1,4 @@
+pub mod mmr;
 pub mod sparse;
 
 use anyhow::{Context, Result};
