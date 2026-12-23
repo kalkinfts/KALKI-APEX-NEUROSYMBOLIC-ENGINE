@@ -212,16 +212,17 @@ impl StateTransitionProposal {
     pub fn sign(&mut self, key: &SigningKey) -> Result<(), ConsensusError> {
         let hash = self.block_hash()?;
         let qc_digest = self.justify_qc.digest()?;
-        let double_digest = match &self.high_double_certificate {
-            Some(certificate) => certificate.prepare_qc.digest()?,
-            None => [0; 32],
+        let (double_prepare_digest, double_vote2_digest) = match &self.high_double_certificate {
+            Some(certificate) => (certificate.prepare_qc.digest()?, certificate.vote2_qc.digest()?),
+            None => ([0; 32], [0; 32]),
         };
         let mut message = b"KALKI-HOTSTUFF2-PROPOSAL-V1\\0".to_vec();
         message.extend_from_slice(&self.proposer_id.to_be_bytes());
         message.extend_from_slice(&self.view.to_be_bytes());
         message.extend_from_slice(&hash);
         message.extend_from_slice(&qc_digest);
-        message.extend_from_slice(&double_digest);
+        message.extend_from_slice(&double_prepare_digest);
+        message.extend_from_slice(&double_vote2_digest);
         self.signature = key.sign(&message).to_bytes().to_vec();
         Ok(())
     }
@@ -385,10 +386,14 @@ impl HotStuff2Core {
 
     /// Rebuild safety-critical state from the authenticated, durable WAL prefix.
     /// Every QC and vote is re-verified; conflicting local votes fail closed.
+    /// Rebuild safety-critical state from the authenticated durable WAL prefix.
+    /// Application payload and zkVM checks are repeated for every committed decision.
     pub fn recover(
         validator_id: u32,
         validators: ValidatorSet,
         records: &[WalRecord],
+        mut canonical_payload_check: impl FnMut(&[u8]) -> bool,
+        mut zk_receipt_check: impl FnMut(&[u8], &[u8; 32], &[u8; 32]) -> bool,
     ) -> Result<Self, ConsensusError> {
         let mut core = Self::new(validator_id, validators, LockState::default())?;
         for record in records {
@@ -416,18 +421,26 @@ impl HotStuff2Core {
                         core.state.high_qc = Some(qc.clone());
                     }
                 }
-                WalRecord::ViewAdvanced(view) => {
-                    if *view < core.state.current_view { return Err(ConsensusError::InvalidCertificate); }
-                    core.state.current_view = *view;
+                WalRecord::ViewAdvanced(tc) => {
+                    tc.verify(&core.validators)?;
+                    if tc.target_view < core.state.current_view { return Err(ConsensusError::InvalidCertificate); }
+                    core.state.current_view = tc.target_view;
                 }
-                WalRecord::Committed { height, block_hash, .. } => {
-                    if *height < core.state.committed_height { return Err(ConsensusError::InvalidCertificate); }
-                    if *height == core.state.committed_height && core.state.committed_height != 0
-                        && *block_hash != core.state.committed_hash {
+                WalRecord::Committed(proposal) => {
+                    proposal.validate_with(
+                        &core.validators,
+                        |bytes| canonical_payload_check(bytes),
+                        |receipt, inputs, block| zk_receipt_check(receipt, inputs, block),
+                    )?;
+                    let proof = proposal.high_double_certificate.as_ref().ok_or(ConsensusError::InvalidCertificate)?;
+                    proof.verify(&core.validators)?;
+                    let height = proof.prepare_qc.height;
+                    if height != core.state.committed_height + 1
+                        || proof.prepare_qc.block_hash != proposal.parent_hash {
                         return Err(ConsensusError::InvalidCertificate);
                     }
-                    core.state.committed_height = *height;
-                    core.state.committed_hash = *block_hash;
+                    core.state.committed_height = height;
+                    core.state.committed_hash = proof.prepare_qc.block_hash;
                 }
             }
         }
@@ -536,12 +549,8 @@ impl HotStuff2Core {
         if height != self.state.committed_height + 1 || proof.prepare_qc.block_hash != proposal.parent_hash {
             return Err(ConsensusError::InvalidCertificate);
         }
-        wal.append(&WalRecord::Committed {
-            height,
-            block_hash: proof.prepare_qc.block_hash,
-            prepare_qc_digest: proof.prepare_qc.digest()?,
-            vote2_qc_digest: proof.vote2_qc.digest()?,
-        }).map_err(|e| ConsensusError::Wal(e.to_string()))?;
+        wal.append(&WalRecord::Committed(proposal.clone()))
+            .map_err(|e| ConsensusError::Wal(e.to_string()))?;
         self.state.committed_height = height;
         self.state.committed_hash = proof.prepare_qc.block_hash;
         Ok(())
@@ -617,7 +626,7 @@ mod tests {
         set.verify_vote(&vote).unwrap();
         let records = ConsensusWal::recover_records(&path).unwrap();
         assert!(matches!(records.first(), Some(WalRecord::Locked(_))));
-        let mut recovered = HotStuff2Core::recover(0, set, &records).unwrap();
+        let mut recovered = HotStuff2Core::recover(0, set, &records, |_| true, |_,_,_| true).unwrap();
         assert_eq!(recovered.state.locked_qc.unwrap().block_hash, [1;32]);
         assert_eq!(recovered.vote_prepare(&proposal, &keys[0], &mut wal, |_| true, |_,_,_| true), Err(ConsensusError::DoubleVote));
     }
