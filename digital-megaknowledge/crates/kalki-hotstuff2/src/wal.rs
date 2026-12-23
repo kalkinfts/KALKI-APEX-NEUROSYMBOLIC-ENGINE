@@ -20,13 +20,8 @@ pub enum WalRecord {
     Vote(Vote),
     Locked(QuorumCertificate),
     HighQc(QuorumCertificate),
-    ViewAdvanced(u64),
-    Committed {
-        height: u64,
-        block_hash: [u8; 32],
-        prepare_qc_digest: [u8; 32],
-        vote2_qc_digest: [u8; 32],
-    },
+    ViewAdvanced(crate::TimeoutCertificate),
+    Committed(crate::StateTransitionProposal),
 }
 
 pub struct ConsensusWal {
