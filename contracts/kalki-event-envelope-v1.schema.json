@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/kalkinfts/KALKI-SOVEREIGN-EXECUTION-FABRIC/blob/main/schemas/kalki-event-envelope-v1.schema.json",
+  "title": "KALKI Execution Fabric Event Envelope",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "event_id", "idempotency_key", "tenant_id", "producer", "event_type", "occurred_at", "payload_sha256", "payload", "auth"],
+  "properties": {
+    "schema_version": { "const": "1.0.0" },
+    "event_id": { "type": "string", "format": "uuid" },
+    "idempotency_key": { "type": "string", "minLength": 16, "maxLength": 200, "pattern": "^[A-Za-z0-9._:-]+$" },
+    "tenant_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "producer": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "event_type": { "type": "string", "pattern": "^[a-z][a-z0-9]*(\\.[a-z0-9_-]+){1,5}$" },
+    "occurred_at": { "type": "string", "format": "date-time" },
+    "payload_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "payload": { "type": "object" },
+    "trace": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "traceparent": { "type": "string", "maxLength": 128 },
+        "tracestate": { "type": "string", "maxLength": 512 }
+      }
+    },
+    "auth": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["algorithm", "key_id", "signature"],
+      "properties": {
+        "algorithm": { "enum": ["HMAC-SHA256", "Ed25519"] },
+        "key_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "signature": { "type": "string", "minLength": 32, "maxLength": 256 }
+      }
+    }
+  }
+}

@@ -1,0 +1,20 @@
+contract:
+  id: kalki.execution-fabric
+  version: 1.0.0
+  canonical_repository: kalkinfts/KALKI-SOVEREIGN-EXECUTION-FABRIC
+  canonical_contract_commit: d692dab6ef06d7a5a04c6eb41713ca05a87f1f19
+  canonical_schema_commit: f7e179eab0d5e5dd4b9cda6f19be76ac9a609a88
+  schema_sha256: c1b76e59f18b5fe3d32aa2f1706dbdcdbf9932c1d228f8000741fb332215a779
+repository:
+  name: KALKI-APEX-NEUROSYMBOLIC-ENGINE
+  role: reference-execution-control-plane
+  status: reference-implementation
+  consumes: [event-envelope, policy-decision, execution-receipt]
+conformance:
+  schema_path: contracts/kalki-event-envelope-v1.schema.json
+  contract_status: pinned-reference-only
+  required_local_tests:
+    - schema-validation
+    - signed-event-validation
+    - tenant-idempotency
+    - authorization-tests
