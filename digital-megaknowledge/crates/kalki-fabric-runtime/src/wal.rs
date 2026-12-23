@@ -11,6 +11,7 @@ use std::{
 };
 
 const HEADER_LEN: u64 = 8;
+pub const MAX_WAL_BYTES: u64 = 256 * 1024 * 1024;
 
 fn previous_path(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
@@ -97,8 +98,13 @@ impl FileWal {
             std::fs::rename(&backup, &path)?;
             sync_parent(&path)?;
         }
+        let existed = path.exists();
         let mut file = OpenOptions::new().read(true).write(true).create(true).open(&path)?;
+        if !existed { sync_parent(&path)?; }
         let file_len = file.metadata()?.len();
+        if file_len > MAX_WAL_BYTES {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "WAL exceeds configured storage budget"));
+        }
         let mut cursor = 0_u64;
         let mut staged_keyring = keyring.clone();
         let mut recovered = Vec::new();
@@ -203,6 +209,9 @@ impl FileWal {
         frame.extend_from_slice(&crc.to_le_bytes());
         frame.extend_from_slice(wire_bytes);
 
+        if self.valid_offset.saturating_add(frame.len() as u64) > MAX_WAL_BYTES {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, "WAL capacity reached; signed snapshot compaction required"));
+        }
         let file = self.file.as_mut().ok_or_else(|| io::Error::new(io::ErrorKind::Other, "WAL file is not open"))?;
         if let Err(error) = file.write_all(&frame).and_then(|_| file.sync_data()) {
             self.poisoned = true;
