@@ -21,6 +21,7 @@ pub struct AuthenticatedFrame {
     pub nonce: u64,
     pub digest: [u8; 32],
     payload: Vec<u8>,
+    wire_bytes: Vec<u8>,
 }
 
 impl AuthenticatedFrame {
@@ -46,6 +47,7 @@ pub fn authenticate_signed_frame(bytes: &[u8], keyring: &mut PeerKeyring) -> Res
         nonce: frame.body.nonce,
         digest,
         payload: frame.body.payload,
+        wire_bytes: bytes.to_vec(),
     })
 }
 
