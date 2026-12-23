@@ -296,8 +296,10 @@ impl PcasEngine {
         }
         let candidates: Vec<[u8; 32]> = combined.keys().copied()
             .filter(|hash| !self.proofs.contains_key(hash)).collect();
+        let mut visiting = BTreeSet::new();
+        let mut verified = BTreeSet::new();
         for hash in &candidates {
-            if !verify_semantic_proof(*hash, &combined, rules, &self.trusted_authorities, &mut BTreeSet::new()) {
+            if !verify_semantic_proof(*hash, &combined, rules, &self.trusted_authorities, &mut visiting, &mut verified) {
                 return Err(CompileError::InvalidProof("incoming proof DAG failed independent verification".into()));
             }
         }
@@ -371,6 +373,10 @@ impl PcasEngine {
                         join(&context, 0, &mut BTreeMap::new(), &mut Vec::new(), &mut matches);
                         for (bindings, parents) in matches {
                             let Some(fact) = ground(&rule.head, &bindings) else { continue };
+                            if !fact_within_bounds(&fact) {
+                                self.pending_delta.extend(self.facts.keys().cloned());
+                                return Err(CompileError::InvalidRule(rule.id.clone()));
+                            }
                             let hash = derived_hash(&rule.id, &fact, &parents, &barrier);
                             if self.facts.entry(fact.clone()).or_default().insert(hash) {
                                 self.proofs.insert(hash, Proof { fact: fact.clone(), rule_id: Some(rule.id.clone()),
@@ -424,7 +430,8 @@ impl PcasEngine {
     }
 
     pub fn verify_proof_with_rules(&self, hash: &[u8;32], rules: &[Rule]) -> bool {
-        verify_semantic_proof(*hash, &self.proofs, rules, &self.trusted_authorities, &mut BTreeSet::new())
+        verify_semantic_proof(*hash, &self.proofs, rules, &self.trusted_authorities,
+            &mut BTreeSet::new(), &mut BTreeSet::new())
     }
 
     /// Join another node's proof state. The operation is set-union over
@@ -581,7 +588,9 @@ fn verify_semantic_proof(
     rules: &[Rule],
     trusted_authorities: &BTreeSet<[u8; 32]>,
     visiting: &mut BTreeSet<[u8;32]>,
+    verified: &mut BTreeSet<[u8;32]>,
 ) -> bool {
+    if verified.contains(&hash) { return true; }
     if visiting.len() >= MAX_PROOF_DEPTH || !visiting.insert(hash) { return false; }
     let Some(proof) = proofs.get(&hash) else {
         visiting.remove(&hash);
@@ -612,7 +621,7 @@ fn verify_semantic_proof(
                 let mut parents_valid = true;
                 for (atom, parent_hash) in positive.iter().zip(&proof.parents) {
                     let Some(parent) = proofs.get(parent_hash) else { parents_valid = false; break };
-                    if !verify_semantic_proof(*parent_hash, proofs, rules, trusted_authorities, visiting) {
+                    if !verify_semantic_proof(*parent_hash, proofs, rules, trusted_authorities, visiting, verified) {
                         parents_valid = false;
                         break;
                     }
@@ -630,6 +639,7 @@ fn verify_semantic_proof(
         }
     };
     visiting.remove(&hash);
+    if valid { verified.insert(hash); }
     valid
 }
 
