@@ -20,6 +20,8 @@ pub struct SnapshotBody {
     pub covered_wal_offset: u64,
     /// Highest committed application nonce for each peer.
     pub nonce_watermarks: BTreeMap<u64, u64>,
+    /// Digest of the last committed signed frame for each peer (genesis is zero).
+    pub last_digests: BTreeMap<u64, [u8; 32]>,
     /// Active key epoch for each peer. Keys themselves remain in the trusted key store.
     pub peer_epochs: BTreeMap<u64, u64>,
 }
@@ -151,6 +153,7 @@ mod tests {
             state_root: [4; 32],
             covered_wal_offset: 4096,
             nonce_watermarks: BTreeMap::from([(77, 5)]),
+            last_digests: BTreeMap::from([(77, [8; 32])]),
             peer_epochs: BTreeMap::from([(77, 2)]),
         }, &key).unwrap();
         let trusted = BTreeSet::from([key.verifying_key().to_bytes()]);
@@ -166,7 +169,7 @@ mod tests {
         let key = SigningKey::from_bytes(&[22; 32]);
         let snapshot = SignedSnapshot::sign(SnapshotBody {
             protocol: crate::PROTOCOL_ID, generation: 2, state_root: [5; 32],
-            covered_wal_offset: 0, nonce_watermarks: BTreeMap::new(), peer_epochs: BTreeMap::new(),
+            covered_wal_offset: 0, nonce_watermarks: BTreeMap::new(), last_digests: BTreeMap::new(), peer_epochs: BTreeMap::new(),
         }, &key).unwrap();
         let trusted = BTreeSet::from([key.verifying_key().to_bytes()]);
         let p = path();
