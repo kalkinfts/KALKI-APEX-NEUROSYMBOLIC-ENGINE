@@ -21,7 +21,7 @@ pub struct AuthenticatedFrame {
     pub nonce: u64,
     pub digest: [u8; 32],
     payload: Vec<u8>,
-    wire_bytes: Vec<u8>,
+    pub(crate) wire_bytes: Vec<u8>,
 }
 
 impl AuthenticatedFrame {
