@@ -131,6 +131,7 @@ export function createSimulation({
     if (encodedValue === undefined || encodedValue.length > 12_000) {
       throw new RangeError("value must serialize to at most 12000 characters");
     }
+    const safeValue = JSON.parse(encodedValue);
     node.nextSequence += 1;
     logicalClock += 1;
     eventCounter += 1;
@@ -140,7 +141,7 @@ export function createSimulation({
       sequence: node.nextSequence,
       hlc: logicalClock,
       key,
-      value,
+      value: safeValue,
       tombstone,
       integrityValid: true,
       createdOrder: eventCounter,
