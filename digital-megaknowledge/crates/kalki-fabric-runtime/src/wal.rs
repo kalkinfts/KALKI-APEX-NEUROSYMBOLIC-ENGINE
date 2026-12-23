@@ -193,7 +193,7 @@ impl FileWal {
         keyring: &mut PeerKeyring,
     ) -> io::Result<(u64, AuthenticatedFrame)> {
         if self.poisoned {
-            return Err(io::Error::new(io::ErrorKind::Other, "WAL is poisoned; reopen and recover"));
+            return Err(io::Error::other("WAL is poisoned; reopen and recover"));
         }
         if wire_bytes.len() > MAX_SIGNED_FRAME_BYTES {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "signed frame exceeds maximum size"));
@@ -252,7 +252,7 @@ impl FileWal {
 
     pub fn valid_offset(&self) -> u64 { self.valid_offset }
     pub fn sync_all(&self) -> io::Result<()> {
-        self.file.as_ref().ok_or_else(|| io::Error::new(io::ErrorKind::Other, "WAL file is not open"))?.sync_all()
+        self.file.as_ref().ok_or_else(|| io::Error::other("WAL file is not open"))?.sync_all()
     }
 
     /// Compact only after a trusted authority signs a checkpoint that covers
