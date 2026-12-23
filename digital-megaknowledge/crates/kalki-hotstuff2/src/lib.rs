@@ -344,7 +344,9 @@ impl TimeoutCertificate {
             || self.votes.len() > MAX_VOTES_PER_CERTIFICATE {
             return Err(ConsensusError::InvalidCertificate);
         }
-
+        let mut seen = BTreeSet::new();
+        let mut previous_id = None;
+        for vote in &self.votes {
             if vote.epoch != self.epoch || vote.target_view != self.target_view
                 || !seen.insert(vote.validator_id) {
                 return Err(ConsensusError::InvalidCertificate);
