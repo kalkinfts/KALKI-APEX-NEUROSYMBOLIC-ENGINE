@@ -28,7 +28,7 @@ This document is the integration contract for the KALKI / INFINITY knowledge and
 
 - EDB facts require a trusted authority signature. IDB conclusions require locally verifiable rule derivations.
 - A peer signature authenticates an assertion; it does not prove that the assertion is true.
-- Semi-naive evaluation is bounded by fact, join, recursion, proof-size and wall-clock budgets.
+- Semi-naive evaluation enforces a 100,000 join-match budget per evaluation, a 1,000,000 proof-record cap, bounded proof batches/depth and a caller-specified fixpoint-round budget. Evaluation runs against a private working copy and publishes state only after the complete bounded fixpoint succeeds. Wall-clock cancellation remains the caller/supervisor's responsibility.
 - Stratified negation requires authenticated non-membership evidence before exporting negative conclusions.
 - Per-actor hash chains provide integrity and replayable history; they are not a global Merkle DAG or BFT consensus.
 - CRDT merge semantics must be defined per data type. HLC ordering is metadata and does not by itself resolve application conflicts.
@@ -37,6 +37,10 @@ This document is the integration contract for the KALKI / INFINITY knowledge and
 ## Key lifecycle and transport roadmap
 
 Implemented reference scope in this repository is described by the crate code and current CI, not by this roadmap. Operator-managed key registration and rotation are not a full automated PKI. X25519 + ML-KEM-768 hybrid key establishment, ML-DSA signatures, Shamir recovery, HSM/TPM custody and remote attestation require separate implementations and independent review. Never derive encryption keys from public epoch tags or place master secrets in source control.
+
+## Local PCAS operator interface
+
+`kalki-sovereign-node` exposes `pcas-init`, `pcas-verify`, `pcas-head` and `pcas-ingest` over the durable observer ledger. The CLI uses a pinned default invariant specification, persists inputs before evaluation, and recovers a missing verdict after a crash. It is a local operator interface; it does not replace authenticated QUIC ingress or prove that actor labels are authenticated. See `crates/kalki-sovereign-node/README.md`.
 
 ## Cross-repository contracts
 
