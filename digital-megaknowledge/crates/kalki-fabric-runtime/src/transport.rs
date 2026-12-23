@@ -176,8 +176,13 @@ pub async fn accept_peer(endpoint: &Endpoint) -> Result<quinn::Connection> {
 }
 
 /// Send an Ed25519-signed application frame over a bounded QUIC uni stream.
-pub async fn send_signed_frame(connection: &quinn::Connection, frame: &SignedFrame) -> Result<()> {
+pub async fn send_signed_frame(
+    connection: &quinn::Connection,
+    frame: &SignedFrame,
+    budget: &mut ReplicationBudget,
+) -> Result<()> {
     let bytes = encode_signed_frame(frame)?;
+    budget.admit(bytes.len())?;
     let mut stream = connection.open_uni().await.context("open authenticated QUIC stream")?;
     tokio::io::AsyncWriteExt::write_all(&mut stream, &bytes).await
         .context("write authenticated frame")?;
@@ -202,22 +207,10 @@ pub async fn receive_signed_frame(
     authenticate_signed_frame(&bytes, keyring)
 }
 
-pub async fn send_sync_frame(connection: &quinn::Connection, frame: &SyncFrame) -> Result<()> {
-    frame.validate()?;
-    let bytes = postcard::to_allocvec(frame).context("encode sync frame")?;
-    ensure!(bytes.len() <= MAX_SYNC_FRAME_BYTES, "encoded sync frame exceeds byte budget");
-    let mut stream = connection.open_uni().await.context("open sync stream")?;
-    tokio::io::AsyncWriteExt::write_all(&mut stream, &bytes).await
-        .context("write sync frame")?;
-    stream.finish().context("finish sync stream")?;
-    Ok(())
-}
-
-pub async fn receive_sync_frame(connection: &quinn::Connection) -> Result<SyncFrame> {
-    let mut stream = connection.accept_uni().await.context("accept sync stream")?;
-    let bytes = stream.read_to_end(MAX_SYNC_FRAME_BYTES).await
-        .context("read bounded sync frame")?;
-    let frame: SyncFrame = postcard::from_bytes(&bytes).context("decode sync frame")?;
+/// Decode an application sync payload only after its signed frame has passed
+/// peer allowlist, epoch, signature and nonce checks.
+pub fn decode_authenticated_sync_frame(authenticated: &AuthenticatedFrame) -> Result<SyncFrame> {
+    let frame: SyncFrame = authenticated.decode_payload()?;
     frame.validate()?;
     Ok(frame)
 }
