@@ -256,7 +256,7 @@ mod tests {
     fn rejects_unbounded_nonce_jump() {
         let signing = key(9);
         let mut ring = PeerKeyring::default();
-        ring.register_peer(42, 1, signing.verifying_key());
+        ring.register_peer(42, 1, signing.verifying_key()).unwrap();
         let frame = SignedFrame::sign(body(1, MAX_NONCE_ADVANCE + 1), &signing).unwrap();
         assert_eq!(ring.authenticate_frame(&frame), Err(IdentityError::NonceWindowExceeded));
     }
@@ -265,7 +265,7 @@ mod tests {
     fn rejects_invalid_rotation_signature() {
         let old=key(1); let attacker=key(3); let new=key(2);
         let mut ring=PeerKeyring::default();
-        ring.register_peer(42,1,old.verifying_key());
+        ring.register_peer(42,1,old.verifying_key()).unwrap();
         let rotation=SignedKeyRotation::sign(KeyRotationBody {
             protocol:crate::PROTOCOL_ID, peer_id:42, old_epoch:1, new_epoch:2,
             activation_nonce:5, new_public_key:new.verifying_key().to_bytes(),
