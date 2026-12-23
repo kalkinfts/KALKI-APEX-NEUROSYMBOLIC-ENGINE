@@ -306,10 +306,10 @@ impl PcasEngine {
         if !record.verify(&self.trusted_authorities) {
             return Err(CompileError::InvalidProof("base fact signature or source authority rejected".into()));
         }
-        if self.proofs.len() >= MAX_STORED_PROOFS {
+        let hash = source_hash(&record);
+        if !self.proofs.contains_key(&hash) && self.proofs.len() >= MAX_STORED_PROOFS {
             return Err(CompileError::InvalidProof("stored proof capacity exhausted".into()));
         }
-        let hash = source_hash(&record);
         let fact = record.fact.clone();
         let proof = Proof { fact: fact.clone(), rule_id: None, parents: vec![], negation_barrier: None, base_record: Some(record), hash };
         if let Some(existing) = self.proofs.get(&hash) {
