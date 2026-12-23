@@ -6,4 +6,5 @@ pub mod identity;
 pub mod simulation;
 pub mod transport;
 pub mod rules;
+pub mod wal;
 pub const PROTOCOL_ID: u64 = 1_101_983;
