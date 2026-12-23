@@ -36,7 +36,9 @@ fn restore_snapshot_watermarks(
             io::Error::new(io::ErrorKind::InvalidData, "snapshot nonce watermark lacks peer epoch"))?;
         let digest = snapshot.body.last_digests.get(peer_id).copied().ok_or_else(||
             io::Error::new(io::ErrorKind::InvalidData, "snapshot nonce watermark lacks predecessor digest"))?;
-        keyring.restore_watermark(*peer_id, epoch, *nonce, digest).map_err(|e|
+        let last_hlc = snapshot.body.last_hlcs.get(peer_id).copied().ok_or_else(||
+            io::Error::new(io::ErrorKind::InvalidData, "snapshot nonce watermark lacks HLC"))?;
+        keyring.restore_watermark(*peer_id, epoch, *nonce, digest, last_hlc).map_err(|e|
             io::Error::new(io::ErrorKind::PermissionDenied, format!("snapshot replay watermark rejected: {e}")))?;
     }
     Ok(())
@@ -261,9 +263,10 @@ impl FileWal {
         }
         for peer_id in snapshot.body.nonce_watermarks.keys() {
             if !snapshot.body.peer_epochs.contains_key(peer_id)
-                || !snapshot.body.last_digests.contains_key(peer_id) {
+                || !snapshot.body.last_digests.contains_key(peer_id)
+                || !snapshot.body.last_hlcs.contains_key(peer_id) {
                 return Err(io::Error::new(io::ErrorKind::InvalidInput,
-                    "snapshot nonce watermark lacks peer epoch or predecessor digest"));
+                    "snapshot nonce watermark lacks peer epoch, predecessor digest or HLC"));
             }
         }
         self.sync_all()?;
@@ -498,6 +501,7 @@ mod tests {
             covered_wal_offset: old_size,
             nonce_watermarks: std::collections::BTreeMap::from([(77, 1)]),
             last_digests: std::collections::BTreeMap::from([(77, digest(&first))]),
+            last_hlcs: std::collections::BTreeMap::from([(77, HlcTimestamp { wall_time_ms: 1, logical_counter: 0, node_id: peer_node_id(77) })]),
             peer_epochs: std::collections::BTreeMap::from([(77, 1)]),
         }, &authority).unwrap();
         wal.compact_with_snapshot(&snapshot_path, &snapshot, &trusted).unwrap();
@@ -538,6 +542,7 @@ mod tests {
             covered_wal_offset: covered,
             nonce_watermarks: std::collections::BTreeMap::from([(77, 2)]),
             last_digests: std::collections::BTreeMap::from([(77, digest(&second))]),
+            last_hlcs: std::collections::BTreeMap::from([(77, HlcTimestamp { wall_time_ms: 2, logical_counter: 0, node_id: peer_node_id(77) })]),
             peer_epochs: std::collections::BTreeMap::from([(77, 1)]),
         }, &authority).unwrap();
         write_snapshot_atomic(&snapshot_path, &snapshot).unwrap();
