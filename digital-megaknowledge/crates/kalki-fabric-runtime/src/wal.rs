@@ -160,7 +160,7 @@ impl FileWal {
                 staged_keyring.rotate(&rotation).map_err(|e|
                     io::Error::new(io::ErrorKind::PermissionDenied, format!("durable key rotation rejected: {e}")))?;
             }
-            live_frames.push(authenticated.wire_bytes.clone());
+            live_frames.push(authenticated.wire_bytes().to_vec());
             recovered.push(authenticated);
             cursor = frame_end;
         }
