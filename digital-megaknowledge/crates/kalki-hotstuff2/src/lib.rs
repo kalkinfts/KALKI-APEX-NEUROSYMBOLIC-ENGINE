@@ -811,6 +811,18 @@ mod epoch_sync_tests {
     }
 
     #[test]
+    fn epoch_sync_rejects_tampered_wish_and_insufficient_quorum() {
+        let (set, keys) = fixture();
+        let mut tampered = certificate(&set, &keys, 2);
+        tampered.wishes[0].signature[0] ^= 1;
+        assert_eq!(tampered.verify(&set), Err(ConsensusError::InvalidSignature));
+
+        let mut minority = certificate(&set, &keys, 2);
+        minority.wishes.pop();
+        assert_eq!(minority.verify(&set), Err(ConsensusError::InsufficientQuorum));
+    }
+
+    #[test]
     fn epoch_sync_rejects_non_boundary_and_duplicate_wishes() {
         let (set, keys) = fixture();
         let non_boundary = certificate(&set, &keys, 3);
