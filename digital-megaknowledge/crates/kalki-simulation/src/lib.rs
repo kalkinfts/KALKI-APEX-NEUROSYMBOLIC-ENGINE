@@ -125,8 +125,10 @@ mod tests {
         for bytes in &source_frames {
             for delivered in harness.intercept_outbound(bytes.clone(),heal).unwrap() {
                 let frame=SignedFrame::decode(&delivered).unwrap();
-                replay.accept(&frame).unwrap();
-                target_wal.append(&delivered).unwrap();
+                replay.accept_with(&frame, || {
+                    target_wal.append(&delivered).map(|_| ())
+                        .map_err(|error| std::io::Error::other(format!("{error:?}")))
+                }).unwrap();
                 target.insert_base_fact(decode_fact(frame.payload()).unwrap());
             }
         }
@@ -150,6 +152,38 @@ mod tests {
         let duplicate=SignedFrame::decode(&source_frames[0]).unwrap();
         assert!(replay.accept(&duplicate).is_err());
         assert_eq!(fs::read_dir(dir.path().join("target")).unwrap().count(),1);
+    }
+
+    #[test]
+    fn wal_append_survives_crash_before_replay_watermark_commit() {
+        let dir=tempfile::tempdir().unwrap();
+        let wal_dir=dir.path().join("partition");
+        let replay_path=dir.path().join("replay.redb");
+        let signing=SigningKey::from_bytes(&[63;32]);
+        let trust=BTreeMap::from([(63,signing.verifying_key())]);
+        let frame=SignedFrame::sign(63,9,1,b"crash-boundary".to_vec(),&signing).unwrap();
+        let encoded=frame.encode().unwrap();
+        let mut wal=SegmentedWal::open(&wal_dir).unwrap();
+        let replay=DurableEpochReplay::open(&replay_path,9,trust.clone()).unwrap();
+
+        // Simulate process death after fsync append but before replay DB commit.
+        let failed=replay.accept_with(&frame, || {
+            wal.append(&encoded).map(|_| ())
+                .map_err(|error| std::io::Error::other(format!("{error:?}")))?;
+            Err(std::io::Error::other("simulated crash before replay commit"))
+        });
+        assert!(failed.is_err());
+        drop(replay);
+        drop(wal);
+
+        // Restart: WAL recovery preserves the event; replay admission can rebuild
+        // the watermark from that durable record without losing the event.
+        let recovered=SegmentedWal::open(&wal_dir).unwrap();
+        assert_eq!(recovered.entries().len(),1);
+        assert_eq!(recovered.entries()[0].payload,encoded);
+        let replay=DurableEpochReplay::open(&replay_path,9,trust).unwrap();
+        replay.accept(&SignedFrame::decode(&recovered.entries()[0].payload).unwrap()).unwrap();
+        assert!(replay.accept(&frame).is_err());
     }
 
     #[test]
