@@ -22,7 +22,7 @@ pub enum WalRecord {
     HighQc(QuorumCertificate),
     ViewAdvanced(crate::TimeoutCertificate),
     EpochSynchronized(crate::EpochSyncCertificate),
-    Committed(crate::StateTransitionProposal),
+    Committed(Box<crate::StateTransitionProposal>),
 }
 
 pub struct ConsensusWal {
@@ -39,7 +39,7 @@ impl ConsensusWal {
         }
         let (records, offset) = read_records(&path, true)?;
         let _ = records;
-        let mut file = OpenOptions::new().create(true).read(true).write(true).open(&path)?;
+        let mut file = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&path)?;
         file.seek(SeekFrom::Start(offset))?;
         Ok(Self { file, path, offset })
     }
