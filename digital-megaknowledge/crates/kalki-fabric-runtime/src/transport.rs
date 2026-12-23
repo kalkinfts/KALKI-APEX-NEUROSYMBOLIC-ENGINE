@@ -625,8 +625,8 @@ mod tests {
             1, &source_key,
         );
         source.insert_signed_base(base).unwrap();
-        source.evaluate(&rules, 8).unwrap();
-
+        // Send only the signed EDB root. The receiver must derive path(X,Y)
+        // locally from its own compiled rule set.
         let payload = postcard::to_allocvec(&ProvenanceBatch {
             protocol: crate::PROTOCOL_ID, proofs: source.export_proofs(),
         }).unwrap();
