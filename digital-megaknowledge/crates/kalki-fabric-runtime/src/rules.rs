@@ -2,6 +2,8 @@
 //! Syntax: head(X,Y) :- positive(X,Y), not blocked(Y).
 //! Variables begin uppercase; constants are identifiers or quoted strings.
 //! Function symbols, arithmetic, disjunction and aggregates are intentionally rejected.
+use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 type RuleBindings = BTreeMap<String, String>;
@@ -20,17 +22,43 @@ pub struct Literal { pub atom: Atom, pub negated: bool }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rule { pub id: String, pub head: Atom, pub body: Vec<Literal>, pub stratum: usize }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Fact { pub predicate: String, pub terms: Vec<String> }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Signed extensional-database input. The signature covers namespace, epoch,
+/// author key and canonical fact encoding; it does not sign an inferred conclusion.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedBaseFact {
+    pub fact: Fact,
+    pub epoch: u64,
+    pub author_pubkey: [u8; 32],
+    /// Vec is length-checked to exactly 64 bytes before Ed25519 verification.
+    pub signature: Vec<u8>,
+}
+
+impl SignedBaseFact {
+    pub fn sign(fact: Fact, epoch: u64, key: &SigningKey) -> Self {
+        let author_pubkey = key.verifying_key().to_bytes();
+        let message = base_signing_bytes(&fact, epoch, &author_pubkey);
+        Self { fact, epoch, author_pubkey, signature: key.sign(&message).to_bytes().to_vec() }
+    }
+    pub fn verify(&self, trusted_authorities: &BTreeSet<[u8; 32]>) -> bool {
+        if !trusted_authorities.contains(&self.author_pubkey) || self.signature.len() != 64 { return false; }
+        let Ok(key) = VerifyingKey::from_bytes(&self.author_pubkey) else { return false };
+        let Ok(bytes) = <[u8; 64]>::try_from(self.signature.as_slice()) else { return false };
+        key.verify(&base_signing_bytes(&self.fact, self.epoch, &self.author_pubkey), &Signature::from_bytes(&bytes)).is_ok()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Proof {
     pub fact: Fact,
     pub rule_id: Option<String>,
     /// Ordered according to the rule's body, not sorted: order and multiplicity matter.
     pub parents: Vec<[u8; 32]>,
     pub negation_barrier: Option<[u8; 32]>,
-    pub source_digest: Option<[u8; 32]>,
+    /// Present only for signed EDB roots; derived records carry parent proofs.
+    pub base_record: Option<SignedBaseFact>,
     pub hash: [u8; 32],
 }
 
@@ -195,14 +223,55 @@ fn assign_strata(rules: &mut [Rule]) -> Result<(), CompileError> {
 pub struct PcasEngine {
     facts: BTreeMap<Fact, BTreeSet<[u8; 32]>>,
     proofs: BTreeMap<[u8; 32], Proof>,
+    trusted_authorities: BTreeSet<[u8; 32]>,
 }
 impl PcasEngine {
-    pub fn insert_base(&mut self, fact: Fact, authenticated_source_digest: [u8; 32]) -> [u8; 32] {
-        let hash = source_hash(&fact, &authenticated_source_digest);
-        self.facts.entry(fact.clone()).or_default().insert(hash);
-        self.proofs.entry(hash).or_insert(Proof { fact, rule_id: None, parents: vec![],
-            negation_barrier: None, source_digest: Some(authenticated_source_digest), hash });
-        hash
+    /// Add a source key before accepting signed EDB facts from it.
+    pub fn register_source_authority(&mut self, public_key: [u8; 32]) { self.trusted_authorities.insert(public_key); }
+
+    /// Verify authority allowlisting and Ed25519 signature before mutating state.
+    pub fn insert_signed_base(&mut self, record: SignedBaseFact) -> Result<[u8; 32], CompileError> {
+        if !record.verify(&self.trusted_authorities) {
+            return Err(CompileError::InvalidProof("base fact signature or source authority rejected".into()));
+        }
+        let hash = source_hash(&record);
+        let fact = record.fact.clone();
+        let proof = Proof { fact: fact.clone(), rule_id: None, parents: vec![], negation_barrier: None, base_record: Some(record), hash };
+        if let Some(existing) = self.proofs.get(&hash) {
+            if existing != &proof { return Err(CompileError::InvalidProof("base record hash collision".into())); }
+        } else {
+            self.facts.entry(fact).or_default().insert(hash);
+            self.proofs.insert(hash, proof);
+        }
+        Ok(hash)
+    }
+
+    pub fn export_proofs(&self) -> Vec<Proof> { self.proofs.values().cloned().collect() }
+
+    /// Atomically import a peer proof DAG. Every EDB root must be signed by a
+    /// locally trusted authority and every IDB record must re-derive under the
+    /// receiver's exact compiled rules before any state is changed.
+    pub fn import_peer_proofs(&mut self, incoming: Vec<Proof>, rules: &[Rule]) -> Result<usize, CompileError> {
+        let mut combined = self.proofs.clone();
+        for proof in incoming {
+            if let Some(existing) = combined.get(&proof.hash) {
+                if existing != &proof { return Err(CompileError::InvalidProof("proof hash collision with differing content".into())); }
+            } else { combined.insert(proof.hash, proof); }
+        }
+        let candidates: Vec<[u8; 32]> = combined.keys().copied().filter(|hash| !self.proofs.contains_key(hash)).collect();
+        for hash in &candidates {
+            if !verify_semantic_proof(*hash, &combined, rules, &self.trusted_authorities, &mut BTreeSet::new()) {
+                return Err(CompileError::InvalidProof("incoming proof DAG failed independent verification".into()));
+            }
+        }
+        let mut imported = 0;
+        for hash in candidates {
+            let proof = combined.get(&hash).expect("verified candidate exists").clone();
+            self.facts.entry(proof.fact.clone()).or_default().insert(hash);
+            self.proofs.insert(hash, proof);
+            imported += 1;
+        }
+        Ok(imported)
     }
 
     pub fn evaluate(&mut self, rules: &[Rule], max_rounds_per_stratum: usize) -> Result<usize, CompileError> {
@@ -230,7 +299,7 @@ impl PcasEngine {
                             let hash = derived_hash(&rule.id, &fact, &parents, &barrier);
                             if self.facts.entry(fact.clone()).or_default().insert(hash) {
                                 self.proofs.insert(hash, Proof { fact: fact.clone(), rule_id: Some(rule.id.clone()),
-                                    parents, negation_barrier: Some(barrier), source_digest: None, hash });
+                                    parents, negation_barrier: Some(barrier), base_record: None, hash });
                                 next.insert(fact); derived += 1;
                             }
                         }
@@ -260,7 +329,7 @@ impl PcasEngine {
     /// Rules with negation are deliberately rejected until authenticated
     /// non-membership witnesses are part of the proof format.
     pub fn verify_proof_with_rules(&self, hash: &[u8;32], rules: &[Rule]) -> bool {
-        verify_semantic_proof(*hash, &self.proofs, rules, &mut BTreeSet::new())
+        verify_semantic_proof(*hash, &self.proofs, rules, &self.trusted_authorities, &mut BTreeSet::new())
     }
 
     /// Join another node's proof state. The operation is set-union over
@@ -268,32 +337,7 @@ impl PcasEngine {
     /// Negation-derived proofs are withheld because a local barrier digest is
     /// not a portable cryptographic non-membership witness.
     pub fn merge_peer_state(&mut self, peer: &PcasEngine, rules: &[Rule]) -> Result<usize, CompileError> {
-        let mut combined = self.proofs.clone();
-        for (hash, proof) in &peer.proofs {
-            if let Some(existing) = combined.get(hash) {
-                if existing != proof {
-                    return Err(CompileError::InvalidProof("proof hash collision with differing content".into()));
-                }
-            } else {
-                combined.insert(*hash, proof.clone());
-            }
-        }
-        let candidates: Vec<[u8;32]> = peer.proofs.keys().copied().collect();
-        let mut accepted = Vec::new();
-        for hash in candidates {
-            if self.proofs.contains_key(&hash) { continue; }
-            if verify_semantic_proof(hash, &combined, rules, &mut BTreeSet::new()) {
-                accepted.push(hash);
-            }
-        }
-        let mut merged = 0;
-        for hash in accepted {
-            let proof = combined.get(&hash).expect("verified proof exists").clone();
-            self.facts.entry(proof.fact.clone()).or_default().insert(hash);
-            self.proofs.insert(hash, proof);
-            merged += 1;
-        }
-        Ok(merged)
+        self.import_peer_proofs(peer.export_proofs(), rules)
     }
 
     pub fn provenance_root(&self) -> [u8; 32] {
@@ -316,8 +360,8 @@ impl PcasEngine {
         let Some(p) = self.proofs.get(hash) else { return false };
         let valid = match &p.rule_id {
             None => p.parents.is_empty() && p.negation_barrier.is_none()
-                && p.source_digest.is_some_and(|source| source_hash(&p.fact, &source) == *hash),
-            Some(rule) => p.source_digest.is_none()
+                && p.base_record.as_ref().is_some_and(|record| record.fact == p.fact && record.verify(&self.trusted_authorities) && source_hash(record) == *hash),
+            Some(rule) => p.base_record.is_none()
                 && p.negation_barrier.is_some_and(|b| derived_hash(rule,&p.fact,&p.parents,&b)==*hash)
                 && p.parents.iter().all(|parent| self.verify_proof_inner(parent, visiting)),
         };
@@ -438,6 +482,7 @@ fn verify_semantic_proof(
     hash: [u8;32],
     proofs: &BTreeMap<[u8;32], Proof>,
     rules: &[Rule],
+    trusted_authorities: &BTreeSet<[u8; 32]>,
     visiting: &mut BTreeSet<[u8;32]>,
 ) -> bool {
     if !visiting.insert(hash) { return false; }
@@ -445,7 +490,7 @@ fn verify_semantic_proof(
     let valid = match &proof.rule_id {
         None => proof.parents.is_empty()
             && proof.negation_barrier.is_none()
-            && proof.source_digest.is_some_and(|source| source_hash(&proof.fact, &source) == hash),
+            && proof.base_record.as_ref().is_some_and(|record| record.fact == proof.fact && record.verify(trusted_authorities) && source_hash(record) == hash),
         Some(rule_id) => {
             let Some(rule) = rules.iter().find(|rule| &rule.id == rule_id) else {
                 visiting.remove(&hash);
@@ -456,14 +501,14 @@ fn verify_semantic_proof(
                 return false;
             }
             let positive: Vec<&Atom> = rule.body.iter().map(|literal| &literal.atom).collect();
-            if positive.len() != proof.parents.len() || proof.source_digest.is_some() {
+            if positive.len() != proof.parents.len() || proof.base_record.is_some() {
                 false
             } else {
                 let mut env = BTreeMap::new();
                 let mut parents_valid = true;
                 for (atom, parent_hash) in positive.iter().zip(&proof.parents) {
                     let Some(parent) = proofs.get(parent_hash) else { parents_valid = false; break };
-                    if !verify_semantic_proof(*parent_hash, proofs, rules, visiting) {
+                    if !verify_semantic_proof(*parent_hash, proofs, rules, trusted_authorities, visiting) {
                         parents_valid = false;
                         break;
                     }
@@ -508,8 +553,20 @@ fn encode_fact(f:&Fact,h:&mut blake3::Hasher) {
     for t in &f.terms { h.update(&(t.len() as u64).to_be_bytes()); h.update(t.as_bytes()); }
 }
 fn fact_digest(f:&Fact)->[u8;32] { let mut h=blake3::Hasher::new(); encode_fact(f,&mut h); *h.finalize().as_bytes() }
-fn source_hash(f:&Fact, source:&[u8;32])->[u8;32] {
-    let mut h=blake3::Hasher::new(); h.update(b"KALKI-01101983-EDB-V1\0"); encode_fact(f,&mut h); h.update(source); *h.finalize().as_bytes()
+const BASE_FACT_DOMAIN: &[u8] = b"KALKI-01101983-SIGNED-EDB-V1\0";
+
+fn base_signing_bytes(fact: &Fact, epoch: u64, author_pubkey: &[u8; 32]) -> Vec<u8> {
+    let mut h = blake3::Hasher::new();
+    h.update(BASE_FACT_DOMAIN); h.update(&epoch.to_be_bytes()); h.update(author_pubkey); encode_fact(fact, &mut h);
+    h.finalize().as_bytes().to_vec()
+}
+
+fn source_hash(record: &SignedBaseFact) -> [u8; 32] {
+    let mut h = blake3::Hasher::new();
+    h.update(b"KALKI-01101983-EDB-RECORD-V1\0");
+    h.update(&base_signing_bytes(&record.fact, record.epoch, &record.author_pubkey));
+    h.update(&(record.signature.len() as u64).to_be_bytes()); h.update(&record.signature);
+    *h.finalize().as_bytes()
 }
 fn derived_hash(rule:&str,f:&Fact,parents:&[[u8;32]],barrier:&[u8;32])->[u8;32] {
     let mut h=blake3::Hasher::new(); h.update(b"KALKI-01101983-IDB-V1\0");
@@ -522,6 +579,14 @@ fn derived_hash(rule:&str,f:&Fact,parents:&[[u8;32]],barrier:&[u8;32])->[u8;32] 
 mod tests {
     use super::*;
     fn fact(p:&str, ts:&[&str])->Fact { Fact { predicate:p.into(), terms:ts.iter().map(|s|s.to_string()).collect() } }
+    fn signed_engine(seed: u8) -> (PcasEngine, SigningKey) {
+        let key = SigningKey::from_bytes(&[seed; 32]);
+        let mut engine = PcasEngine::default(); engine.register_source_authority(key.verifying_key().to_bytes());
+        (engine, key)
+    }
+    fn add_base(engine: &mut PcasEngine, key: &SigningKey, p: &str, terms: &[&str]) {
+        engine.insert_signed_base(SignedBaseFact::sign(fact(p, terms), 1, key)).unwrap();
+    }
     #[test]
     fn compiles_multi_rule_horn_clauses_and_stratifies_negation() {
         let rules=compile_rules("compromised(X) :- connected(X, Y), infected(Y), not isolated(X).").unwrap();
@@ -539,10 +604,12 @@ mod tests {
         let rules = compile_rules(
             "path(X,Y) :- edge(X,Y). path(X,Z) :- edge(X,Y), path(Y,Z)."
         ).unwrap();
-        let mut left = PcasEngine::default();
-        let mut right = PcasEngine::default();
-        left.insert_base(fact("edge", &["a", "b"]), [31; 32]);
-        right.insert_base(fact("edge", &["b", "c"]), [32; 32]);
+        let (mut left, left_key) = signed_engine(31);
+        let (mut right, right_key) = signed_engine(32);
+        left.register_source_authority(right_key.verifying_key().to_bytes());
+        right.register_source_authority(left_key.verifying_key().to_bytes());
+        add_base(&mut left, &left_key, "edge", &["a", "b"]);
+        add_base(&mut right, &right_key, "edge", &["b", "c"]);
         left.evaluate(&rules, 64).unwrap();
         right.evaluate(&rules, 64).unwrap();
 
@@ -570,9 +637,11 @@ mod tests {
     #[test]
     fn peer_merge_rejects_negation_without_authenticated_non_membership_proof() {
         let rules = compile_rules("safe(X) :- node(X), not blocked(X).").unwrap();
-        let mut left = PcasEngine::default();
-        let mut right = PcasEngine::default();
-        right.insert_base(fact("node", &["n1"]), [41; 32]);
+        let (mut left, left_key) = signed_engine(41);
+        let (mut right, right_key) = signed_engine(42);
+        left.register_source_authority(right_key.verifying_key().to_bytes());
+        right.register_source_authority(left_key.verifying_key().to_bytes());
+        add_base(&mut right, &right_key, "node", &["n1"]);
         right.evaluate(&rules, 16).unwrap();
         left.merge_peer_state(&right, &rules).unwrap();
         assert!(!left.facts().contains(&fact("safe", &["n1"])));
@@ -581,19 +650,19 @@ mod tests {
     #[test]
     fn derives_and_verifies_provenance_with_stratified_negation() {
         let rules=compile_rules("compromised(X) :- connected(X, Y), infected(Y), not isolated(X).").unwrap();
-        let mut e=PcasEngine::default();
-        e.insert_base(fact("connected",&["node-a","node-b"]),[1;32]);
-        e.insert_base(fact("infected",&["node-b"]),[2;32]);
+        let (mut e, key) = signed_engine(1);
+        add_base(&mut e, &key, "connected", &["node-a","node-b"]);
+        add_base(&mut e, &key, "infected", &["node-b"]);
         e.evaluate(&rules,64).unwrap();
         let target=fact("compromised",&["node-a"]);
         assert!(e.facts().contains(&target));
         let proofs=e.proofs();
         let derived=proofs.iter().find(|p|p.fact==target).unwrap();
         assert!(e.verify_proof(&derived.hash));
-        let mut e2=PcasEngine::default();
-        e2.insert_base(fact("connected",&["node-a","node-b"]),[1;32]);
-        e2.insert_base(fact("infected",&["node-b"]),[2;32]);
-        e2.insert_base(fact("isolated",&["node-a"]),[3;32]);
+        let (mut e2, key2) = signed_engine(2);
+        add_base(&mut e2, &key2, "connected", &["node-a","node-b"]);
+        add_base(&mut e2, &key2, "infected", &["node-b"]);
+        add_base(&mut e2, &key2, "isolated", &["node-a"]);
         e2.evaluate(&rules,64).unwrap();
         assert!(!e2.facts().contains(&target));
     }
