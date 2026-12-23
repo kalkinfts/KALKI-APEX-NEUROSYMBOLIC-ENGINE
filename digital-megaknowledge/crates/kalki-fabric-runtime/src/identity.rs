@@ -64,7 +64,7 @@ pub struct KeyRotationBody {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SignedKeyRotation {
     pub body: KeyRotationBody,
-    pub signature: [u8; 64],
+    pub signature: Vec<u8>,
 }
 impl SignedKeyRotation {
     pub fn sign(body: KeyRotationBody, old_key: &SigningKey) -> Result<Self, postcard::Error> {
