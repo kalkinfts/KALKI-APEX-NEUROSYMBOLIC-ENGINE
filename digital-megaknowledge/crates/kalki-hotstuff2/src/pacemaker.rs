@@ -36,7 +36,7 @@ impl Pacemaker {
     ) -> Result<(), ConsensusError> {
         certificate.verify(validators)?;
         if certificate.target_view <= self.current_view { return Ok(()); }
-        wal.append(&WalRecord::ViewAdvanced(certificate.target_view))
+        wal.append(&WalRecord::ViewAdvanced(certificate.clone()))
             .map_err(|e| ConsensusError::Wal(e.to_string()))?;
         self.current_view = certificate.target_view;
         Ok(())
