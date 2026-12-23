@@ -65,7 +65,7 @@ pub struct ValidatorSet {
 impl ValidatorSet {
     pub fn new(chain_id: [u8; 32], epoch: u64, members: BTreeMap<u32, [u8; 32]>) -> Result<Self, ConsensusError> {
         let n = members.len();
-        if epoch == 0 || n < 4 || n > MAX_VALIDATORS || (n - 1) % 3 != 0 {
+        if chain_id == [0; 32] || epoch == 0 || n < 4 || n > MAX_VALIDATORS || (n - 1) % 3 != 0 {
             return Err(ConsensusError::InvalidValidatorSet);
         }
         for key in members.values() {
@@ -217,7 +217,7 @@ pub struct StateTransitionProposal {
 
 impl StateTransitionProposal {
     pub fn block_hash(&self) -> Result<[u8; 32], ConsensusError> {
-        if self.epoch_dst != EPOCH_DST || self.canonical_payload.len() > MAX_PAYLOAD_BYTES
+        if self.epoch_dst != EPOCH_DST || self.nonce == 0 || self.canonical_payload.len() > MAX_PAYLOAD_BYTES
             || self.zk_proof_receipt.len() > MAX_PROOF_BYTES || self.transition_version == 0 {
             return Err(ConsensusError::InvalidProposal);
         }
@@ -728,6 +728,9 @@ mod tests {
         proposal.sign(&keys[1]).unwrap();
         proposal.canonical_payload[0] ^= 1;
         assert_eq!(proposal.validate_with(&set, |_| true, |_,_,_| true), Err(ConsensusError::InvalidSignature));
+        let mut replay = proposal.clone();
+        replay.chain_id = [99; 32];
+        assert_eq!(replay.validate_with(&set, |_| true, |_,_,_| true), Err(ConsensusError::InvalidProposal));
     }
 
     #[test]
