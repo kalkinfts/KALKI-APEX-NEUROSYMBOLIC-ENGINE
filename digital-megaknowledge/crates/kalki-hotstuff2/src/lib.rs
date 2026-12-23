@@ -65,7 +65,7 @@ pub struct ValidatorSet {
 impl ValidatorSet {
     pub fn new(chain_id: [u8; 32], epoch: u64, members: BTreeMap<u32, [u8; 32]>) -> Result<Self, ConsensusError> {
         let n = members.len();
-        if chain_id == [0; 32] || epoch == 0 || n < 4 || n > MAX_VALIDATORS || (n - 1) % 3 != 0 {
+        if chain_id == [0; 32] || epoch == 0 || !(4..=MAX_VALIDATORS).contains(&n) || !(n - 1).is_multiple_of(3) {
             return Err(ConsensusError::InvalidValidatorSet);
         }
         for key in members.values() {
@@ -380,7 +380,7 @@ impl TimeoutCertificate {
     pub fn verify(&self, validators: &ValidatorSet) -> Result<(), ConsensusError> {
         if self.epoch != validators.epoch || self.chain_id != validators.chain_id
             || self.validator_set_hash != validators.validator_set_hash() || self.target_view == 0
-            || self.target_view % (validators.f() + 1) as u64 != 0
+            || !self.target_view.is_multiple_of((validators.f() + 1) as u64)
             || self.votes.len() > MAX_VOTES_PER_CERTIFICATE {
             return Err(ConsensusError::InvalidCertificate);
         }
@@ -457,7 +457,7 @@ impl EpochSyncCertificate {
             || self.validator_set_hash != validators.validator_set_hash()
             || self.epoch != validators.epoch
             || self.target_view == 0
-            || self.target_view % epoch_len as u64 != 0
+            || !self.target_view.is_multiple_of(epoch_len as u64)
             || self.wishes.len() > MAX_VOTES_PER_CERTIFICATE
         {
             return Err(ConsensusError::InvalidCertificate);
