@@ -370,7 +370,7 @@ mod tests {
     }
     fn keyring(key: &SigningKey) -> PeerKeyring {
         let mut ring = PeerKeyring::default();
-        ring.register_peer(77, 1, key.verifying_key());
+        ring.register_peer(77, 1, key.verifying_key()).unwrap();
         ring
     }
 
