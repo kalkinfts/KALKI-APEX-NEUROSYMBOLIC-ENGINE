@@ -588,6 +588,46 @@ mod tests {
         engine.insert_signed_base(SignedBaseFact::sign(fact(p, terms), 1, key)).unwrap();
     }
     #[test]
+    fn rejects_base_facts_without_trusted_authority_or_valid_signature() {
+        let key = SigningKey::from_bytes(&[77; 32]);
+        let record = SignedBaseFact::sign(fact("edge", &["a", "b"]), 1, &key);
+        let mut untrusted = PcasEngine::default();
+        assert!(untrusted.insert_signed_base(record.clone()).is_err());
+        assert!(untrusted.facts().is_empty());
+
+        let mut trusted = PcasEngine::default();
+        trusted.register_source_authority(key.verifying_key().to_bytes());
+        let mut forged = record;
+        forged.signature[0] ^= 0x80;
+        assert!(trusted.insert_signed_base(forged).is_err());
+        assert!(trusted.facts().is_empty());
+    }
+
+    #[test]
+    fn serialized_peer_proof_dag_is_independently_verified_and_tampering_is_atomic() {
+        let rules = compile_rules("path(X,Y) :- edge(X,Y).").unwrap();
+        let (mut source, key) = signed_engine(78);
+        add_base(&mut source, &key, "edge", &["a", "b"]);
+        source.evaluate(&rules, 8).unwrap();
+        let encoded = postcard::to_allocvec(&source.export_proofs()).unwrap();
+        let received: Vec<Proof> = postcard::from_bytes(&encoded).unwrap();
+
+        let mut receiver = PcasEngine::default();
+        receiver.register_source_authority(key.verifying_key().to_bytes());
+        assert_eq!(receiver.import_peer_proofs(received.clone(), &rules).unwrap(), 2);
+        assert_eq!(receiver.facts(), source.facts());
+
+        let mut forged = received;
+        let derived = forged.iter_mut().find(|proof| proof.rule_id.is_some()).unwrap();
+        derived.fact.terms[0] = "forged".into();
+        let mut clean_receiver = PcasEngine::default();
+        clean_receiver.register_source_authority(key.verifying_key().to_bytes());
+        assert!(clean_receiver.import_peer_proofs(forged, &rules).is_err());
+        assert!(clean_receiver.facts().is_empty());
+        assert!(clean_receiver.proofs().is_empty());
+    }
+
+    #[test]
     fn compiles_multi_rule_horn_clauses_and_stratifies_negation() {
         let rules=compile_rules("compromised(X) :- connected(X, Y), infected(Y), not isolated(X).").unwrap();
         assert_eq!(rules[0].stratum,1);
