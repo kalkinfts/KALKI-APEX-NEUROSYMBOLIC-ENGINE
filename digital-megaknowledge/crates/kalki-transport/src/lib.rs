@@ -173,6 +173,20 @@ fn load_roots(path:&Path)->Result<rustls::RootCertStore> {
     Ok(roots)
 }
 
+
+/// Bind a successfully TLS-authenticated certificate to the application peer ID.
+/// Call immediately after connect/accept and before admitting any frame.
+pub fn verify_peer_certificate(connection:&Connection,peer_id:u64,allowed_fingerprints:&BTreeMap<u64,[u8;32]>)->Result<[u8;32]> {
+    let identity=connection.peer_identity().context("QUIC peer did not present a certificate")?;
+    let certificates=identity.downcast::<Vec<rustls::pki_types::CertificateDer<'static>>>()
+        .map_err(|_|anyhow!("unexpected rustls peer identity type"))?;
+    let leaf=certificates.first().context("peer certificate chain is empty")?;
+    let fingerprint=*blake3::hash(leaf.as_ref()).as_bytes();
+    let expected=allowed_fingerprints.get(&peer_id).context("peer ID has no pinned certificate fingerprint")?;
+    anyhow::ensure!(&fingerprint==expected,"TLS certificate is not authorized for this peer ID");
+    Ok(fingerprint)
+}
+
 pub async fn connect(endpoint:&Endpoint,remote:SocketAddr,server_name:&str)->Result<Connection> {
     Ok(endpoint.connect(remote,server_name).context("start QUIC connection")?.await.context("complete mutual-TLS QUIC handshake")?)
 }
