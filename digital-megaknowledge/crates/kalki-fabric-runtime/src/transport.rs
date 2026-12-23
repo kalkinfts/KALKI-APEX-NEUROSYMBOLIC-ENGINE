@@ -610,7 +610,7 @@ mod tests {
         assert_eq!(event.sequence, 1);
         assert!(receiver.facts().iter().any(|fact| fact.predicate == "path"));
         let live_root = receiver.provenance_root();
-        assert_eq!(ledger.verify_all().unwrap(), ledger.verify_all().unwrap());
+        let ledger_root = ledger.verify_all().unwrap();
         drop(wal);
         drop(ledger);
 
@@ -621,7 +621,7 @@ mod tests {
             &reopened, "peer-92", 1, 1, &mut recovered_engine, &rules,
         ).unwrap(), 2);
         assert_eq!(recovered_engine.provenance_root(), live_root);
-        reopened.verify_all().unwrap();
+        assert_eq!(reopened.verify_all().unwrap(), ledger_root);
     }
 
     #[test]
