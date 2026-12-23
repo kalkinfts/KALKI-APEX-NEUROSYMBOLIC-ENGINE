@@ -103,7 +103,7 @@ impl SegmentedWal {
         let segment_index=*indexes.last().ok_or(WalError::InvalidData("missing WAL segment"))?;
         let mut file=current_file.ok_or(WalError::InvalidData("missing active WAL file"))?;
         file.seek(SeekFrom::Start(current_offset))?;
-        Ok(Self { directory,file,segment_index,offset:current_offset,segment_bytes,next_sequence:expected_seq,
+        Ok(Self { directory,file,segment_index,offset:current_offset,segment_bytes,max_frame_bytes,next_sequence:expected_seq,
             last_hash:previous_segment,entries:all,poisoned:false })
     }
 
