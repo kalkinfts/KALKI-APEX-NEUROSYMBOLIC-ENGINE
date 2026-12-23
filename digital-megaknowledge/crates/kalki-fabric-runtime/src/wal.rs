@@ -266,8 +266,7 @@ impl FileWal {
                     "snapshot nonce watermark lacks peer epoch or predecessor digest"));
             }
         }
-        write_snapshot_atomic(snapshot_path, snapshot)?;
-
+        self.sync_all()?;
         let mut retained = Vec::new();
         for bytes in &self.live_frames {
             let signed: SignedFrame = postcard::from_bytes(bytes).map_err(|e|
@@ -281,29 +280,45 @@ impl FileWal {
         let temp = parent.join(format!(".{}.compact-{}-{}.tmp", name.to_string_lossy(),
             std::process::id(), snapshot.body.generation));
         let backup = previous_path(&self.path);
-        if backup.exists() || temp.exists() {
-            return Err(io::Error::new(io::ErrorKind::AlreadyExists, "stale compaction temporary or backup exists"));
+        if backup.exists() {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, "previous WAL backup must be recovered before compaction"));
         }
+        if temp.exists() { std::fs::remove_file(&temp)?; }
+        if snapshot_path.exists() {
+            let existing = read_verified_snapshot(snapshot_path, trusted_authorities, crate::PROTOCOL_ID)?;
+            if existing != *snapshot {
+                return Err(io::Error::new(io::ErrorKind::AlreadyExists, "snapshot path contains a different generation"));
+            }
+        } else {
+            write_snapshot_atomic(snapshot_path, snapshot)?;
+        }
+
         let mut replacement = OpenOptions::new().write(true).create_new(true).open(&temp)?;
         let mut new_offset = 0_u64;
-        for bytes in &retained {
-            let len = u32::try_from(bytes.len()).map_err(|_|
-                io::Error::new(io::ErrorKind::InvalidInput, "WAL frame length overflow"))?;
-            let crc = crc32c::crc32c(bytes);
-            replacement.write_all(&len.to_le_bytes())?;
-            replacement.write_all(&crc.to_le_bytes())?;
-            replacement.write_all(bytes)?;
-            new_offset += 8 + bytes.len() as u64;
-        }
-        if let Err(error) = replacement.sync_all() {
+        let write_result = (|| -> io::Result<()> {
+            for bytes in &retained {
+                let len = u32::try_from(bytes.len()).map_err(|_|
+                    io::Error::new(io::ErrorKind::InvalidInput, "WAL frame length overflow"))?;
+                let crc = crc32c::crc32c(bytes);
+                replacement.write_all(&len.to_le_bytes())?;
+                replacement.write_all(&crc.to_le_bytes())?;
+                replacement.write_all(bytes)?;
+                new_offset += 8 + bytes.len() as u64;
+            }
+            replacement.sync_all()
+        })();
+        if let Err(error) = write_result {
+            drop(replacement);
             let _ = std::fs::remove_file(&temp);
             return Err(error);
         }
         drop(replacement);
+        self.poisoned = true;
         drop(self.file.take());
 
         if let Err(error) = std::fs::rename(&self.path, &backup) {
             self.file = Some(OpenOptions::new().read(true).write(true).open(&self.path)?);
+            self.poisoned = false;
             let _ = std::fs::remove_file(&temp);
             return Err(error);
         }
@@ -312,6 +327,7 @@ impl FileWal {
             let _ = std::fs::rename(&backup, &self.path);
             sync_parent(&self.path)?;
             self.file = Some(OpenOptions::new().read(true).write(true).open(&self.path)?);
+            self.poisoned = false;
             let _ = std::fs::remove_file(&temp);
             return Err(error);
         }
@@ -322,6 +338,7 @@ impl FileWal {
         self.file.as_mut().expect("reopened WAL").seek(SeekFrom::End(0))?;
         self.valid_offset = new_offset;
         self.live_frames = retained;
+        self.poisoned = false;
         Ok(())
     }
 
