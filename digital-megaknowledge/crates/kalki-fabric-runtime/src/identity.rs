@@ -344,12 +344,12 @@ impl PeerKeyring {
     pub fn rotate(&mut self, rotation: &SignedKeyRotation) -> Result<(), IdentityError> {
         self.validate_rotation(rotation)?;
         let b = &rotation.body;
+        self.certificate_pins.retain(|(peer_id, _), _| *peer_id != b.peer_id);
         let peer = self.peers.get_mut(&b.peer_id).ok_or(IdentityError::UnknownPeer)?;
         let new_key = VerifyingKey::from_bytes(&b.new_public_key).map_err(|_| IdentityError::InvalidRotation)?;
         peer.keys.clear();
         peer.keys.insert(b.new_epoch, new_key);
         peer.active_epoch = b.new_epoch;
-        self.certificate_pins.retain(|(peer_id, _), _| *peer_id != b.peer_id);
         peer.last_nonce = peer.last_nonce.max(b.activation_nonce);
         Ok(())
     }
