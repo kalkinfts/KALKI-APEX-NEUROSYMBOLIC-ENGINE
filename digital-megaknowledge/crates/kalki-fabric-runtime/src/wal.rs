@@ -26,6 +26,56 @@ fn sync_parent(path: &Path) -> io::Result<()> {
 #[cfg(not(unix))]
 fn sync_parent(_path: &Path) -> io::Result<()> { Ok(()) }
 
+fn restore_snapshot_watermarks(
+    keyring: &mut PeerKeyring,
+    snapshot: &SignedSnapshot,
+) -> io::Result<()> {
+    for (peer_id, nonce) in &snapshot.body.nonce_watermarks {
+        let epoch = snapshot.body.peer_epochs.get(peer_id).copied().ok_or_else(||
+            io::Error::new(io::ErrorKind::InvalidData, "snapshot nonce watermark lacks peer epoch"))?;
+        let digest = snapshot.body.last_digests.get(peer_id).copied().ok_or_else(||
+            io::Error::new(io::ErrorKind::InvalidData, "snapshot nonce watermark lacks predecessor digest"))?;
+        keyring.restore_watermark(*peer_id, epoch, *nonce, digest).map_err(|e|
+            io::Error::new(io::ErrorKind::PermissionDenied, format!("snapshot replay watermark rejected: {e}")))?;
+    }
+    Ok(())
+}
+
+/// Distinguish a compacted suffix from the original complete WAL after a
+/// crash around the two-file rename. A complete record at/below the signed
+/// snapshot watermark means replay must start at genesis; otherwise seed the
+/// keyring from the snapshot before authenticating the suffix.
+fn wal_is_compacted_suffix(
+    path: &Path,
+    watermarks: &std::collections::BTreeMap<u64, u64>,
+) -> io::Result<bool> {
+    let mut file = OpenOptions::new().read(true).open(path)?;
+    let file_len = file.metadata()?.len();
+    let mut cursor = 0_u64;
+    while cursor + HEADER_LEN <= file_len {
+        let mut header = [0_u8; 8];
+        file.read_exact(&mut header)?;
+        let len = u32::from_le_bytes(header[0..4].try_into().expect("fixed header")) as usize;
+        let crc = u32::from_le_bytes(header[4..8].try_into().expect("fixed header"));
+        if len > MAX_SIGNED_FRAME_BYTES { return Err(io::Error::new(io::ErrorKind::InvalidData, "WAL frame exceeds maximum size")); }
+        let end = cursor.checked_add(HEADER_LEN).and_then(|n| n.checked_add(len as u64))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "WAL frame length overflow"))?;
+        if end > file_len { break; }
+        let mut bytes = vec![0_u8; len];
+        file.read_exact(&mut bytes)?;
+        if crc32c::crc32c(&bytes) != crc {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "WAL CRC32C mismatch while selecting snapshot recovery mode"));
+        }
+        let signed: SignedFrame = postcard::from_bytes(&bytes).map_err(|e|
+            io::Error::new(io::ErrorKind::InvalidData, format!("invalid WAL envelope: {e}")))?;
+        if signed.body.nonce <= watermarks.get(&signed.body.peer_id).copied().unwrap_or(0) {
+            return Ok(false);
+        }
+        cursor = end;
+    }
+    Ok(true)
+}
+
 pub struct FileWal {
     file: Option<File>,
     path: PathBuf,
@@ -275,17 +325,18 @@ impl FileWal {
         trusted_authorities: &BTreeSet<[u8; 32]>,
     ) -> io::Result<(Self, Vec<AuthenticatedFrame>, SignedSnapshot)> {
         let snapshot = read_verified_snapshot(snapshot_path, trusted_authorities, crate::PROTOCOL_ID)?;
+        let path = path.as_ref();
+        let checkpoint_first = path.exists()
+            && wal_is_compacted_suffix(path, &snapshot.body.nonce_watermarks)?;
+        if checkpoint_first {
+            restore_snapshot_watermarks(keyring, &snapshot)?;
+        }
         let (wal, records) = Self::open_and_recover(path, keyring)?;
-        // Apply checkpoint watermarks after replay so the previous-file
-        // fallback (a crash between compaction renames) can replay the old
-        // complete WAL and then monotonically join the snapshot watermark.
-        for (peer_id, nonce) in &snapshot.body.nonce_watermarks {
-            let epoch = snapshot.body.peer_epochs.get(peer_id).copied().ok_or_else(||
-                io::Error::new(io::ErrorKind::InvalidData, "snapshot nonce watermark lacks peer epoch"))?;
-            let digest = snapshot.body.last_digests.get(peer_id).copied().ok_or_else(||
-                io::Error::new(io::ErrorKind::InvalidData, "snapshot nonce watermark lacks predecessor digest"))?;
-            keyring.restore_watermark(*peer_id, epoch, *nonce, digest).map_err(|e|
-                io::Error::new(io::ErrorKind::PermissionDenied, format!("snapshot replay watermark rejected: {e}")))?;
+        if !checkpoint_first {
+            // The previous-file fallback or pre-rename crash retains the
+            // complete old WAL. Replay it from genesis, then join the signed
+            // checkpoint monotonically.
+            restore_snapshot_watermarks(keyring, &snapshot)?;
         }
         Ok((wal, records, snapshot))
     }
@@ -409,7 +460,7 @@ mod tests {
         let mut ring = keyring(&key);
         let (mut wal, _) = FileWal::open_and_recover(&p, &mut ring).unwrap();
         let first = signed(&key, 1, b"first");
-        let second = signed(&key, 2, b"second");
+        let second = signed_with_previous(&key, 2, b"second", digest(&first));
         wal.append_signed(&first, &mut ring).unwrap();
         wal.append_signed(&second, &mut ring).unwrap();
         let old_size = wal.valid_offset();
@@ -447,7 +498,6 @@ mod tests {
         let snapshot_path = p.with_extension("snapshot-2");
         let mut ring = keyring(&key);
         let (mut wal, _) = FileWal::open_and_recover(&p, &mut ring).unwrap();
-        wal.append_signed(&signed(&key, 1, b"one"), &mut ring).unwrap();
         let first = signed(&key, 1, b"one");
         wal.append_signed(&first, &mut ring).unwrap();
         let second = signed_with_previous(&key, 2, b"two", digest(&first));
