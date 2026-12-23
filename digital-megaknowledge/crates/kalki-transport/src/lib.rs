@@ -7,7 +7,6 @@ use quinn::{Connection,Endpoint};
 use redb::{Database,ReadableTable,TableDefinition};
 use serde::{Deserialize,Serialize};
 use std::{collections::BTreeMap,fs::File,io::BufReader,net::SocketAddr,path::{Path,PathBuf},sync::Arc};
-use tokio::io::AsyncWriteExt;
 
 pub const GENESIS_NONCE:u64=0x01101983;
 pub const PROTOCOL_VERSION:u16=1;
@@ -78,7 +77,7 @@ impl DurableEpochReplay {
         Ok(Self{db,current_epoch,trusted_peers})
     }
     pub fn accept(&self,frame:&SignedFrame)->Result<()> {
-        self.accept_with(frame, || Ok(()))
+        self.accept_with(frame, || Ok::<(), anyhow::Error>(()))
     }
 
     /// Persist the authenticated event before committing its replay watermark.
