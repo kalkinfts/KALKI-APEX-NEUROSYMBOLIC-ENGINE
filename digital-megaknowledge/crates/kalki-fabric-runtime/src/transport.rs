@@ -441,7 +441,7 @@ mod tests {
     use super::*;
     use crate::identity::{peer_node_id, HlcTimestamp};
     #[test]
-    fn committed_provenance_batch_requires_signature_and_independent_rule_proof() {
+    fn durable_ingress_commits_before_independent_provenance_verification() {
         use crate::identity::{FrameBody, PeerKeyring, SignedFrame, HlcTimestamp};
         use crate::rules::{compile_rules, Fact, SignedBaseFact};
         use ed25519_dalek::SigningKey;
@@ -466,12 +466,18 @@ mod tests {
         let bytes = encode_signed_frame(&frame).unwrap();
         let mut keyring = PeerKeyring::default();
         keyring.register_peer(92, 1, peer_key.verifying_key()).unwrap();
-        let committed = authenticate_signed_frame(&bytes, &mut keyring).unwrap();
+        let wal_path = std::env::temp_dir().join(format!("kalki-provenance-ingress-{}.wal", std::process::id()));
+        let _ = std::fs::remove_file(&wal_path);
+        let (mut wal, recovered) = FileWal::open_and_recover(&wal_path, &mut keyring).unwrap();
+        assert!(recovered.is_empty());
+        let (_, committed) = wal.append_signed(&bytes, &mut keyring).unwrap();
 
         let mut receiver = PcasEngine::default();
         receiver.register_source_authority(source_key.verifying_key().to_bytes());
         assert_eq!(apply_committed_provenance(&committed, &mut receiver, &rules).unwrap(), 2);
         assert!(receiver.facts().iter().any(|fact| fact.predicate == "path"));
+        drop(wal);
+        let _ = std::fs::remove_file(wal_path);
     }
 
     #[test]
