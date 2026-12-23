@@ -29,7 +29,7 @@ This document separates implemented code from design goals. A passing unit test 
 
 ## Current limitations — not production claims
 
-- QUIC endpoint configuration and bounded stream framing are implemented; a live multi-process QUIC cluster, certificate issuance/rotation/revocation service, and handshake integration test are still outstanding.
+- QUIC endpoint configuration, bounded stream framing, and a loopback TLS 1.3 mutual-auth handshake test with generated CA/server/client credentials are implemented; a live multi-process QUIC cluster and certificate issuance/rotation/revocation service remain outstanding.
 - TLS certificate trust and Ed25519 frame signatures are implemented separately. ML-DSA-65 hybrid authentication is not integrated into the transport.
 - The Datalog evaluator is a deterministic reference engine. It now includes independent one-step derivation re-verification, but does not yet include predicate indexes, bounded-memory query planning, incremental deletion, distributed rule replication, or a succinct proof object that avoids re-running the rule engine.
 - The segmented WAL is single-writer per directory. Cross-process file locking and durable parent-directory fsync behavior need platform-specific implementation and testing before power-loss guarantees can be stated across all supported filesystems.
