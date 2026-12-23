@@ -32,7 +32,7 @@ pub struct Proof {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CompileError {
-    Syntax(String), UnsafeNegation(String), UnstratifiedNegation, InvalidRule(String),
+    Syntax(String), UnsafeNegation(String), UnstratifiedNegation, InvalidRule(String), InvalidProof(String),
 }
 impl std::fmt::Display for CompileError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "{self:?}") }
@@ -268,6 +268,46 @@ impl PcasEngine {
         h.update(&(stratum as u64).to_be_bytes());
         *h.finalize().as_bytes()
     }
+    /// Verify a proof's content hash, parent chain and positive rule application.
+    /// Rules with negation are deliberately rejected until authenticated
+    /// non-membership witnesses are part of the proof format.
+    pub fn verify_proof_with_rules(&self, hash: &[u8;32], rules: &[Rule]) -> bool {
+        verify_semantic_proof(*hash, &self.proofs, rules, &mut BTreeSet::new())
+    }
+
+    /// Join another node's proof state. The operation is set-union over
+    /// independently verified proof DAGs, so repeated merges are idempotent.
+    /// Negation-derived proofs are withheld because a local barrier digest is
+    /// not a portable cryptographic non-membership witness.
+    pub fn merge_peer_state(&mut self, peer: &PcasEngine, rules: &[Rule]) -> Result<usize, CompileError> {
+        let mut combined = self.proofs.clone();
+        for (hash, proof) in &peer.proofs {
+            if let Some(existing) = combined.get(hash) {
+                if existing != proof {
+                    return Err(CompileError::InvalidProof("proof hash collision with differing content".into()));
+                }
+            } else {
+                combined.insert(*hash, proof.clone());
+            }
+        }
+        let candidates: Vec<[u8;32]> = peer.proofs.keys().copied().collect();
+        let mut accepted = Vec::new();
+        for hash in candidates {
+            if self.proofs.contains_key(&hash) { continue; }
+            if verify_semantic_proof(hash, &combined, rules, &mut BTreeSet::new()) {
+                accepted.push(hash);
+            }
+        }
+        let mut merged = 0;
+        for hash in accepted {
+            let proof = combined.get(&hash).expect("verified proof exists").clone();
+            self.facts.entry(proof.fact.clone()).or_default().insert(hash);
+            self.proofs.insert(hash, proof);
+            merged += 1;
+        }
+        Ok(merged)
+    }
+
     pub fn facts(&self) -> Vec<Fact> { self.facts.keys().cloned().collect() }
     pub fn proofs(&self) -> Vec<Proof> { self.proofs.values().cloned().collect() }
     pub fn verify_proof(&self, hash: &[u8;32]) -> bool {
@@ -286,6 +326,56 @@ impl PcasEngine {
         visiting.remove(hash);
         valid
     }
+}
+
+fn verify_semantic_proof(
+    hash: [u8;32],
+    proofs: &BTreeMap<[u8;32], Proof>,
+    rules: &[Rule],
+    visiting: &mut BTreeSet<[u8;32]>,
+) -> bool {
+    if !visiting.insert(hash) { return false; }
+    let Some(proof) = proofs.get(&hash) else { return false };
+    let valid = match &proof.rule_id {
+        None => proof.parents.is_empty()
+            && proof.negation_barrier.is_none()
+            && proof.source_digest.is_some_and(|source| source_hash(&proof.fact, &source) == hash),
+        Some(rule_id) => {
+            let Some(rule) = rules.iter().find(|rule| &rule.id == rule_id) else {
+                visiting.remove(&hash);
+                return false;
+            };
+            if rule.body.iter().any(|literal| literal.negated) {
+                visiting.remove(&hash);
+                return false;
+            }
+            let positive: Vec<&Atom> = rule.body.iter().map(|literal| &literal.atom).collect();
+            if positive.len() != proof.parents.len() || proof.source_digest.is_some() {
+                false
+            } else {
+                let mut env = BTreeMap::new();
+                let mut parents_valid = true;
+                for (atom, parent_hash) in positive.iter().zip(&proof.parents) {
+                    let Some(parent) = proofs.get(parent_hash) else { parents_valid = false; break };
+                    if !verify_semantic_proof(*parent_hash, proofs, rules, visiting) {
+                        parents_valid = false;
+                        break;
+                    }
+                    let Some(next) = unify(atom, &parent.fact, &env) else {
+                        parents_valid = false;
+                        break;
+                    };
+                    env = next;
+                }
+                parents_valid
+                    && ground(&rule.head, &env).as_ref() == Some(&proof.fact)
+                    && proof.negation_barrier.is_some_and(|barrier|
+                        derived_hash(rule_id, &proof.fact, &proof.parents, &barrier) == hash)
+            }
+        }
+    };
+    visiting.remove(&hash);
+    valid
 }
 
 fn unify(pattern: &Atom, fact: &Fact, env: &BTreeMap<String,String>) -> Option<BTreeMap<String,String>> {
@@ -338,6 +428,43 @@ mod tests {
         assert_eq!(compile_rules("p(X) :- q(X), not r(X). r(X) :- p(X)."),
             Err(CompileError::UnstratifiedNegation));
     }
+    #[test]
+    fn split_brain_positive_crdt_merge_converges_and_is_idempotent() {
+        let rules = compile_rules(
+            "path(X,Y) :- edge(X,Y). path(X,Z) :- edge(X,Y), path(Y,Z)."
+        ).unwrap();
+        let mut left = PcasEngine::default();
+        let mut right = PcasEngine::default();
+        left.insert_base(fact("edge", &["a", "b"]), [31; 32]);
+        right.insert_base(fact("edge", &["b", "c"]), [32; 32]);
+        left.evaluate(&rules, 64).unwrap();
+        right.evaluate(&rules, 64).unwrap();
+
+        left.merge_peer_state(&right, &rules).unwrap();
+        right.merge_peer_state(&left, &rules).unwrap();
+        left.evaluate(&rules, 64).unwrap();
+        right.evaluate(&rules, 64).unwrap();
+        assert_eq!(left.facts(), right.facts());
+        assert_eq!(left.proofs(), right.proofs());
+        let count = left.merge_peer_state(&right, &rules).unwrap();
+        assert_eq!(count, 0);
+        for proof in left.proofs() {
+            assert!(left.verify_proof_with_rules(&proof.hash, &rules));
+        }
+        assert!(left.facts().contains(&fact("path", &["a", "c"])));
+    }
+
+    #[test]
+    fn peer_merge_rejects_negation_without_authenticated_non_membership_proof() {
+        let rules = compile_rules("safe(X) :- node(X), not blocked(X).").unwrap();
+        let mut left = PcasEngine::default();
+        let mut right = PcasEngine::default();
+        right.insert_base(fact("node", &["n1"]), [41; 32]);
+        right.evaluate(&rules, 16).unwrap();
+        left.merge_peer_state(&right, &rules).unwrap();
+        assert!(!left.facts().contains(&fact("safe", &["n1"])));
+    }
+
     #[test]
     fn derives_and_verifies_provenance_with_stratified_negation() {
         let rules=compile_rules("compromised(X) :- connected(X, Y), infected(Y), not isolated(X).").unwrap();
