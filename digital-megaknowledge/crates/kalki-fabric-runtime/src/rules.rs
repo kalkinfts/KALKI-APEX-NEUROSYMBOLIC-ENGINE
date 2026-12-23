@@ -249,7 +249,10 @@ impl PcasEngine {
         Ok(hash)
     }
 
-    pub fn export_proofs(&self) -> Vec<Proof> { self.proofs.values().cloned().collect() }
+    pub fn export_proofs(&self) -> Vec<Proof> {
+        self.proofs.values().filter(|proof| proof.rule_id.is_none() || proof.negation_barrier == Some([0; 32]))
+            .cloned().collect()
+    }
 
     /// Atomically import a peer proof DAG. Every EDB root must be signed by a
     /// locally trusted authority and every IDB record must re-derive under the
@@ -285,6 +288,15 @@ impl PcasEngine {
         // Rule-set changes invalidate prior IDB conclusions. Retain only
         // authenticated EDB roots and deterministically rebuild derived state.
         if self.rule_set_digest.is_some_and(|previous| previous != current_rule_digest) {
+            self.proofs.retain(|_, proof| proof.rule_id.is_none());
+            self.facts.clear();
+            for (hash, proof) in &self.proofs {
+                self.facts.entry(proof.fact.clone()).or_default().insert(*hash);
+            }
+            carry_delta = self.facts.keys().cloned().collect();
+        } else if !carry_delta.is_empty() && rules.iter().any(|rule| rule.body.iter().any(|literal| literal.negated)) {
+            // Stratified negation is non-monotonic: new lower-stratum facts may
+            // invalidate prior conclusions. Rebuild IDB from authenticated EDB.
             self.proofs.retain(|_, proof| proof.rule_id.is_none());
             self.facts.clear();
             for (hash, proof) in &self.proofs {
@@ -569,8 +581,8 @@ fn verify_semantic_proof(
                 }
                 parents_valid
                     && ground(&rule.head, &env).as_ref() == Some(&proof.fact)
-                    && proof.negation_barrier.is_some_and(|barrier|
-                        derived_hash(rule_id, &proof.fact, &proof.parents, &barrier) == hash)
+                    && proof.negation_barrier == Some([0; 32])
+                    && derived_hash(rule_id, &proof.fact, &proof.parents, &[0; 32]) == hash
             }
         }
     };
@@ -598,7 +610,7 @@ fn ground(atom:&Atom, env:&BTreeMap<String,String>) -> Option<Fact> {
 }
 fn rules_digest(rules: &[Rule]) -> [u8; 32] {
     let mut h = blake3::Hasher::new();
-    h.update(b"KALKI-01101983-RULESET-V1\\0");
+    h.update(b"KALKI-01101983-RULESET-V1\0");
     h.update(&(rules.len() as u64).to_be_bytes());
     for rule in rules {
         h.update(&(rule.id.len() as u64).to_be_bytes()); h.update(rule.id.as_bytes());
@@ -664,6 +676,19 @@ mod tests {
     fn add_base(engine: &mut PcasEngine, key: &SigningKey, p: &str, terms: &[&str]) {
         engine.insert_signed_base(SignedBaseFact::sign(fact(p, terms), 1, key)).unwrap();
     }
+    #[test]
+    fn new_negative_evidence_retracts_prior_stratified_conclusion() {
+        let rules = compile_rules("safe(X) :- node(X), not blocked(X).").unwrap();
+        let (mut engine, key) = signed_engine(69);
+        add_base(&mut engine, &key, "node", &["n1"]);
+        engine.evaluate(&rules, 16).unwrap();
+        assert!(engine.facts().contains(&fact("safe", &["n1"])));
+
+        add_base(&mut engine, &key, "blocked", &["n1"]);
+        engine.evaluate(&rules, 16).unwrap();
+        assert!(!engine.facts().contains(&fact("safe", &["n1"])));
+    }
+
     #[test]
     fn repeated_evaluation_is_incremental_and_rule_changes_rebuild_idb() {
         let rules = compile_rules("path(X,Y) :- edge(X,Y). path(X,Z) :- edge(X,Y), path(Y,Z).").unwrap();
