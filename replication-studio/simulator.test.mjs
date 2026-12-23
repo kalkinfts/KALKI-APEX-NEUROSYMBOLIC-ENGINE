@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { createSimulation } from "./simulator.mjs";
 
 function convergentScenario() {
@@ -114,4 +115,14 @@ test("oversized replication messages are not accepted by peers", () => {
   sim.run(2);
   assert.ok(sim.metrics().oversized > 0);
   assert.equal(sim.nodes()[1].acceptedEvents, 0);
+});
+
+test("browser studio exposes the simulation boundary and core controls", async () => {
+  const html = await readFile(new URL("./index.html", import.meta.url), "utf8");
+  for (const control of ["create", "run", "partition", "heal", "write", "crash", "tamper", "equivocate", "export"]) {
+    assert.match(html, new RegExp(`id="${control}"`));
+  }
+  assert.match(html, /type="module"/);
+  assert.match(html, /checksum is not cryptographic/);
+  assert.doesNotMatch(html, /<script[^>]+src=["']https?:/);
 });
