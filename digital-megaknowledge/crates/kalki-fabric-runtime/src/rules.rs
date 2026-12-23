@@ -6,7 +6,7 @@ use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-type RuleBindings = BTreeMap<String, String>;
+type RuleBindings = BTreeMap<String, FactValue>;
 type RuleParents = Vec<[u8; 32]>;
 type JoinMatches = Vec<(RuleBindings, RuleParents)>;
 
@@ -22,8 +22,24 @@ pub struct Literal { pub atom: Atom, pub negated: bool }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rule { pub id: String, pub head: Atom, pub body: Vec<Literal>, pub stratum: usize }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct Fact { pub predicate: String, pub terms: Vec<String> }
+/// Typed Datalog value. Variant tags are part of the canonical BLAKE3 encoding,
+/// so integer 1, UTF-8 string "1", and byte 0x31 are distinct facts.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum FactValue {
+    Int(i64),
+    Bytes(Vec<u8>),
+    Str(String),
+}
+
+impl From<String> for FactValue {
+    fn from(value: String) -> Self { Self::Str(value) }
+}
+impl From<&str> for FactValue {
+    fn from(value: &str) -> Self { Self::Str(value.to_owned()) }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct Fact { pub predicate: String, pub terms: Vec<FactValue> }
 
 /// Signed extensional-database input. The signature covers namespace, epoch,
 /// author key and canonical fact encoding; it does not sign an inferred conclusion.
@@ -598,23 +614,33 @@ fn verify_semantic_proof(
     valid
 }
 
-fn unify(pattern: &Atom, fact: &Fact, env: &BTreeMap<String,String>) -> Option<BTreeMap<String,String>> {
-    if pattern.predicate != fact.predicate || pattern.terms.len()!=fact.terms.len() { return None; }
-    let mut next=env.clone();
-    for (p,v) in pattern.terms.iter().zip(&fact.terms) {
-        match p {
-            Term::Const(c) if c != v => return None,
-            Term::Const(_) => {},
-            Term::Var(name) => if let Some(old)=next.get(name) { if old != v { return None; } }
-                else { next.insert(name.clone(),v.clone()); },
+fn unify(pattern: &Atom, fact: &Fact, env: &RuleBindings) -> Option<RuleBindings> {
+    if pattern.predicate != fact.predicate || pattern.terms.len() != fact.terms.len() { return None; }
+    let mut next = env.clone();
+    for (pattern_term, value) in pattern.terms.iter().zip(&fact.terms) {
+        match pattern_term {
+            Term::Const(constant) => {
+                if !matches!(value, FactValue::Str(text) if text == constant) { return None; }
+            }
+            Term::Var(name) => {
+                if let Some(existing) = next.get(name) {
+                    if existing != value { return None; }
+                } else {
+                    next.insert(name.clone(), value.clone());
+                }
+            }
         }
     }
     Some(next)
 }
-fn ground(atom:&Atom, env:&BTreeMap<String,String>) -> Option<Fact> {
-    Some(Fact { predicate:atom.predicate.clone(), terms:atom.terms.iter().map(|t| match t {
-        Term::Const(c)=>Some(c.clone()), Term::Var(v)=>env.get(v).cloned()
-    }).collect::<Option<Vec<_>>>()? })
+fn ground(atom: &Atom, env: &RuleBindings) -> Option<Fact> {
+    Some(Fact {
+        predicate: atom.predicate.clone(),
+        terms: atom.terms.iter().map(|term| match term {
+            Term::Const(value) => Some(FactValue::Str(value.clone())),
+            Term::Var(name) => env.get(name).cloned(),
+        }).collect::<Option<Vec<_>>>()?,
+    })
 }
 fn rules_digest(rules: &[Rule]) -> [u8; 32] {
     let mut h = blake3::Hasher::new();
@@ -644,10 +670,28 @@ fn encode_atom(atom: &Atom, h: &mut blake3::Hasher) {
     }
 }
 
-fn encode_fact(f:&Fact,h:&mut blake3::Hasher) {
-    h.update(&(f.predicate.len() as u64).to_be_bytes()); h.update(f.predicate.as_bytes());
+fn encode_fact(f: &Fact, h: &mut blake3::Hasher) {
+    h.update(&(f.predicate.len() as u64).to_be_bytes());
+    h.update(f.predicate.as_bytes());
     h.update(&(f.terms.len() as u64).to_be_bytes());
-    for t in &f.terms { h.update(&(t.len() as u64).to_be_bytes()); h.update(t.as_bytes()); }
+    for term in &f.terms {
+        match term {
+            FactValue::Int(value) => {
+                h.update(&[0]);
+                h.update(&value.to_be_bytes());
+            }
+            FactValue::Bytes(value) => {
+                h.update(&[1]);
+                h.update(&(value.len() as u64).to_be_bytes());
+                h.update(value);
+            }
+            FactValue::Str(value) => {
+                h.update(&[2]);
+                h.update(&(value.len() as u64).to_be_bytes());
+                h.update(value.as_bytes());
+            }
+        }
+    }
 }
 fn fact_digest(f:&Fact)->[u8;32] { let mut h=blake3::Hasher::new(); encode_fact(f,&mut h); *h.finalize().as_bytes() }
 const BASE_FACT_DOMAIN: &[u8] = b"KALKI-01101983-SIGNED-EDB-V1\0";
@@ -675,7 +719,7 @@ fn derived_hash(rule:&str,f:&Fact,parents:&[[u8;32]],barrier:&[u8;32])->[u8;32] 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn fact(p:&str, ts:&[&str])->Fact { Fact { predicate:p.into(), terms:ts.iter().map(|s|s.to_string()).collect() } }
+    fn fact(p:&str, ts:&[&str])->Fact { Fact { predicate:p.into(), terms:ts.iter().map(|s|FactValue::Str((*s).to_string())).collect() } }
     fn signed_engine(seed: u8) -> (PcasEngine, SigningKey) {
         let key = SigningKey::from_bytes(&[seed; 32]);
         let mut engine = PcasEngine::default(); engine.register_source_authority(key.verifying_key().to_bytes());
@@ -684,6 +728,30 @@ mod tests {
     fn add_base(engine: &mut PcasEngine, key: &SigningKey, p: &str, terms: &[&str]) {
         engine.insert_signed_base(SignedBaseFact::sign(fact(p, terms), 1, key)).unwrap();
     }
+    #[test]
+    fn typed_fact_values_have_distinct_canonical_hashes_and_preserve_types_through_rules() {
+        let integer = Fact { predicate: "value".into(), terms: vec![FactValue::Int(1)] };
+        let bytes = Fact { predicate: "value".into(), terms: vec![FactValue::Bytes(vec![b'1'])] };
+        let string = Fact { predicate: "value".into(), terms: vec![FactValue::Str("1".into())] };
+        assert_ne!(fact_digest(&integer), fact_digest(&bytes));
+        assert_ne!(fact_digest(&integer), fact_digest(&string));
+        assert_ne!(fact_digest(&bytes), fact_digest(&string));
+        assert_eq!(BTreeSet::from([integer.clone(), bytes.clone(), string.clone()]).len(), 3);
+
+        let rules = compile_rules("path(X,Y) :- edge(X,Y).").unwrap();
+        let (mut engine, key) = signed_engine(68);
+        let typed_edge = Fact {
+            predicate: "edge".into(),
+            terms: vec![FactValue::Int(-7), FactValue::Bytes(vec![0, 255, 17])],
+        };
+        engine.insert_signed_base(SignedBaseFact::sign(typed_edge, 1, &key)).unwrap();
+        engine.evaluate(&rules, 8).unwrap();
+        assert!(engine.facts().contains(&Fact {
+            predicate: "path".into(),
+            terms: vec![FactValue::Int(-7), FactValue::Bytes(vec![0, 255, 17])],
+        }));
+    }
+
     #[test]
     fn new_negative_evidence_retracts_prior_stratified_conclusion() {
         let rules = compile_rules("safe(X) :- node(X), not blocked(X).").unwrap();
