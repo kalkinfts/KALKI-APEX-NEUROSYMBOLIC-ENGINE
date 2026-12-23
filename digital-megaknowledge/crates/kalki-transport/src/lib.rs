@@ -327,7 +327,7 @@ mod quic_mtls_tests {
         received.verify(55,&signing.verifying_key()).unwrap();
     }
     #[tokio::test]
-    async fn quic_server_rejects_client_certificate_from_untrusted_ca() {
+    async fn quic_server_rejects_client_certificate_from_untrusted_ca() -> Result<()> {
         let directory=tempdir().unwrap();
         let server_dir=directory.path().join("server");
         let client_dir=directory.path().join("client");
@@ -350,6 +350,7 @@ mod quic_mtls_tests {
             let _=send_frame(&connection,&frame).await;
         }
         assert!(server_task.await.unwrap().is_err());
+        Ok(())
     }
 
 }
