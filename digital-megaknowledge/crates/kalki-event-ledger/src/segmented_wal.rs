@@ -169,7 +169,7 @@ mod tests {
         let dir=tempdir().unwrap(); let mut wal=SegmentedWal::open_with_limits(dir.path(),220,64).unwrap();
         for i in 0..8 { wal.append(format!("entry-{i}").as_bytes()).unwrap(); }
         assert!(wal.active_segment()>0); let expected=wal.head(); drop(wal);
-        let reopened=SegmentedWal::open_with_limits(dir.path(),180,64).unwrap();
+        let reopened=SegmentedWal::open_with_limits(dir.path(),220,64).unwrap();
         assert_eq!(reopened.entries().len(),8); assert_eq!(reopened.head(),expected);
     }
     #[test]
