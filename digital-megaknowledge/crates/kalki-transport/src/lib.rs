@@ -84,7 +84,7 @@ impl DurableEpochReplay {
     /// Persist the authenticated event before committing its replay watermark.
     /// The callback must durably append (fsync) the frame to the partition WAL.
     /// If it fails, the replay transaction is dropped and the sequence remains retryable.
-    pub fn accept_with<F>(&self,frame:&SignedFrame,persist:F)->Result<()>
+    pub fn accept_with<F,E>(&self,frame:&SignedFrame,persist:F)->Result<()>
     where F:FnOnce()->std::result::Result<(),E>, E:std::error::Error + Send + Sync + 'static {
         anyhow::ensure!(frame.epoch()==self.current_epoch,"frame epoch is stale or from the future");
         let key=self.trusted_peers.get(&frame.peer_id()).context("unknown peer")?;
