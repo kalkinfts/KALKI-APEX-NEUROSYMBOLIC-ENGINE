@@ -380,6 +380,7 @@ impl TimeoutCertificate {
     pub fn verify(&self, validators: &ValidatorSet) -> Result<(), ConsensusError> {
         if self.epoch != validators.epoch || self.chain_id != validators.chain_id
             || self.validator_set_hash != validators.validator_set_hash() || self.target_view == 0
+            || self.target_view % (validators.f() + 1) as u64 != 0
             || self.votes.len() > MAX_VOTES_PER_CERTIFICATE {
             return Err(ConsensusError::InvalidCertificate);
         }
