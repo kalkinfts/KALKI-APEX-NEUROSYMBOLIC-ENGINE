@@ -632,17 +632,17 @@ mod tests {
         client_roots.add(server_der.clone()).unwrap();
 
         let server_ep = server_endpoint(
-            "127.0.0.1:0".parse().unwrap(), vec![server_der.clone()], server_key, server_roots,
+            "127.0.0.1:0".parse().unwrap(), vec![server_der.clone()], server_key, client_der.clone(),
         ).unwrap();
         let client_ep = client_endpoint(
-            "127.0.0.1:0".parse().unwrap(), client_roots, vec![client_der.clone()], client_key,
+            "127.0.0.1:0".parse().unwrap(), server_der.clone(), vec![client_der.clone()], client_key,
         ).unwrap();
         let server_addr = server_ep.local_addr().unwrap();
 
         let server_signing = SigningKey::from_bytes(&[31; 32]);
         let client_signing = SigningKey::from_bytes(&[32; 32]);
-        let server_binding = CertificateBinding::sign(11, 1, server_der.as_ref(), &server_signing).unwrap();
-        let client_binding = CertificateBinding::sign(22, 1, client_der.as_ref(), &client_signing).unwrap();
+        let server_binding = CertificateBinding::sign(11, 1, server_der.as_ref(), &server_signing);
+        let client_binding = CertificateBinding::sign(22, 1, client_der.as_ref(), &client_signing);
         let mut server_keyring = PeerKeyring::default();
         server_keyring.register_peer(22, 1, client_signing.verifying_key()).unwrap();
         let mut client_keyring = PeerKeyring::default();
