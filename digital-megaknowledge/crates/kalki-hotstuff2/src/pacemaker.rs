@@ -3,7 +3,7 @@
 //! This is the bounded pacemaker primitive. The full HotStuff-2 epoch-view
 //! synchronization protocol (t+1-view epochs and responsive double-certificate
 //! fast path) is not yet implemented by this module.
-use crate::{ConsensusError, ConsensusWal, TimeoutCertificate, ValidatorSet, WalRecord};
+use crate::{ConsensusError, ConsensusWal, EpochSyncCertificate, TimeoutCertificate, ValidatorSet, WalRecord};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pacemaker {
@@ -26,6 +26,24 @@ impl Pacemaker {
         let exponent = view.saturating_sub(1).min(63) as u32;
         self.base_timeout_ms.saturating_mul(1_u64.checked_shl(exponent).unwrap_or(u64::MAX))
             .min(self.max_timeout_ms)
+    }
+
+    /// Advances only on an authenticated HotStuff-2 epoch synchronization
+    /// certificate. The certificate is fsynced before the local view changes.
+    pub fn advance_epoch(
+        &mut self,
+        certificate: &EpochSyncCertificate,
+        validators: &ValidatorSet,
+        wal: &mut ConsensusWal,
+    ) -> Result<(), ConsensusError> {
+        certificate.verify(validators)?;
+        if certificate.target_view <= self.current_view {
+            return Ok(());
+        }
+        wal.append(&WalRecord::EpochSynchronized(certificate.clone()))
+            .map_err(|e| ConsensusError::Wal(e.to_string()))?;
+        self.current_view = certificate.target_view;
+        Ok(())
     }
 
     pub fn advance(
