@@ -257,26 +257,34 @@ impl PcasEngine {
     /// Atomically import a peer proof DAG. Every EDB root must be signed by a
     /// locally trusted authority and every IDB record must re-derive under the
     /// receiver's exact compiled rules before any state is changed.
-    pub fn import_peer_proofs(&mut self, incoming: Vec<Proof>, rules: &[Rule]) -> Result<usize, CompileError> {
+    /// Validate a peer proof batch without changing local state. The returned
+    /// list contains only new, fully verified proof records in deterministic order.
+    pub fn validate_peer_proofs(&self, incoming: Vec<Proof>, rules: &[Rule]) -> Result<Vec<Proof>, CompileError> {
         let mut combined = self.proofs.clone();
         for proof in incoming {
             if let Some(existing) = combined.get(&proof.hash) {
                 if existing != &proof { return Err(CompileError::InvalidProof("proof hash collision with differing content".into())); }
             } else { combined.insert(proof.hash, proof); }
         }
-        let candidates: Vec<[u8; 32]> = combined.keys().copied().filter(|hash| !self.proofs.contains_key(hash)).collect();
+        let candidates: Vec<[u8; 32]> = combined.keys().copied()
+            .filter(|hash| !self.proofs.contains_key(hash)).collect();
         for hash in &candidates {
             if !verify_semantic_proof(*hash, &combined, rules, &self.trusted_authorities, &mut BTreeSet::new()) {
                 return Err(CompileError::InvalidProof("incoming proof DAG failed independent verification".into()));
             }
         }
-        let mut imported = 0;
-        for hash in candidates {
-            let proof = combined.get(&hash).expect("verified candidate exists").clone();
+        Ok(candidates.into_iter().map(|hash| combined.get(&hash).expect("verified candidate exists").clone()).collect())
+    }
+
+    /// Atomically import a peer proof DAG after read-only independent verification.
+    pub fn import_peer_proofs(&mut self, incoming: Vec<Proof>, rules: &[Rule]) -> Result<usize, CompileError> {
+        let accepted = self.validate_peer_proofs(incoming, rules)?;
+        let imported = accepted.len();
+        for proof in accepted {
+            let hash = proof.hash;
             self.facts.entry(proof.fact.clone()).or_default().insert(hash);
             self.pending_delta.insert(proof.fact.clone());
             self.proofs.insert(hash, proof);
-            imported += 1;
         }
         Ok(imported)
     }
