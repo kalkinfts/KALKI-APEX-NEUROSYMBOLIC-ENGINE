@@ -608,6 +608,69 @@ pub fn inventory_root(digests: &BTreeSet<[u8; 32]>) -> [u8; 32] {
 mod tests {
     use super::*;
     use crate::identity::{peer_node_id, FrameBody, HlcTimestamp};
+    #[tokio::test]
+    async fn quic_mtls_certificate_binding_and_signed_frame_roundtrip() {
+        use crate::identity::{CertificateBinding, PeerKeyring, SignedFrame};
+        use ed25519_dalek::SigningKey;
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+        use rustls::RootCertStore;
+        use std::time::Duration;
+
+        let server_cert = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+        let client_cert = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+        let server_der: CertificateDer<'static> = server_cert.cert.der().clone();
+        let client_der: CertificateDer<'static> = client_cert.cert.der().clone();
+        let server_key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(server_cert.key_pair.serialize_der()));
+        let client_key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(client_cert.key_pair.serialize_der()));
+
+        let mut server_roots = RootCertStore::empty();
+        server_roots.add(client_der.clone()).unwrap();
+        let mut client_roots = RootCertStore::empty();
+        client_roots.add(server_der.clone()).unwrap();
+
+        let server_ep = server_endpoint(
+            "127.0.0.1:0".parse().unwrap(), vec![server_der.clone()], server_key, server_roots,
+        ).unwrap();
+        let client_ep = client_endpoint(
+            "127.0.0.1:0".parse().unwrap(), client_roots, vec![client_der.clone()], client_key,
+        ).unwrap();
+        let server_addr = server_ep.local_addr().unwrap();
+
+        let server_signing = SigningKey::from_bytes(&[31; 32]);
+        let client_signing = SigningKey::from_bytes(&[32; 32]);
+        let server_binding = CertificateBinding::sign(11, 1, server_der.as_ref(), &server_signing).unwrap();
+        let client_binding = CertificateBinding::sign(22, 1, client_der.as_ref(), &client_signing).unwrap();
+        let mut server_keyring = PeerKeyring::default();
+        server_keyring.register_peer(22, 1, client_signing.verifying_key()).unwrap();
+        let mut client_keyring = PeerKeyring::default();
+        client_keyring.register_peer(11, 1, server_signing.verifying_key()).unwrap();
+
+        let server_task = tokio::spawn(async move {
+            let (connection, peer_id, epoch) =
+                accept_authenticated_peer_any(&server_ep, &server_binding, &mut server_keyring).await?;
+            let mut budget = ReplicationBudget::default();
+            let received = receive_signed_frame(&connection, &mut server_keyring, &mut budget).await?;
+            Ok::<_, anyhow::Error>((peer_id, epoch, received.payload))
+        });
+
+        let connection = connect_authenticated_peer(
+            &client_ep, server_addr, "localhost", &client_binding, 11, 1, &mut client_keyring,
+        ).await.unwrap();
+        let frame = SignedFrame::sign(FrameBody {
+            protocol: crate::PROTOCOL_ID, peer_id: 22, key_epoch: 1, nonce: 1,
+            timestamp: HlcTimestamp { wall_time_ms: 1, logical_counter: 0, node_id: peer_node_id(22) },
+            previous_digest: [0; 32], payload: b"authenticated-quic-frame".to_vec(),
+        }, &client_signing).unwrap();
+        let mut send_budget = ReplicationBudget::default();
+        send_signed_frame(&connection, &frame, &mut send_budget).await.unwrap();
+
+        let (peer_id, epoch, payload) = tokio::time::timeout(Duration::from_secs(10), server_task)
+            .await.unwrap().unwrap().unwrap();
+        assert_eq!((peer_id, epoch), (22, 1));
+        assert_eq!(payload, b"authenticated-quic-frame");
+        connection.close(0_u32.into(), b"test complete");
+    }
+
     #[test]
     fn durable_ingress_persists_partitioned_provenance_and_recovers_state() {
         use crate::identity::{PeerKeyring, SignedFrame};
