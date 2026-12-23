@@ -1,0 +1,12 @@
+[package]
+name = "kalki-zkvm-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1.0"
+serde_json = "1.0"
+risc0-zkvm = { version = "3.2.0", features = ["prove"] }
+kalki-zkvm-core = { path = "../core" }
+kalki-risc0-methods = { path = "../methods" }
