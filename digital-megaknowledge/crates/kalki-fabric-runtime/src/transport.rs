@@ -15,7 +15,7 @@ pub const MAX_SYNC_FRAME_BYTES: usize = 1_048_576;
 // claim post-quantum key exchange; that requires a separately validated provider.
 #[allow(deprecated)]
 fn portable_crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
-    portable_crypto_provider()
+    Arc::new(rustls::crypto::ring::default_provider())
 }
 
 pub const MAX_SIGNED_FRAME_BYTES: usize = 262_144 + 2_048;
