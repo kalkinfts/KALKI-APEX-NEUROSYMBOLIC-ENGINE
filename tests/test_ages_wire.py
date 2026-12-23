@@ -132,6 +132,8 @@ def test_encoder_falls_back_when_delta_varints_expand_indices():
     )
     encoded = encode_air_packet(packet, b"0123456789abcdef-secret")
     assert _HEADER.unpack_from(encoded)[1] == 1
-    decoded = decode_air_packet(encoded, b"0123456789abcdef-secret")
+    decoded = decode_air_packet(
+        encoded, b"0123456789abcdef-secret", max_dimension=4_000_000_000
+    )
     np.testing.assert_array_equal(decoded.indices, packet.indices)
     np.testing.assert_array_equal(decoded.values, packet.values)
