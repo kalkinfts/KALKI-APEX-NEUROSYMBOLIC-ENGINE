@@ -551,19 +551,6 @@ impl HotStuff2Core {
         Ok(())
     }
 
-    pub fn advance_view(
-        &mut self,
-        tc: &TimeoutCertificate,
-        wal: &mut ConsensusWal,
-    ) -> Result<(), ConsensusError> {
-        tc.verify(&self.validators)?;
-        if tc.target_view <= self.state.current_view { return Ok(()); }
-        wal.append(&WalRecord::ViewAdvanced(tc.target_view))
-            .map_err(|e| ConsensusError::Wal(e.to_string()))?;
-        self.state.current_view = tc.target_view;
-        Ok(())
-    }
-
     /// Commit a parent only when a valid two-phase certificate is carried
     /// by a signed proposal in a later view. A bare certificate is not enough.
     pub fn commit_parent_from_proposal(
@@ -721,7 +708,7 @@ mod tests {
         let records = ConsensusWal::recover_records(&path).unwrap();
         assert!(matches!(records.first(), Some(WalRecord::Locked(_))));
         let mut recovered = HotStuff2Core::recover(0, set, &records, |_| true, |_,_,_| true).unwrap();
-        assert_eq!(recovered.state.locked_qc.unwrap().block_hash, [1;32]);
+        assert_eq!(recovered.state.locked_qc.as_ref().unwrap().block_hash, [1;32]);
         assert_eq!(recovered.vote_prepare(&proposal, &keys[0], &mut wal, |_| true, |_,_,_| true), Err(ConsensusError::DoubleVote));
     }
 
