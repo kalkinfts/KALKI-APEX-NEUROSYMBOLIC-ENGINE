@@ -1,0 +1,14 @@
+[workspace]
+resolver = "2"
+members = ["core", "methods", "host"]
+exclude = ["methods/guest"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+risc0-zkvm = "3.2.0"
+kalki-zkvm-core = { path = "core" }
