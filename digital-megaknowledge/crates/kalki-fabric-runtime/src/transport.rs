@@ -8,6 +8,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use crate::identity::{CertificateBinding, IdentityError, PeerKeyring, SignedFrame};
 use crate::rules::{PcasEngine, Proof, Rule};
 use crate::wal::FileWal;
+use kalki_partitioned_ledger::{ActorEvent, PartitionedLedger};
 use std::{collections::BTreeSet, net::SocketAddr, sync::Arc};
 
 const ALPN: &[u8] = b"kalki/01101983/1";
@@ -456,6 +457,57 @@ pub fn apply_committed_provenance(
         anyhow::anyhow!("independent provenance verification rejected peer batch: {error}"))
 }
 
+/// Validate the complete proof DAG first, persist the accepted records to the
+/// per-peer redb actor stream, and only then mutate the in-memory knowledge state.
+/// The outer FileWal remains the CRC32C-framed authenticated ingress journal.
+pub fn persist_committed_provenance(
+    committed: &AuthenticatedFrame,
+    engine: &mut PcasEngine,
+    rules: &[Rule],
+    ledger: &PartitionedLedger,
+) -> Result<(Option<ActorEvent>, usize)> {
+    let batch: ProvenanceBatch = committed.decode_payload()?;
+    batch.validate()?;
+    let accepted = engine.validate_peer_proofs(batch.proofs, rules)
+        .map_err(|error| anyhow::anyhow!("independent provenance verification rejected peer batch: {error}"))?;
+    if accepted.is_empty() { return Ok((None, 0)); }
+
+    let durable_batch = ProvenanceBatch { protocol: crate::PROTOCOL_ID, proofs: accepted.clone() };
+    let payload = postcard::to_allocvec(&durable_batch).context("encode validated provenance batch")?;
+    let actor = format!("peer-{}", committed.peer_id);
+    let event = ledger.append(&actor, &payload).context("append verified proof batch to per-peer durable stream")?;
+
+    // Re-verification is deterministic and read-only validation above guarantees
+    // this import cannot reject unless local state was concurrently mutated.
+    let imported = engine.import_peer_proofs(accepted, rules)
+        .map_err(|error| anyhow::anyhow!("durable proof batch could not be applied to local state: {error}"))?;
+    Ok((Some(event), imported))
+}
+
+/// Rebuild an in-memory Datalog state from the durable actor stream. read_range
+/// verifies actor sequence and BLAKE3 predecessor links before each proof batch
+/// is independently re-verified against the receiver's trust policy and rules.
+pub fn replay_provenance_range(
+    ledger: &PartitionedLedger,
+    actor: &str,
+    first_sequence: u64,
+    last_sequence: u64,
+    engine: &mut PcasEngine,
+    rules: &[Rule],
+) -> Result<usize> {
+    let events = ledger.read_range(actor, first_sequence, last_sequence)
+        .context("verify durable provenance actor range")?;
+    let mut imported = 0;
+    for event in events {
+        let batch: ProvenanceBatch = postcard::from_bytes(&event.payload)
+            .context("decode durable provenance batch")?;
+        batch.validate()?;
+        imported += engine.import_peer_proofs(batch.proofs, rules)
+            .map_err(|error| anyhow::anyhow!("replayed provenance failed independent verification: {error}"))?;
+    }
+    Ok(imported)
+}
+
 /// End-to-end ingress: authenticated QUIC frame -> bounded receive -> durable
 /// WAL commit -> independent Datalog verification -> state transition.
 pub async fn receive_commit_and_apply_provenance(
@@ -469,6 +521,23 @@ pub async fn receive_commit_and_apply_provenance(
     let (offset, committed) = receive_and_commit(connection, keyring, budget, wal).await?;
     let imported = apply_committed_provenance(&committed, engine, rules)?;
     Ok((offset, imported))
+}
+
+/// Full durable ingress path: QUIC authentication -> CRC32C WAL commit ->
+/// independent proof verification -> per-peer BLAKE3-chained ledger commit ->
+/// in-memory state transition.
+pub async fn receive_commit_and_persist_provenance(
+    connection: &quinn::Connection,
+    keyring: &mut PeerKeyring,
+    budget: &mut ReplicationBudget,
+    wal: &mut FileWal,
+    engine: &mut PcasEngine,
+    rules: &[Rule],
+    ledger: &PartitionedLedger,
+) -> Result<(u64, Option<ActorEvent>, usize)> {
+    let (offset, committed) = receive_and_commit(connection, keyring, budget, wal).await?;
+    let (event, imported) = persist_committed_provenance(&committed, engine, rules, ledger)?;
+    Ok((offset, event, imported))
 }
 
 /// Bounded deterministic inventory delta. This is a sorted digest-set protocol,
