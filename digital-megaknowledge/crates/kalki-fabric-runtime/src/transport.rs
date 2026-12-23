@@ -97,6 +97,38 @@ pub async fn connect_authenticated_peer(
     Ok(connection)
 }
 
+/// Accept and authenticate the next allowlisted peer without requiring the
+/// supervisor to predict which peer will connect first. The signed binding
+/// supplies the peer ID/epoch; PeerKeyring remains the authority gate.
+pub async fn accept_authenticated_peer_any(
+    endpoint: &quinn::Endpoint,
+    local_binding: &CertificateBinding,
+    keyring: &mut PeerKeyring,
+) -> Result<(quinn::Connection, u64, u64)> {
+    let connection = accept_peer(endpoint).await?;
+    let authentication = async {
+        let ((), remote_binding) = tokio::try_join!(
+            send_certificate_binding(&connection, local_binding),
+            receive_certificate_binding(&connection)
+        )?;
+        let peer_id = remote_binding.peer_id;
+        let epoch = remote_binding.key_epoch;
+        let leaf = peer_leaf_certificate_der(&connection)?;
+        remote_binding.verify(peer_id, epoch, &leaf, keyring)
+            .map_err(|e: IdentityError| anyhow::anyhow!("Ed25519 certificate binding rejected: {e}"))?;
+        keyring.bind_peer_certificate(&remote_binding, &leaf)
+            .map_err(|e| anyhow::anyhow!("could not persist authenticated TLS leaf pin: {e}"))?;
+        Ok::<(u64, u64), anyhow::Error>((peer_id, epoch))
+    }.await;
+    match authentication {
+        Ok((peer_id, epoch)) => Ok((connection, peer_id, epoch)),
+        Err(error) => {
+            connection.close(0_u32.into(), b"peer certificate binding rejected");
+            Err(error)
+        }
+    }
+}
+
 pub async fn accept_authenticated_peer(
     endpoint: &quinn::Endpoint,
     local_binding: &CertificateBinding,
@@ -104,8 +136,10 @@ pub async fn accept_authenticated_peer(
     expected_epoch: u64,
     keyring: &mut PeerKeyring,
 ) -> Result<quinn::Connection> {
-    let connection = accept_peer(endpoint).await?;
-    authenticate_quic_peer(&connection, local_binding, expected_peer_id, expected_epoch, keyring).await?;
+    let (connection, peer_id, epoch) =
+        accept_authenticated_peer_any(endpoint, local_binding, keyring).await?;
+    ensure!(peer_id == expected_peer_id && epoch == expected_epoch,
+        "authenticated peer identity did not match expected peer/epoch");
     Ok(connection)
 }
 
