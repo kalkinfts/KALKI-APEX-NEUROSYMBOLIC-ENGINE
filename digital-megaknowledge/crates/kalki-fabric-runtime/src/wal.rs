@@ -511,6 +511,21 @@ mod tests {
     }
 
     #[test]
+    fn rejects_noncanonical_signed_frame_before_wal_mutation() {
+        let key = SigningKey::from_bytes(&[13; 32]);
+        let p = path("noncanonical");
+        let mut ring = keyring(&key);
+        let (mut wal, _) = FileWal::open_and_recover(&p, &mut ring).unwrap();
+        let mut bytes = signed(&key, 1, b"canonical");
+        bytes.push(0);
+        assert!(wal.append_signed(&bytes, &mut ring).is_err());
+        assert_eq!(wal.valid_offset(), 0);
+        drop(wal);
+        assert_eq!(fs::metadata(&p).unwrap().len(), 0);
+        let _ = fs::remove_file(p);
+    }
+
+    #[test]
     fn signed_snapshot_compacts_wal_and_restores_replay_watermark() {
         use crate::snapshot::{SnapshotBody, SignedSnapshot};
         let key = SigningKey::from_bytes(&[14; 32]);
