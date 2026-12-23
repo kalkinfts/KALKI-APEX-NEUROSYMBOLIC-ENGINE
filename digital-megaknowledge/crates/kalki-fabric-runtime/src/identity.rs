@@ -74,6 +74,20 @@ impl SignedKeyRotation {
     }
 }
 
+pub fn encode_rotation_control(rotation: &SignedKeyRotation) -> Result<Vec<u8>, postcard::Error> {
+    let encoded = postcard::to_allocvec(rotation)?;
+    let mut payload = Vec::with_capacity(ROTATION_CONTROL_PREFIX.len() + encoded.len());
+    payload.extend_from_slice(ROTATION_CONTROL_PREFIX);
+    payload.extend_from_slice(&encoded);
+    Ok(payload)
+}
+
+pub fn decode_rotation_control(payload: &[u8]) -> Result<Option<SignedKeyRotation>, IdentityError> {
+    if !payload.starts_with(ROTATION_CONTROL_PREFIX) { return Ok(None); }
+    postcard::from_bytes(&payload[ROTATION_CONTROL_PREFIX.len()..])
+        .map(Some).map_err(|_| IdentityError::Encoding)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IdentityError {
     UnknownPeer, WrongProtocol, WrongEpoch, BadSignature, Replay, InvalidRotation,
@@ -120,23 +134,31 @@ impl PeerKeyring {
         Ok(digest)
     }
 
-    /// A rotation must be authorized by the currently active key, advance the
-    /// epoch and nonce, and bind the replacement public key into the signature.
-    pub fn rotate(&mut self, rotation: &SignedKeyRotation) -> Result<(), IdentityError> {
+    /// Validate an old-key-authorized epoch transition without mutating state.
+    pub fn validate_rotation(&self, rotation: &SignedKeyRotation) -> Result<(), IdentityError> {
         let b = &rotation.body;
         if b.protocol != crate::PROTOCOL_ID { return Err(IdentityError::WrongProtocol); }
-        let peer = self.peers.get_mut(&b.peer_id).ok_or(IdentityError::UnknownPeer)?;
+        let peer = self.peers.get(&b.peer_id).ok_or(IdentityError::UnknownPeer)?;
         if b.old_epoch != peer.active_epoch || b.new_epoch <= b.old_epoch
-            || b.activation_nonce <= peer.last_nonce { return Err(IdentityError::InvalidRotation); }
+            || b.activation_nonce < peer.last_nonce { return Err(IdentityError::InvalidRotation); }
         let old_key = peer.keys.get(&peer.active_epoch).ok_or(IdentityError::WrongEpoch)?;
-        let mut bytes = b"KALKI-01101983-KEY-ROTATION-V1\0".to_vec();
+        let mut bytes = b"KALKI-01101983-KEY-ROTATION-V1\\0".to_vec();
         bytes.extend_from_slice(&postcard::to_allocvec(b).map_err(|_| IdentityError::Encoding)?);
         let signature = Signature::from_slice(&rotation.signature).map_err(|_| IdentityError::BadSignature)?;
         old_key.verify(&bytes, &signature).map_err(|_| IdentityError::BadSignature)?;
+        VerifyingKey::from_bytes(&b.new_public_key).map_err(|_| IdentityError::InvalidRotation)?;
+        Ok(())
+    }
+
+    /// Apply a rotation after its signed control frame has been durably committed.
+    pub fn rotate(&mut self, rotation: &SignedKeyRotation) -> Result<(), IdentityError> {
+        self.validate_rotation(rotation)?;
+        let b = &rotation.body;
+        let peer = self.peers.get_mut(&b.peer_id).ok_or(IdentityError::UnknownPeer)?;
         let new_key = VerifyingKey::from_bytes(&b.new_public_key).map_err(|_| IdentityError::InvalidRotation)?;
         peer.keys.insert(b.new_epoch, new_key);
         peer.active_epoch = b.new_epoch;
-        peer.last_nonce = b.activation_nonce;
+        peer.last_nonce = peer.last_nonce.max(b.activation_nonce);
         Ok(())
     }
 
