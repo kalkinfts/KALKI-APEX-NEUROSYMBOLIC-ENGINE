@@ -59,25 +59,6 @@ impl SignedFrame {
         anyhow::ensure!(frame.unsigned.payload.len()<=MAX_FRAME_BYTES,"payload exceeds maximum");
         Ok(frame)
     }
-    #[tokio::test]
-    async fn quic_server_rejects_client_certificate_from_untrusted_ca() {
-        let directory=tempdir().unwrap();
-        let server_dir=directory.path().join("server");
-        let client_dir=directory.path().join("client");
-        std::fs::create_dir_all(&server_dir).unwrap();
-        std::fs::create_dir_all(&client_dir).unwrap();
-        let (server_identity,_)=test_identity(&server_dir);
-        let (mut client_identity,_)=test_identity(&client_dir);
-        // The client trusts the server CA, but its own certificate belongs to a different CA.
-        client_identity.trusted_ca=server_identity.trusted_ca.clone();
-        let server=Arc::new(server_endpoint("127.0.0.1:0".parse().unwrap(),&server_identity).unwrap());
-        let address=server.local_addr().unwrap();
-        let server_task=tokio::spawn(async move { accept(&server).await });
-        let client=client_endpoint("127.0.0.1:0".parse().unwrap(),&client_identity).unwrap();
-        assert!(connect(&client,address,"localhost").await.is_err());
-        assert!(server_task.await.unwrap().is_err());
-    }
-
 }
 fn signing_bytes(frame:&UnsignedFrame)->Result<Vec<u8>> {
     let mut out=FRAME_DOMAIN.to_vec(); out.extend_from_slice(&postcard::to_allocvec(frame)?); Ok(out)
@@ -335,4 +316,23 @@ mod quic_mtls_tests {
         assert_eq!(received,frame);
         received.verify(55,&signing.verifying_key()).unwrap();
     }
+    #[tokio::test]
+    async fn quic_server_rejects_client_certificate_from_untrusted_ca() {
+        let directory=tempdir().unwrap();
+        let server_dir=directory.path().join("server");
+        let client_dir=directory.path().join("client");
+        std::fs::create_dir_all(&server_dir).unwrap();
+        std::fs::create_dir_all(&client_dir).unwrap();
+        let (server_identity,_)=test_identity(&server_dir);
+        let (mut client_identity,_)=test_identity(&client_dir);
+        // The client trusts the server CA, but its own certificate belongs to a different CA.
+        client_identity.trusted_ca=server_identity.trusted_ca.clone();
+        let server=Arc::new(server_endpoint("127.0.0.1:0".parse().unwrap(),&server_identity).unwrap());
+        let address=server.local_addr().unwrap();
+        let server_task=tokio::spawn(async move { accept(&server).await });
+        let client=client_endpoint("127.0.0.1:0".parse().unwrap(),&client_identity).unwrap();
+        assert!(connect(&client,address,"localhost").await.is_err());
+        assert!(server_task.await.unwrap().is_err());
+    }
+
 }
