@@ -712,7 +712,7 @@ impl HotStuff2Core {
         if height != self.state.committed_height + 1 || proof.prepare_qc.block_hash != proposal.parent_hash {
             return Err(ConsensusError::InvalidCertificate);
         }
-        wal.append(&WalRecord::Committed(proposal.clone()))
+        wal.append(&WalRecord::Committed(Box::new(proposal.clone())))
             .map_err(|e| ConsensusError::Wal(e.to_string()))?;
         self.state.committed_height = height;
         self.state.committed_hash = proof.prepare_qc.block_hash;
