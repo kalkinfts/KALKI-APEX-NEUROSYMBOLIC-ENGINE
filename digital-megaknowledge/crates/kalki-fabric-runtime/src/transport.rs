@@ -11,6 +11,40 @@ use std::{collections::BTreeSet, net::SocketAddr, sync::Arc};
 const ALPN: &[u8] = b"kalki/01101983/1";
 pub const MAX_SYNC_FRAME_BYTES: usize = 1_048_576;
 pub const MAX_SIGNED_FRAME_BYTES: usize = 262_144 + 2_048;
+pub const MAX_SESSION_FRAMES: u32 = 4_096;
+pub const MAX_SESSION_BYTES: usize = 16 * 1024 * 1024;
+
+/// Per-connection replication budget. Callers keep one instance for the
+/// lifetime of a peer session; exhaustion is a hard admission failure.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplicationBudget {
+    frames_remaining: u32,
+    bytes_remaining: usize,
+}
+
+impl Default for ReplicationBudget {
+    fn default() -> Self {
+        Self { frames_remaining: MAX_SESSION_FRAMES, bytes_remaining: MAX_SESSION_BYTES }
+    }
+}
+
+impl ReplicationBudget {
+    pub fn new(max_frames: u32, max_bytes: usize) -> Result<Self> {
+        ensure!(max_frames > 0 && max_frames <= MAX_SESSION_FRAMES, "invalid session frame budget");
+        ensure!(max_bytes > 0 && max_bytes <= MAX_SESSION_BYTES, "invalid session byte budget");
+        Ok(Self { frames_remaining: max_frames, bytes_remaining: max_bytes })
+    }
+
+    pub fn admit(&mut self, frame_bytes: usize) -> Result<()> {
+        ensure!(self.frames_remaining > 0, "replication frame budget exhausted");
+        ensure!(frame_bytes <= self.bytes_remaining, "replication byte budget exhausted");
+        self.frames_remaining -= 1;
+        self.bytes_remaining -= frame_bytes;
+        Ok(())
+    }
+
+    pub fn remaining(&self) -> (u32, usize) { (self.frames_remaining, self.bytes_remaining) }
+}
 
 /// A frame whose Ed25519 identity, epoch and nonce were verified before
 /// callers are allowed to decode its application payload.
@@ -124,6 +158,23 @@ pub fn client_endpoint(
     Ok(endpoint)
 }
 
+/// Complete a QUIC client handshake. TLS certificate validation and ALPN
+/// negotiation are enforced by the endpoint configuration.
+pub async fn connect_peer(
+    endpoint: &Endpoint,
+    remote: SocketAddr,
+    server_name: &str,
+) -> Result<quinn::Connection> {
+    endpoint.connect(remote, server_name).context("start QUIC peer connection")?
+        .await.context("complete QUIC peer handshake")
+}
+
+/// Accept the next inbound mutual-TLS QUIC connection.
+pub async fn accept_peer(endpoint: &Endpoint) -> Result<quinn::Connection> {
+    let incoming = endpoint.accept().await.context("QUIC endpoint is closed")?;
+    incoming.await.context("complete inbound QUIC handshake")
+}
+
 /// Send an Ed25519-signed application frame over a bounded QUIC uni stream.
 pub async fn send_signed_frame(connection: &quinn::Connection, frame: &SignedFrame) -> Result<()> {
     let bytes = encode_signed_frame(frame)?;
@@ -139,10 +190,15 @@ pub async fn send_signed_frame(connection: &quinn::Connection, frame: &SignedFra
 pub async fn receive_signed_frame(
     connection: &quinn::Connection,
     keyring: &mut PeerKeyring,
+    budget: &mut ReplicationBudget,
 ) -> Result<AuthenticatedFrame> {
+    ensure!(budget.frames_remaining > 0 && budget.bytes_remaining > 0,
+        "replication session budget exhausted");
+    let limit = MAX_SIGNED_FRAME_BYTES.min(budget.bytes_remaining);
     let mut stream = connection.accept_uni().await.context("accept authenticated QUIC stream")?;
-    let bytes = stream.read_to_end(MAX_SIGNED_FRAME_BYTES).await
+    let bytes = stream.read_to_end(limit).await
         .context("read bounded authenticated frame")?;
+    budget.admit(bytes.len())?;
     authenticate_signed_frame(&bytes, keyring)
 }
 
@@ -232,6 +288,16 @@ mod tests {
         assert!(authenticate_signed_frame(&bytes, &mut PeerKeyring::default()).is_err());
         assert!(authenticate_signed_frame(&vec![0; MAX_SIGNED_FRAME_BYTES + 1],
             &mut PeerKeyring::default()).is_err());
+    }
+
+    #[test]
+    fn replication_budget_is_bounded_by_frames_and_bytes() {
+        let mut budget = ReplicationBudget::new(2, 100).unwrap();
+        budget.admit(60).unwrap();
+        assert_eq!(budget.remaining(), (1, 40));
+        assert!(budget.admit(41).is_err());
+        budget.admit(40).unwrap();
+        assert!(budget.admit(0).is_err());
     }
 
     #[test]
