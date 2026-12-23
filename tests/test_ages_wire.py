@@ -126,9 +126,9 @@ def test_encoder_falls_back_when_delta_varints_expand_indices():
     packet = make_packet()
     packet = replace(
         packet,
-        dimension=1_000_000,
-        indices=np.array([1, 999_999], dtype=np.int64),
-        values=np.array([1.0, -1.0], dtype=np.float16),
+        dimension=4_000_000_000,
+        indices=np.array([0, 1_000_000_000, 2_000_000_000, 3_000_000_000], dtype=np.int64),
+        values=np.array([1.0, -1.0, 0.5, -0.5], dtype=np.float16),
     )
     encoded = encode_air_packet(packet, b"0123456789abcdef-secret")
     assert _HEADER.unpack_from(encoded)[1] == 1
