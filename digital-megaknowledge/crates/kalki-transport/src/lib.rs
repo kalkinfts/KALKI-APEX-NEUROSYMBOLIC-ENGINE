@@ -85,7 +85,7 @@ impl DurableEpochReplay {
     /// The callback must durably append (fsync) the frame to the partition WAL.
     /// If it fails, the replay transaction is dropped and the sequence remains retryable.
     pub fn accept_with<F>(&self,frame:&SignedFrame,persist:F)->Result<()>
-    where F:FnOnce()->Result<()> {
+    where F:FnOnce()->std::result::Result<(),E>, E:std::error::Error + Send + Sync + 'static {
         anyhow::ensure!(frame.epoch()==self.current_epoch,"frame epoch is stale or from the future");
         let key=self.trusted_peers.get(&frame.peer_id()).context("unknown peer")?;
         frame.verify(frame.peer_id(),key)?;
@@ -97,7 +97,7 @@ impl DurableEpochReplay {
             let next=advance_replay_window(previous,frame.sequence())?;
             // WAL durability precedes replay-watermark commit. If the process
             // dies after this append, recovery replays the WAL to rebuild state.
-            persist()?;
+            persist().map_err(anyhow::Error::new)?;
             let encoded=encode_replay_state(next);
             table.insert(table_key.as_str(),encoded.as_slice())?;
         }
