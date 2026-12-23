@@ -35,7 +35,7 @@ impl MmrProof {
             return false;
         }
         let mut current = self.leaf_hash;
-        let mut local_index = match mountain_leaf_start(&self.peaks, self.mountain_index) {
+        let local_index = match mountain_leaf_start(&self.peaks, self.mountain_index) {
             Some(start) if self.leaf_index >= start => self.leaf_index - start,
             _ => return false,
         };
@@ -102,8 +102,10 @@ impl MerkleMountainRange {
         {
             let mut nodes = tx.open_table(NODES)?;
             let mut meta_table = tx.open_table(META)?;
-            let raw = meta_table.get(&META_KEY)?.context("MMR metadata missing")?;
-            let (count, mut peaks) = decode_meta(raw.value())?;
+            let (count, mut peaks) = {
+                let raw = meta_table.get(&META_KEY)?.context("MMR metadata missing")?;
+                decode_meta(raw.value())?
+            };
             anyhow::ensure!(count < u64::MAX / 2, "MMR leaf count exhausted");
             let leaf_position = mmr_size(count)?;
             let mut current = hash_leaf(value);
