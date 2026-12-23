@@ -65,6 +65,6 @@ mod tests {
         assert_eq!(pm.current_view(),2);
         assert_eq!(pm.timeout_for_view(2),200);
         drop(wal);
-        assert_eq!(fs::read(path).unwrap().len()>0,true);
+        assert!(!fs::read(path).unwrap().is_empty());
     }
 }
