@@ -21,6 +21,7 @@ pub enum WalRecord {
     Locked(QuorumCertificate),
     HighQc(QuorumCertificate),
     ViewAdvanced(crate::TimeoutCertificate),
+    EpochSynchronized(crate::EpochSyncCertificate),
     Committed(crate::StateTransitionProposal),
 }
 
