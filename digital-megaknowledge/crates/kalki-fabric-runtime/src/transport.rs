@@ -6,6 +6,7 @@ use quinn::{ClientConfig, Endpoint, ServerConfig, TransportConfig};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use crate::identity::{peer_node_id, HlcTimestamp, IdentityError, PeerKeyring, SignedFrame};
+use crate::wal::FileWal;
 use std::{collections::BTreeSet, net::SocketAddr, sync::Arc};
 
 const ALPN: &[u8] = b"kalki/01101983/1";
@@ -49,43 +50,77 @@ impl ReplicationBudget {
 /// A frame whose Ed25519 identity, epoch and nonce were verified before
 /// callers are allowed to decode its application payload.
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerifiedFrame {
+    pub peer_id: u64,
+    pub key_epoch: u64,
+    pub nonce: u64,
+    pub digest: [u8; 32],
+    payload: Vec<u8>,
+    wire_bytes: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuthenticatedFrame {
     pub peer_id: u64,
     pub key_epoch: u64,
     pub nonce: u64,
     pub digest: [u8; 32],
     payload: Vec<u8>,
-    pub(crate) wire_bytes: Vec<u8>,
+    wire_bytes: Vec<u8>,
 }
 
-impl AuthenticatedFrame {
-    pub fn decode_payload<T: DeserializeOwned + Serialize>(&self) -> Result<T> {
-        let value: T = postcard::from_bytes(&self.payload).context("decode authenticated application payload")?;
-        let canonical = postcard::to_allocvec(&value).context("re-encode authenticated payload")?;
-        ensure!(canonical == self.payload, "non-canonical authenticated payload encoding");
-        Ok(value)
-    }
-
-    pub fn payload_bytes(&self) -> &[u8] { &self.payload }
+macro_rules! frame_payload_accessors {
+    ($ty:ty) => {
+        impl $ty {
+            pub fn decode_payload<T: DeserializeOwned + Serialize>(&self) -> Result<T> {
+                let value: T = postcard::from_bytes(&self.payload)
+                    .context("decode authenticated application payload")?;
+                let canonical = postcard::to_allocvec(&value).context("re-encode authenticated payload")?;
+                ensure!(canonical == self.payload, "non-canonical authenticated payload encoding");
+                Ok(value)
+            }
+            pub fn payload_bytes(&self) -> &[u8] { &self.payload }
+            pub fn wire_bytes(&self) -> &[u8] { &self.wire_bytes }
+        }
+    };
 }
+frame_payload_accessors!(VerifiedFrame);
+frame_payload_accessors!(AuthenticatedFrame);
 
-/// Decode only the bounded signed envelope, verify the registered Ed25519
-/// peer key and monotonic nonce, and return opaque payload bytes. Do not parse
-/// application data before this function succeeds.
-pub fn authenticate_signed_frame(bytes: &[u8], keyring: &mut PeerKeyring) -> Result<AuthenticatedFrame> {
+fn decode_signed_envelope(bytes: &[u8]) -> Result<SignedFrame> {
     ensure!(bytes.len() <= MAX_SIGNED_FRAME_BYTES, "signed frame exceeds byte budget");
     let frame: SignedFrame = postcard::from_bytes(bytes).context("decode signed frame envelope")?;
     let canonical = postcard::to_allocvec(&frame).context("re-encode signed frame")?;
     ensure!(canonical.as_slice() == bytes, "non-canonical signed frame encoding");
     ensure!(frame.body.payload.len() <= 256 * 1024, "signed payload exceeds byte budget");
+    Ok(frame)
+}
+
+/// Verify peer authorization without advancing the durable replay watermark.
+/// The resulting frame must be committed through FileWal before it is treated
+/// as accepted state.
+pub fn verify_signed_frame(bytes: &[u8], keyring: &PeerKeyring) -> Result<VerifiedFrame> {
+    let frame = decode_signed_envelope(bytes)?;
+    keyring.validate_frame(&frame)
+        .map_err(|e: IdentityError| anyhow::anyhow!("application peer authentication failed: {e}"))?;
+    let digest = frame.digest().map_err(|e|
+        anyhow::anyhow!("signed frame digest failed: {e}"))?;
+    Ok(VerifiedFrame {
+        peer_id: frame.body.peer_id, key_epoch: frame.body.key_epoch,
+        nonce: frame.body.nonce, digest, payload: frame.body.payload,
+        wire_bytes: bytes.to_vec(),
+    })
+}
+
+/// Advance replay state only after a durable WAL record has been recovered or
+/// committed. Recovery uses this path after CRC32C validation.
+pub fn authenticate_signed_frame(bytes: &[u8], keyring: &mut PeerKeyring) -> Result<AuthenticatedFrame> {
+    let frame = decode_signed_envelope(bytes)?;
     let digest = keyring.authenticate_frame(&frame)
         .map_err(|e: IdentityError| anyhow::anyhow!("application peer authentication failed: {e}"))?;
     Ok(AuthenticatedFrame {
-        peer_id: frame.body.peer_id,
-        key_epoch: frame.body.key_epoch,
-        nonce: frame.body.nonce,
-        digest,
-        payload: frame.body.payload,
+        peer_id: frame.body.peer_id, key_epoch: frame.body.key_epoch,
+        nonce: frame.body.nonce, digest, payload: frame.body.payload,
         wire_bytes: bytes.to_vec(),
     })
 }
@@ -201,7 +236,7 @@ pub async fn receive_signed_frame(
     connection: &quinn::Connection,
     keyring: &mut PeerKeyring,
     budget: &mut ReplicationBudget,
-) -> Result<AuthenticatedFrame> {
+) -> Result<VerifiedFrame> {
     ensure!(budget.frames_remaining > 0 && budget.bytes_remaining > 0,
         "replication session budget exhausted");
     let limit = MAX_SIGNED_FRAME_BYTES.min(budget.bytes_remaining);
@@ -209,11 +244,28 @@ pub async fn receive_signed_frame(
     let bytes = stream.read_to_end(limit).await
         .context("read bounded authenticated frame")?;
     budget.admit(bytes.len())?;
-    authenticate_signed_frame(&bytes, keyring)
+    verify_signed_frame(&bytes, keyring)
+}
+
+/// Receive a QUIC frame and durably append it before returning an accepted frame.
+pub async fn receive_and_commit(
+    connection: &quinn::Connection,
+    keyring: &mut PeerKeyring,
+    budget: &mut ReplicationBudget,
+    wal: &mut FileWal,
+) -> Result<(u64, AuthenticatedFrame)> {
+    let verified = receive_signed_frame(connection, keyring, budget).await?;
+    wal.append_verified(&verified, keyring).context("commit authenticated peer frame to WAL")
 }
 
 /// Decode an application sync payload only after its signed frame has passed
 /// peer allowlist, epoch, signature and nonce checks.
+pub fn decode_verified_sync_frame(verified: &VerifiedFrame) -> Result<SyncFrame> {
+    let frame: SyncFrame = verified.decode_payload()?;
+    frame.validate()?;
+    Ok(frame)
+}
+
 pub fn decode_authenticated_sync_frame(authenticated: &AuthenticatedFrame) -> Result<SyncFrame> {
     let frame: SyncFrame = authenticated.decode_payload()?;
     frame.validate()?;
@@ -248,6 +300,25 @@ mod tests {
         let remote = BTreeSet::from([b]);
         assert_eq!(missing_digests(&local, &remote, 1), vec![a]);
         assert_eq!(inventory_root(&local), inventory_root(&BTreeSet::from([c, a, b])));
+    }
+
+    #[test]
+    fn verify_does_not_advance_replay_watermark_before_wal_commit() {
+        use ed25519_dalek::SigningKey;
+        use crate::identity::{FrameBody, PeerKeyring, SignedFrame};
+        let signing = SigningKey::from_bytes(&[6_u8; 32]);
+        let mut keyring = PeerKeyring::default();
+        keyring.register_peer(6, 1, signing.verifying_key()).unwrap();
+        let frame = SignedFrame::sign(FrameBody {
+            protocol: crate::PROTOCOL_ID, peer_id: 6, key_epoch: 1, nonce: 1,
+            timestamp: HlcTimestamp { wall_time_ms: 1, logical_counter: 0, node_id: peer_node_id(6) },
+            previous_digest: [0; 32], payload: vec![1, 2, 3],
+        }, &signing).unwrap();
+        let bytes = encode_signed_frame(&frame).unwrap();
+        let verified = verify_signed_frame(&bytes, &keyring).unwrap();
+        assert_eq!(verified.nonce, 1);
+        assert!(keyring.authenticate_frame(&frame).is_ok());
+        assert!(verify_signed_frame(&bytes, &keyring).is_err());
     }
 
     #[test]
