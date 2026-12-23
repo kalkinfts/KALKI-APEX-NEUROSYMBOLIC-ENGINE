@@ -55,8 +55,8 @@ mod tests {
     fn timeout_certificate_requires_quorum_and_advances_monotonically() {
         let keys: Vec<_> = (1..=4).map(|i| SigningKey::from_bytes(&[i; 32])).collect();
         let members = keys.iter().enumerate().map(|(i,k)| (i as u32,k.verifying_key().to_bytes())).collect::<BTreeMap<_,_>>();
-        let validators = ValidatorSet::new(1,members).unwrap();
-        let tc = TimeoutCertificate { epoch:1,target_view:2,votes:keys.iter().take(3).enumerate().map(|(i,k)| TimeoutVote::sign(1,2,i as u32,k)).collect() };
+        let validators = ValidatorSet::new([42;32],1,members).unwrap();
+        let tc = TimeoutCertificate { chain_id:validators.chain_id, validator_set_hash:validators.validator_set_hash(), epoch:1,target_view:2,votes:keys.iter().take(3).enumerate().map(|(i,k)| TimeoutVote::sign(&validators,2,i as u32,k)).collect() };
         let dir = tempdir().unwrap();
         let path = dir.path().join("pacemaker.wal");
         let mut wal = ConsensusWal::open(&path).unwrap();
