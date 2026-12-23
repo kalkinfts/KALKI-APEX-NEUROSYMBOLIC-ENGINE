@@ -140,6 +140,17 @@ impl PeerKeyring {
         Ok(())
     }
 
+    /// Restore a nonce watermark only after the enclosing signed snapshot has
+    /// been verified by the caller. The configured key for the epoch must
+    /// already be present; this method never installs or trusts a new key.
+    pub fn restore_watermark(&mut self, peer_id: u64, epoch: u64, nonce: u64) -> Result<(), IdentityError> {
+        let peer = self.peers.get_mut(&peer_id).ok_or(IdentityError::UnknownPeer)?;
+        if peer.active_epoch != epoch { return Err(IdentityError::WrongEpoch); }
+        if nonce < peer.last_nonce { return Err(IdentityError::Replay); }
+        peer.last_nonce = nonce;
+        Ok(())
+    }
+
     pub fn peer_epoch(&self, peer_id: u64) -> Option<u64> {
         self.peers.get(&peer_id).map(|p| p.active_epoch)
     }
