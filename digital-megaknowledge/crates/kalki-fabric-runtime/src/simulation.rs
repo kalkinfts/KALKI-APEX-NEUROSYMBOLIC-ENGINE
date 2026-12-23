@@ -270,11 +270,11 @@ mod tests {
             }
             if keyring.authenticate_frame(frame).is_ok() {
                 accepted_before_heal += 1;
+                if rng.gen_ratio(1, 4) && keyring.authenticate_frame(frame).is_err() {
+                    duplicate_rejections += 1;
+                }
             } else {
                 rejected_out_of_order += 1;
-            }
-            if rng.gen_ratio(1, 4) && keyring.authenticate_frame(frame).is_err() {
-                duplicate_rejections += 1;
             }
         }
 
