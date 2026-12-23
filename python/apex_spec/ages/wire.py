@@ -119,8 +119,14 @@ def encode_air_packet(packet: AirPacket, key: bytes) -> bytes:
         raise ValueError("indices contain out-of-range values")
     if np.unique(indices).size != indices.size:
         raise ValueError("indices must be unique")
-    if not np.isfinite(values).all() or not np.isfinite(packet.residual_norm) or packet.residual_norm < 0:
-        raise ValueError("values and residual norm must be finite; residual norm must be non-negative")
+    if (
+        not np.isfinite(values).all()
+        or not np.isfinite(packet.residual_norm)
+        or packet.residual_norm < 0
+    ):
+        raise ValueError(
+            "values and residual norm must be finite; residual norm must be non-negative"
+        )
     with np.errstate(over="ignore", invalid="ignore"):
         encoded_values = np.asarray(values, dtype="<f2")
     if not np.isfinite(encoded_values).all():
@@ -150,7 +156,10 @@ def encode_air_packet(packet: AirPacket, key: bytes) -> bytes:
         )
         return legacy_body + hmac.new(key, legacy_body, hashlib.sha256).digest()
 
-    header = _HEADER.pack(_MAGIC, _VERSION, packet.step, packet.dimension, indices.size, float(packet.residual_norm))
+    header = _HEADER.pack(
+        _MAGIC, _VERSION, packet.step, packet.dimension,
+        indices.size, float(packet.residual_norm),
+    )
     body = header + bytes(index_bytes) + sorted_values.tobytes()
     return body + hmac.new(key, body, hashlib.sha256).digest()
 
@@ -196,7 +205,9 @@ def decode_air_packet(
         if len(body) != expected_length:
             raise ValueError("invalid packet length")
         index_start = _HEADER.size
-        indices = np.frombuffer(body, dtype="<u4", count=count, offset=index_start).astype(np.int64, copy=True)
+        indices = np.frombuffer(
+            body, dtype="<u4", count=count, offset=index_start,
+        ).astype(np.int64, copy=True)
         value_start = index_start + count * 4
     else:
         decoded = []
@@ -214,7 +225,9 @@ def decode_air_packet(
         indices = np.asarray(decoded, dtype=np.int64)
         value_start = offset
 
-    values = np.frombuffer(body, dtype="<f2", count=count, offset=value_start).astype(np.float16, copy=True)
+    values = np.frombuffer(
+        body, dtype="<f2", count=count, offset=value_start,
+    ).astype(np.float16, copy=True)
     if np.any(indices >= dimension) or np.unique(indices).size != count:
         raise ValueError("invalid sparse indices")
     if not np.isfinite(values).all():
