@@ -59,8 +59,11 @@ pub struct AuthenticatedFrame {
 }
 
 impl AuthenticatedFrame {
-    pub fn decode_payload<T: DeserializeOwned>(&self) -> Result<T> {
-        postcard::from_bytes(&self.payload).context("decode authenticated application payload")
+    pub fn decode_payload<T: DeserializeOwned + Serialize>(&self) -> Result<T> {
+        let value: T = postcard::from_bytes(&self.payload).context("decode authenticated application payload")?;
+        let canonical = postcard::to_allocvec(&value).context("re-encode authenticated payload")?;
+        ensure!(canonical == self.payload, "non-canonical authenticated payload encoding");
+        Ok(value)
     }
 
     pub fn payload_bytes(&self) -> &[u8] { &self.payload }
@@ -72,6 +75,7 @@ impl AuthenticatedFrame {
 pub fn authenticate_signed_frame(bytes: &[u8], keyring: &mut PeerKeyring) -> Result<AuthenticatedFrame> {
     ensure!(bytes.len() <= MAX_SIGNED_FRAME_BYTES, "signed frame exceeds byte budget");
     let frame: SignedFrame = postcard::from_bytes(bytes).context("decode signed frame envelope")?;
+    ensure!(postcard::to_allocvec(&frame).context("re-encode signed frame")? == bytes, "non-canonical signed frame encoding");
     ensure!(frame.body.payload.len() <= 256 * 1024, "signed payload exceeds byte budget");
     let digest = keyring.authenticate_frame(&frame)
         .map_err(|e: IdentityError| anyhow::anyhow!("application peer authentication failed: {e}"))?;
