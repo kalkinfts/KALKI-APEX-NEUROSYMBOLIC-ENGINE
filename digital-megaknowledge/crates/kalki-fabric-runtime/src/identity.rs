@@ -93,7 +93,7 @@ pub fn decode_rotation_control(payload: &[u8]) -> Result<Option<SignedKeyRotatio
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IdentityError {
     UnknownPeer, WrongProtocol, WrongEpoch, BadSignature, Replay, InvalidRotation,
-    PayloadTooLarge, Encoding, NonceWindowExceeded,
+    PayloadTooLarge, Encoding, NonceWindowExceeded, ChainMismatch,
 }
 impl std::fmt::Display for IdentityError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "{self:?}") }
@@ -105,6 +105,7 @@ struct PeerKeys {
     active_epoch: u64,
     keys: BTreeMap<u64, VerifyingKey>,
     last_nonce: u64,
+    last_digest: [u8; 32],
 }
 
 #[derive(Clone, Default)]
@@ -113,7 +114,7 @@ pub struct PeerKeyring { peers: BTreeMap<u64, PeerKeys> }
 impl PeerKeyring {
     pub fn register_peer(&mut self, peer_id: u64, epoch: u64, key: VerifyingKey) {
         self.peers.insert(peer_id, PeerKeys {
-            active_epoch: epoch, keys: BTreeMap::from([(epoch, key)]), last_nonce: 0,
+            active_epoch: epoch, keys: BTreeMap::from([(epoch, key)]), last_nonce: 0, last_digest: [0; 32],
         });
     }
 
@@ -127,6 +128,7 @@ impl PeerKeyring {
         if frame.body.nonce.saturating_sub(peer.last_nonce) > MAX_NONCE_ADVANCE {
             return Err(IdentityError::NonceWindowExceeded);
         }
+        if frame.body.previous_digest != peer.last_digest { return Err(IdentityError::ChainMismatch); }
         let key = peer.keys.get(&peer.active_epoch).ok_or(IdentityError::WrongEpoch)?;
         frame.verify_signature(key)
     }
@@ -136,6 +138,7 @@ impl PeerKeyring {
         let digest = frame.digest()?;
         let peer = self.peers.get_mut(&frame.body.peer_id).ok_or(IdentityError::UnknownPeer)?;
         peer.last_nonce = frame.body.nonce;
+        peer.last_digest = digest;
         Ok(digest)
     }
 
@@ -173,10 +176,21 @@ impl PeerKeyring {
     /// Restore a nonce watermark only after the enclosing signed snapshot has
     /// been verified by the caller. The configured key for the epoch must
     /// already be present; this method never installs or trusts a new key.
-    pub fn restore_watermark(&mut self, peer_id: u64, epoch: u64, nonce: u64) -> Result<(), IdentityError> {
+    pub fn restore_watermark(
+        &mut self,
+        peer_id: u64,
+        epoch: u64,
+        nonce: u64,
+        digest: [u8; 32],
+    ) -> Result<(), IdentityError> {
         let peer = self.peers.get_mut(&peer_id).ok_or(IdentityError::UnknownPeer)?;
         if peer.active_epoch != epoch { return Err(IdentityError::WrongEpoch); }
-        peer.last_nonce = peer.last_nonce.max(nonce);
+        if nonce < peer.last_nonce { return Ok(()); }
+        if nonce == peer.last_nonce && peer.last_digest != digest {
+            return Err(IdentityError::ChainMismatch);
+        }
+        peer.last_nonce = nonce;
+        peer.last_digest = digest;
         Ok(())
     }
 
