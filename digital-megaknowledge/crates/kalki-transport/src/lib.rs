@@ -7,6 +7,7 @@ use quinn::{Connection,Endpoint};
 use redb::{Database,ReadableTable,TableDefinition};
 use serde::{Deserialize,Serialize};
 use std::{collections::BTreeMap,fs::File,io::BufReader,net::SocketAddr,path::{Path,PathBuf},sync::Arc};
+use tokio::io::AsyncWriteExt;
 
 pub const GENESIS_NONCE:u64=0x01101983;
 pub const PROTOCOL_VERSION:u16=1;
