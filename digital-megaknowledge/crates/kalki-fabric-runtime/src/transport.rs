@@ -300,6 +300,7 @@ pub fn inventory_root(digests: &BTreeSet<[u8; 32]>) -> [u8; 32] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::identity::{peer_node_id, HlcTimestamp};
     #[test]
     fn sorted_inventory_delta_is_bounded_and_deterministic() {
         let a = [1_u8; 32]; let b = [2_u8; 32]; let c = [3_u8; 32];
