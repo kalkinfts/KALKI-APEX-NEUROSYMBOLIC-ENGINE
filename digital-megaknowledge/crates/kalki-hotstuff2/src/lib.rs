@@ -260,16 +260,17 @@ impl StateTransitionProposal {
         let proposer_key = VerifyingKey::from_bytes(proposer_key_bytes).map_err(|_| ConsensusError::InvalidValidatorSet)?;
         let signature = Signature::from_slice(&self.signature).map_err(|_| ConsensusError::InvalidSignature)?;
         let qc_digest = self.justify_qc.digest()?;
-        let double_digest = match &self.high_double_certificate {
-            Some(certificate) => certificate.prepare_qc.digest()?,
-            None => [0; 32],
+        let (double_prepare_digest, double_vote2_digest) = match &self.high_double_certificate {
+            Some(certificate) => (certificate.prepare_qc.digest()?, certificate.vote2_qc.digest()?),
+            None => ([0; 32], [0; 32]),
         };
         let mut message = b"KALKI-HOTSTUFF2-PROPOSAL-V1\\0".to_vec();
         message.extend_from_slice(&self.proposer_id.to_be_bytes());
         message.extend_from_slice(&self.view.to_be_bytes());
         message.extend_from_slice(&hash);
         message.extend_from_slice(&qc_digest);
-        message.extend_from_slice(&double_digest);
+        message.extend_from_slice(&double_prepare_digest);
+        message.extend_from_slice(&double_vote2_digest);
         proposer_key.verify(&message, &signature).map_err(|_| ConsensusError::InvalidSignature)?;
         if !zk_receipt_check(&self.zk_proof_receipt, &self.public_inputs_hash, &hash) {
             return Err(ConsensusError::InvalidProposal);
