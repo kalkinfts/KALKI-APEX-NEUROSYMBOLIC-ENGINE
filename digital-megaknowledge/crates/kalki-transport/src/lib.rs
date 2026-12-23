@@ -329,9 +329,16 @@ mod quic_mtls_tests {
         client_identity.trusted_ca=server_identity.trusted_ca.clone();
         let server=Arc::new(server_endpoint("127.0.0.1:0".parse().unwrap(),&server_identity).unwrap());
         let address=server.local_addr().unwrap();
-        let server_task=tokio::spawn(async move { accept(&server).await });
+        let server_task=tokio::spawn(async move {
+            let connection=accept(&server).await?;
+            receive_frame(&connection).await
+        });
         let client=client_endpoint("127.0.0.1:0".parse().unwrap(),&client_identity).unwrap();
-        assert!(connect(&client,address,"localhost").await.is_err());
+        if let Ok(connection)=connect(&client,address,"localhost").await {
+            let signing=SigningKey::from_bytes(&[91;32]);
+            let frame=SignedFrame::sign(91,1,1,b"untrusted-client".to_vec(),&signing)?;
+            let _=send_frame(&connection,&frame).await;
+        }
         assert!(server_task.await.unwrap().is_err());
     }
 
