@@ -245,13 +245,16 @@ impl FileWal {
         trusted_authorities: &BTreeSet<[u8; 32]>,
     ) -> io::Result<(Self, Vec<AuthenticatedFrame>, SignedSnapshot)> {
         let snapshot = read_verified_snapshot(snapshot_path, trusted_authorities, crate::PROTOCOL_ID)?;
+        let (wal, records) = Self::open_and_recover(path, keyring)?;
+        // Apply checkpoint watermarks after replay so the previous-file
+        // fallback (a crash between compaction renames) can replay the old
+        // complete WAL and then monotonically join the snapshot watermark.
         for (peer_id, nonce) in &snapshot.body.nonce_watermarks {
             let epoch = snapshot.body.peer_epochs.get(peer_id).copied().ok_or_else(||
                 io::Error::new(io::ErrorKind::InvalidData, "snapshot nonce watermark lacks peer epoch"))?;
             keyring.restore_watermark(*peer_id, epoch, *nonce).map_err(|e|
                 io::Error::new(io::ErrorKind::PermissionDenied, format!("snapshot replay watermark rejected: {e}")))?;
         }
-        let (wal, records) = Self::open_and_recover(path, keyring)?;
         Ok((wal, records, snapshot))
     }
 }
@@ -320,6 +323,79 @@ mod tests {
         assert_eq!(wal.valid_offset(), committed);
         drop(wal);
         let _ = fs::remove_file(p);
+    }
+
+
+    #[test]
+    fn signed_snapshot_compacts_wal_and_restores_replay_watermark() {
+        use crate::snapshot::{SnapshotBody, SignedSnapshot};
+        let key = SigningKey::from_bytes(&[14; 32]);
+        let authority = SigningKey::from_bytes(&[15; 32]);
+        let trusted = BTreeSet::from([authority.verifying_key().to_bytes()]);
+        let p = path("compact");
+        let snapshot_path = p.with_extension("snapshot-1");
+        let mut ring = keyring(&key);
+        let (mut wal, _) = FileWal::open_and_recover(&p, &mut ring).unwrap();
+        let first = signed(&key, 1, b"first");
+        let second = signed(&key, 2, b"second");
+        wal.append_signed(&first, &mut ring).unwrap();
+        wal.append_signed(&second, &mut ring).unwrap();
+        let old_size = wal.valid_offset();
+        let snapshot = SignedSnapshot::sign(SnapshotBody {
+            protocol: crate::PROTOCOL_ID, generation: 1, state_root: [6; 32],
+            covered_wal_offset: old_size,
+            nonce_watermarks: std::collections::BTreeMap::from([(77, 1)]),
+            peer_epochs: std::collections::BTreeMap::from([(77, 1)]),
+        }, &authority).unwrap();
+        wal.compact_with_snapshot(&snapshot_path, &snapshot, &trusted).unwrap();
+        assert!(wal.valid_offset() < old_size);
+        drop(wal);
+
+        let mut restored_ring = keyring(&key);
+        let (mut restored, records, loaded) =
+            FileWal::open_with_snapshot(&p, &snapshot_path, &mut restored_ring, &trusted).unwrap();
+        assert_eq!(loaded.body.generation, 1);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].nonce, 2);
+        assert!(restored.append_signed(&first, &mut restored_ring).is_err());
+        restored.append_signed(&signed(&key, 3, b"third"), &mut restored_ring).unwrap();
+        drop(restored);
+        let _ = fs::remove_file(p);
+        let _ = fs::remove_file(snapshot_path);
+    }
+
+    #[test]
+    fn interrupted_compaction_restores_previous_wal_and_applies_snapshot_watermark() {
+        use crate::snapshot::{write_snapshot_atomic, SnapshotBody, SignedSnapshot};
+        let key = SigningKey::from_bytes(&[16; 32]);
+        let authority = SigningKey::from_bytes(&[17; 32]);
+        let trusted = BTreeSet::from([authority.verifying_key().to_bytes()]);
+        let p = path("interrupted");
+        let snapshot_path = p.with_extension("snapshot-2");
+        let mut ring = keyring(&key);
+        let (mut wal, _) = FileWal::open_and_recover(&p, &mut ring).unwrap();
+        wal.append_signed(&signed(&key, 1, b"one"), &mut ring).unwrap();
+        wal.append_signed(&signed(&key, 2, b"two"), &mut ring).unwrap();
+        let covered = wal.valid_offset();
+        drop(wal);
+        let snapshot = SignedSnapshot::sign(SnapshotBody {
+            protocol: crate::PROTOCOL_ID, generation: 2, state_root: [7; 32],
+            covered_wal_offset: covered,
+            nonce_watermarks: std::collections::BTreeMap::from([(77, 2)]),
+            peer_epochs: std::collections::BTreeMap::from([(77, 1)]),
+        }, &authority).unwrap();
+        write_snapshot_atomic(&snapshot_path, &snapshot).unwrap();
+        std::fs::rename(&p, previous_path(&p)).unwrap();
+
+        let mut restored_ring = keyring(&key);
+        let (mut recovered, records, _) =
+            FileWal::open_with_snapshot(&p, &snapshot_path, &mut restored_ring, &trusted).unwrap();
+        assert_eq!(records.len(), 2);
+        assert!(recovered.append_signed(&signed(&key, 1, b"replay"), &mut restored_ring).is_err());
+        recovered.append_signed(&signed(&key, 3, b"three"), &mut restored_ring).unwrap();
+        drop(recovered);
+        let _ = fs::remove_file(p);
+        let _ = fs::remove_file(snapshot_path);
     }
 
     #[test]
