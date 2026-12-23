@@ -1,6 +1,6 @@
 //! File-backed authenticated append-only WAL with CRC32C framing.
 //! Incomplete final frames are truncated; complete CRC/signature failures fail closed.
-use crate::identity::{decode_rotation_control, PeerKeyring, SignedFrame};
+use crate::identity::{decode_rotation_control, PeerKeyring};
 use crate::transport::{authenticate_signed_frame, decode_signed_envelope, AuthenticatedFrame, VerifiedFrame, MAX_SIGNED_FRAME_BYTES};
 use crate::snapshot::{read_verified_snapshot, write_snapshot_atomic, SignedSnapshot};
 use std::{
@@ -69,8 +69,8 @@ fn wal_is_compacted_suffix(
         if crc32c::crc32c(&bytes) != crc {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "WAL CRC32C mismatch while selecting snapshot recovery mode"));
         }
-        let signed: SignedFrame = postcard::from_bytes(&bytes).map_err(|e|
-            io::Error::new(io::ErrorKind::InvalidData, format!("invalid WAL envelope: {e}")))?;
+        let signed = decode_signed_envelope(&bytes).map_err(|e|
+            io::Error::new(io::ErrorKind::InvalidData, format!("invalid or non-canonical WAL envelope: {e}")))?;
         if signed.body.nonce <= watermarks.get(&signed.body.peer_id).copied().unwrap_or(0) {
             return Ok(false);
         }
