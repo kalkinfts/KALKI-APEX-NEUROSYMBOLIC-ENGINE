@@ -1,4 +1,5 @@
 //! Signed, immutable snapshot manifests for WAL checkpointing and compaction.
+use crate::identity::HlcTimestamp;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -22,6 +23,8 @@ pub struct SnapshotBody {
     pub nonce_watermarks: BTreeMap<u64, u64>,
     /// Digest of the last committed signed frame for each peer (genesis is zero).
     pub last_digests: BTreeMap<u64, [u8; 32]>,
+    /// Last accepted HLC tuple for each peer, including the stable node ID.
+    pub last_hlcs: BTreeMap<u64, HlcTimestamp>,
     /// Active key epoch for each peer. Keys themselves remain in the trusted key store.
     pub peer_epochs: BTreeMap<u64, u64>,
 }
@@ -154,6 +157,7 @@ mod tests {
             covered_wal_offset: 4096,
             nonce_watermarks: BTreeMap::from([(77, 5)]),
             last_digests: BTreeMap::from([(77, [8; 32])]),
+            last_hlcs: BTreeMap::from([(77, HlcTimestamp { wall_time_ms: 5, logical_counter: 0, node_id: crate::identity::peer_node_id(77) })]),
             peer_epochs: BTreeMap::from([(77, 2)]),
         }, &key).unwrap();
         let trusted = BTreeSet::from([key.verifying_key().to_bytes()]);
@@ -169,7 +173,7 @@ mod tests {
         let key = SigningKey::from_bytes(&[22; 32]);
         let snapshot = SignedSnapshot::sign(SnapshotBody {
             protocol: crate::PROTOCOL_ID, generation: 2, state_root: [5; 32],
-            covered_wal_offset: 0, nonce_watermarks: BTreeMap::new(), last_digests: BTreeMap::new(), peer_epochs: BTreeMap::new(),
+            covered_wal_offset: 0, nonce_watermarks: BTreeMap::new(), last_digests: BTreeMap::new(), last_hlcs: BTreeMap::new(), peer_epochs: BTreeMap::new(),
         }, &key).unwrap();
         let trusted = BTreeSet::from([key.verifying_key().to_bytes()]);
         let p = path();
