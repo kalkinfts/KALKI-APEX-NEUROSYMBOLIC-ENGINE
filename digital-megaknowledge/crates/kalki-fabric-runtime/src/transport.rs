@@ -5,7 +5,7 @@ use anyhow::{ensure, Context, Result};
 use quinn::{ClientConfig, Endpoint, ServerConfig, TransportConfig};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use crate::identity::{IdentityError, PeerKeyring, SignedFrame};
+use crate::identity::{peer_node_id, HlcTimestamp, IdentityError, PeerKeyring, SignedFrame};
 use std::{collections::BTreeSet, net::SocketAddr, sync::Arc};
 
 const ALPN: &[u8] = b"kalki/01101983/1";
@@ -262,6 +262,7 @@ mod tests {
         }).unwrap();
         let signed = SignedFrame::sign(FrameBody {
             protocol: crate::PROTOCOL_ID, peer_id: 9, key_epoch: 1, nonce: 1,
+            timestamp: HlcTimestamp { wall_time_ms: 1, logical_counter: 0, node_id: peer_node_id(9) },
             previous_digest: [0; 32], payload,
         }, &signing).unwrap();
         let bytes = encode_signed_frame(&signed).unwrap();
@@ -279,6 +280,7 @@ mod tests {
         let signing = SigningKey::from_bytes(&[8_u8; 32]);
         let signed = SignedFrame::sign(FrameBody {
             protocol: crate::PROTOCOL_ID, peer_id: 99, key_epoch: 1, nonce: 1,
+            timestamp: HlcTimestamp { wall_time_ms: 1, logical_counter: 0, node_id: peer_node_id(99) },
             previous_digest: [0; 32], payload: vec![1, 2, 3],
         }, &signing).unwrap();
         let bytes = encode_signed_frame(&signed).unwrap();
