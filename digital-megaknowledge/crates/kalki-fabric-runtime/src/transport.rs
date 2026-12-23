@@ -4,11 +4,57 @@
 use anyhow::{ensure, Context, Result};
 use quinn::{ClientConfig, Endpoint, ServerConfig, TransportConfig};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use crate::identity::{IdentityError, PeerKeyring, SignedFrame};
 use std::{collections::BTreeSet, net::SocketAddr, sync::Arc};
 
 const ALPN: &[u8] = b"kalki/01101983/1";
 pub const MAX_SYNC_FRAME_BYTES: usize = 1_048_576;
+pub const MAX_SIGNED_FRAME_BYTES: usize = 262_144 + 2_048;
+
+/// A frame whose Ed25519 identity, epoch and nonce were verified before
+/// callers are allowed to decode its application payload.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuthenticatedFrame {
+    pub peer_id: u64,
+    pub key_epoch: u64,
+    pub nonce: u64,
+    pub digest: [u8; 32],
+    payload: Vec<u8>,
+}
+
+impl AuthenticatedFrame {
+    pub fn decode_payload<T: DeserializeOwned>(&self) -> Result<T> {
+        postcard::from_bytes(&self.payload).context("decode authenticated application payload")
+    }
+
+    pub fn payload_bytes(&self) -> &[u8] { &self.payload }
+}
+
+/// Decode only the bounded signed envelope, verify the registered Ed25519
+/// peer key and monotonic nonce, and return opaque payload bytes. Do not parse
+/// application data before this function succeeds.
+pub fn authenticate_signed_frame(bytes: &[u8], keyring: &mut PeerKeyring) -> Result<AuthenticatedFrame> {
+    ensure!(bytes.len() <= MAX_SIGNED_FRAME_BYTES, "signed frame exceeds byte budget");
+    let frame: SignedFrame = postcard::from_bytes(bytes).context("decode signed frame envelope")?;
+    ensure!(frame.body.payload.len() <= 256 * 1024, "signed payload exceeds byte budget");
+    let digest = keyring.authenticate_frame(&frame)
+        .map_err(|e: IdentityError| anyhow::anyhow!("application peer authentication failed: {e}"))?;
+    Ok(AuthenticatedFrame {
+        peer_id: frame.body.peer_id,
+        key_epoch: frame.body.key_epoch,
+        nonce: frame.body.nonce,
+        digest,
+        payload: frame.body.payload,
+    })
+}
+
+pub fn encode_signed_frame(frame: &SignedFrame) -> Result<Vec<u8>> {
+    ensure!(frame.body.payload.len() <= 256 * 1024, "signed payload exceeds byte budget");
+    let bytes = postcard::to_allocvec(frame).context("encode signed frame")?;
+    ensure!(bytes.len() <= MAX_SIGNED_FRAME_BYTES, "signed frame exceeds byte budget");
+    Ok(bytes)
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SyncFrame {
@@ -76,6 +122,28 @@ pub fn client_endpoint(
     Ok(endpoint)
 }
 
+/// Send an Ed25519-signed application frame over a bounded QUIC uni stream.
+pub async fn send_signed_frame(connection: &quinn::Connection, frame: &SignedFrame) -> Result<()> {
+    let bytes = encode_signed_frame(frame)?;
+    let mut stream = connection.open_uni().await.context("open authenticated QUIC stream")?;
+    tokio::io::AsyncWriteExt::write_all(&mut stream, &bytes).await
+        .context("write authenticated frame")?;
+    stream.finish().context("finish authenticated stream")?;
+    Ok(())
+}
+
+/// Accept a bounded QUIC stream and authenticate its signed envelope before
+/// returning opaque application bytes to any downstream decoder.
+pub async fn receive_signed_frame(
+    connection: &quinn::Connection,
+    keyring: &mut PeerKeyring,
+) -> Result<AuthenticatedFrame> {
+    let mut stream = connection.accept_uni().await.context("accept authenticated QUIC stream")?;
+    let bytes = stream.read_to_end(MAX_SIGNED_FRAME_BYTES).await
+        .context("read bounded authenticated frame")?;
+    authenticate_signed_frame(&bytes, keyring)
+}
+
 pub async fn send_sync_frame(connection: &quinn::Connection, frame: &SyncFrame) -> Result<()> {
     frame.validate()?;
     let bytes = postcard::to_allocvec(frame).context("encode sync frame")?;
@@ -124,6 +192,44 @@ mod tests {
         let remote = BTreeSet::from([b]);
         assert_eq!(missing_digests(&local, &remote, 1), vec![a]);
         assert_eq!(inventory_root(&local), inventory_root(&BTreeSet::from([c, a, b])));
+    }
+
+    #[test]
+    fn signed_frame_authenticates_before_payload_decode_and_rejects_replay() {
+        use ed25519_dalek::SigningKey;
+        use crate::identity::{FrameBody, PeerKeyring, SignedFrame};
+        let signing = SigningKey::from_bytes(&[7_u8; 32]);
+        let mut keyring = PeerKeyring::default();
+        keyring.register_peer(9, 1, signing.verifying_key());
+        let payload = postcard::to_allocvec(&SyncFrame {
+            protocol: crate::PROTOCOL_ID, snapshot_root: [3; 32],
+            known_digests: vec![], event_frames: vec![],
+        }).unwrap();
+        let signed = SignedFrame::sign(FrameBody {
+            protocol: crate::PROTOCOL_ID, peer_id: 9, key_epoch: 1, nonce: 1,
+            previous_digest: [0; 32], payload,
+        }, &signing).unwrap();
+        let bytes = encode_signed_frame(&signed).unwrap();
+        let authenticated = authenticate_signed_frame(&bytes, &mut keyring).unwrap();
+        let decoded: SyncFrame = authenticated.decode_payload().unwrap();
+        assert_eq!(decoded.protocol, crate::PROTOCOL_ID);
+        assert_eq!(authenticated.peer_id, 9);
+        assert!(authenticate_signed_frame(&bytes, &mut keyring).is_err());
+    }
+
+    #[test]
+    fn signed_frame_rejects_unknown_peer_and_oversized_envelope() {
+        use ed25519_dalek::SigningKey;
+        use crate::identity::{FrameBody, PeerKeyring, SignedFrame};
+        let signing = SigningKey::from_bytes(&[8_u8; 32]);
+        let signed = SignedFrame::sign(FrameBody {
+            protocol: crate::PROTOCOL_ID, peer_id: 99, key_epoch: 1, nonce: 1,
+            previous_digest: [0; 32], payload: vec![1, 2, 3],
+        }, &signing).unwrap();
+        let bytes = encode_signed_frame(&signed).unwrap();
+        assert!(authenticate_signed_frame(&bytes, &mut PeerKeyring::default()).is_err());
+        assert!(authenticate_signed_frame(&vec![0; MAX_SIGNED_FRAME_BYTES + 1],
+            &mut PeerKeyring::default()).is_err());
     }
 
     #[test]
