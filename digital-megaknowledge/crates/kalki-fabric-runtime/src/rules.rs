@@ -10,6 +10,14 @@ type RuleBindings = BTreeMap<String, FactValue>;
 type RuleParents = Vec<[u8; 32]>;
 type JoinMatches = Vec<(RuleBindings, RuleParents)>;
 
+const MAX_FACT_PREDICATE_BYTES: usize = 256;
+const MAX_FACT_TERMS: usize = 128;
+const MAX_FACT_VALUE_BYTES: usize = 65_536;
+const MAX_FACT_CANONICAL_BYTES: usize = 256 * 1024;
+const MAX_PEER_PROOFS: usize = 4_096;
+const MAX_PROOF_PARENTS: usize = 128;
+const MAX_PROOF_DEPTH: usize = 1_024;
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Term { Var(String), Const(String) }
 
@@ -59,7 +67,7 @@ impl SignedBaseFact {
         Self { fact, epoch, author_pubkey, signature: key.sign(&message).to_bytes().to_vec() }
     }
     pub fn verify(&self, trusted_authorities: &BTreeSet<[u8; 32]>) -> bool {
-        if !trusted_authorities.contains(&self.author_pubkey) || self.signature.len() != 64 { return false; }
+        if !fact_within_bounds(&self.fact) || !trusted_authorities.contains(&self.author_pubkey) || self.signature.len() != 64 { return false; }
         let Ok(key) = VerifyingKey::from_bytes(&self.author_pubkey) else { return false };
         let Ok(bytes) = <[u8; 64]>::try_from(self.signature.as_slice()) else { return false };
         key.verify(&base_signing_bytes(&self.fact, self.epoch, &self.author_pubkey), &Signature::from_bytes(&bytes)).is_ok()
@@ -276,6 +284,10 @@ impl PcasEngine {
     /// Validate a peer proof batch without changing local state. The returned
     /// list contains only new, fully verified proof records in deterministic order.
     pub fn validate_peer_proofs(&self, incoming: Vec<Proof>, rules: &[Rule]) -> Result<Vec<Proof>, CompileError> {
+        if incoming.len() > MAX_PEER_PROOFS
+            || incoming.iter().any(|proof| !fact_within_bounds(&proof.fact) || proof.parents.len() > MAX_PROOF_PARENTS) {
+            return Err(CompileError::InvalidProof("peer proof batch exceeds structural bounds".into()));
+        }
         let mut combined = self.proofs.clone();
         for proof in incoming {
             if let Some(existing) = combined.get(&proof.hash) {
@@ -570,8 +582,15 @@ fn verify_semantic_proof(
     trusted_authorities: &BTreeSet<[u8; 32]>,
     visiting: &mut BTreeSet<[u8;32]>,
 ) -> bool {
-    if !visiting.insert(hash) { return false; }
-    let Some(proof) = proofs.get(&hash) else { return false };
+    if visiting.len() >= MAX_PROOF_DEPTH || !visiting.insert(hash) { return false; }
+    let Some(proof) = proofs.get(&hash) else {
+        visiting.remove(&hash);
+        return false;
+    };
+    if !fact_within_bounds(&proof.fact) || proof.parents.len() > MAX_PROOF_PARENTS {
+        visiting.remove(&hash);
+        return false;
+    }
     let valid = match &proof.rule_id {
         None => proof.parents.is_empty()
             && proof.negation_barrier.is_none()
@@ -670,6 +689,23 @@ fn encode_atom(atom: &Atom, h: &mut blake3::Hasher) {
     }
 }
 
+fn fact_within_bounds(fact: &Fact) -> bool {
+    if fact.predicate.is_empty() || fact.predicate.len() > MAX_FACT_PREDICATE_BYTES
+        || fact.terms.len() > MAX_FACT_TERMS { return false; }
+    let mut total = fact.predicate.len();
+    for value in &fact.terms {
+        let size = match value {
+            FactValue::Int(_) => 8,
+            FactValue::Bytes(bytes) => bytes.len(),
+            FactValue::Str(text) => text.len(),
+        };
+        if size > MAX_FACT_VALUE_BYTES { return false; }
+        total = total.saturating_add(1 + 8 + size);
+        if total > MAX_FACT_CANONICAL_BYTES { return false; }
+    }
+    true
+}
+
 fn encode_fact(f: &Fact, h: &mut blake3::Hasher) {
     h.update(&(f.predicate.len() as u64).to_be_bytes());
     h.update(f.predicate.as_bytes());
@@ -728,6 +764,20 @@ mod tests {
     fn add_base(engine: &mut PcasEngine, key: &SigningKey, p: &str, terms: &[&str]) {
         engine.insert_signed_base(SignedBaseFact::sign(fact(p, terms), 1, key)).unwrap();
     }
+    #[test]
+    fn signed_base_and_peer_proofs_enforce_structural_bounds() {
+        let key = SigningKey::from_bytes(&[67; 32]);
+        let mut engine = PcasEngine::default();
+        engine.register_source_authority(key.verifying_key().to_bytes());
+        let oversized = Fact {
+            predicate: "payload".into(),
+            terms: vec![FactValue::Bytes(vec![0; MAX_FACT_VALUE_BYTES + 1])],
+        };
+        let signed = SignedBaseFact::sign(oversized, 1, &key);
+        assert!(engine.insert_signed_base(signed).is_err());
+        assert!(engine.facts().is_empty());
+    }
+
     #[test]
     fn typed_fact_values_have_distinct_canonical_hashes_and_preserve_types_through_rules() {
         let integer = Fact { predicate: "value".into(), terms: vec![FactValue::Int(1)] };
