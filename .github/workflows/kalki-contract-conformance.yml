@@ -1,0 +1,74 @@
+name: KALKI Contract Conformance
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  schema-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install pinned validators
+        run: python -m pip install jsonschema==4.23.0 PyYAML==6.0.2
+      - name: Verify pinned contract metadata and schema
+        run: |
+          python - <<'PY'
+          import hashlib, json, os, yaml
+          from pathlib import Path
+          from jsonschema import Draft202012Validator, FormatChecker
+
+          manifest = yaml.safe_load(Path("KALKI-FABRIC-MANIFEST.yaml").read_text())
+          contract = manifest["contract"]
+          repository = manifest["repository"]
+          conformance = manifest["conformance"]
+          assert contract["id"] == "kalki.execution-fabric"
+          assert contract["version"] == "1.0.0"
+          assert repository["name"] == os.environ["GITHUB_REPOSITORY"].split("/")[-1]
+          assert repository["role"].strip()
+          assert conformance["schema_path"]
+          assert conformance["contract_status"]
+          assert "schema-validation" in conformance["required_local_tests"]
+          assert contract["canonical_repository"] == "kalkinfts/KALKI-SOVEREIGN-EXECUTION-FABRIC"
+          assert contract["canonical_contract_commit"] == "d692dab6ef06d7a5a04c6eb41713ca05a87f1f19"
+          assert contract["canonical_schema_commit"] == "f7e179eab0d5e5dd4b9cda6f19be76ac9a609a88"
+          assert contract["schema_sha256"] == "c1b76e59f18b5fe3d32aa2f1706dbdcdbf9932c1d228f8000741fb332215a779"
+
+          raw = Path(conformance["schema_path"]).read_bytes()
+          actual = hashlib.sha256(raw).hexdigest()
+          assert actual == contract["schema_sha256"], f"schema digest mismatch: {actual}"
+          schema = json.loads(raw)
+          Draft202012Validator.check_schema(schema)
+          assert schema["properties"]["schema_version"]["const"] == contract["version"]
+          validator = Draft202012Validator(schema, format_checker=FormatChecker())
+          valid = {
+              "schema_version": "1.0.0",
+              "event_id": "018f47c2-7a10-8b23-9c1d-2e3f4a5b6c7d",
+              "idempotency_key": "tenant-event-00000001",
+              "tenant_id": "ci-tenant",
+              "producer": "ci-conformance",
+              "event_type": "apex.admission.accepted",
+              "occurred_at": "2026-12-23T00:00:00Z",
+              "payload_sha256": "a" * 64,
+              "payload": {"probe": True},
+              "auth": {
+                  "algorithm": "Ed25519",
+                  "key_id": "ci-key",
+                  "signature": "b" * 64
+              }
+          }
+          validator.validate(valid)
+          for mutate in (
+              lambda e: e.update({"unexpected": True}),
+              lambda e: e.update({"payload_sha256": "invalid"}),
+              lambda e: e.update({"event_type": "Apex.INVALID"}),
+              lambda e: e.update({"event_id": "not-a-uuid"}),
+          ):
+              candidate = json.loads(json.dumps(valid))
+              mutate(candidate)
+              assert list(validator.iter_errors(candidate)), "negative schema case unexpectedly passed"
+          print(f"CONFORMANT: {repository['name']} schema_sha256={actual}")
+          PY
