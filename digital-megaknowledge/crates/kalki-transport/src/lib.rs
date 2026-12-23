@@ -135,9 +135,12 @@ fn advance_replay_window((high,mut bits):(u64,[u64;4]),sequence:u64)->Result<(u6
 pub fn server_endpoint(bind:SocketAddr,identity:&IdentityFiles)->Result<Endpoint> {
     let (chain,key)=load_identity(identity)?;
     let roots=load_roots(&identity.trusted_ca)?;
-    let verifier=rustls::server::WebPkiClientVerifier::builder(Arc::new(roots)).build()
-        .context("build mandatory client-certificate verifier")?;
-    let tls=rustls::ServerConfig::builder().with_client_cert_verifier(verifier)
+    let provider=Arc::new(rustls::crypto::ring::default_provider());
+    let verifier=rustls::server::WebPkiClientVerifier::builder_with_provider(Arc::new(roots),provider.clone())
+        .build().context("build mandatory client-certificate verifier")?;
+    let tls=rustls::ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .with_client_cert_verifier(verifier)
         .with_single_cert(chain,key).context("configure server certificate")?;
     let crypto=quinn::crypto::rustls::QuicServerConfig::try_from(tls)
         .context("convert rustls server config to QUIC")?;
@@ -148,7 +151,10 @@ pub fn server_endpoint(bind:SocketAddr,identity:&IdentityFiles)->Result<Endpoint
 pub fn client_endpoint(bind:SocketAddr,identity:&IdentityFiles)->Result<Endpoint> {
     let (chain,key)=load_identity(identity)?;
     let roots=load_roots(&identity.trusted_ca)?;
-    let tls=rustls::ClientConfig::builder().with_root_certificates(roots)
+    let provider=Arc::new(rustls::crypto::ring::default_provider());
+    let tls=rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .with_root_certificates(roots)
         .with_client_auth_cert(chain,key).context("configure mandatory client certificate")?;
     let crypto=quinn::crypto::rustls::QuicClientConfig::try_from(tls)
         .context("convert rustls client config to QUIC")?;
