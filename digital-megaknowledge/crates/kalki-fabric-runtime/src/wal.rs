@@ -1,7 +1,7 @@
 //! File-backed authenticated append-only WAL with CRC32C framing.
 //! Incomplete final frames are truncated; complete CRC/signature failures fail closed.
 use crate::identity::{decode_rotation_control, peer_node_id, HlcTimestamp, PeerKeyring, SignedFrame};
-use crate::transport::{authenticate_signed_frame, AuthenticatedFrame, MAX_SIGNED_FRAME_BYTES};
+use crate::transport::{authenticate_signed_frame, AuthenticatedFrame, VerifiedFrame, MAX_SIGNED_FRAME_BYTES};
 use crate::snapshot::{read_verified_snapshot, write_snapshot_atomic, SignedSnapshot};
 use std::{
     fs::{File, OpenOptions},
@@ -172,6 +172,17 @@ impl FileWal {
             sync_parent(&path)?;
         }
         Ok((Self { file: Some(file), path, valid_offset: cursor, poisoned: false, live_frames }, recovered))
+    }
+
+    /// Commit a frame previously verified at the QUIC boundary. The WAL
+    /// revalidates against the current keyring, fsyncs the record, and only
+    /// then advances nonce, HLC and predecessor-digest state.
+    pub fn append_verified(
+        &mut self,
+        verified: &VerifiedFrame,
+        keyring: &mut PeerKeyring,
+    ) -> io::Result<(u64, AuthenticatedFrame)> {
+        self.append_signed(verified.wire_bytes(), keyring)
     }
 
     /// Validate identity/replay state before writing, then fsync the complete
@@ -426,6 +437,24 @@ mod tests {
             assert_eq!(wal.valid_offset(), offset);
             assert_eq!(fs::metadata(&p).unwrap().len(), offset);
         }
+        let _ = fs::remove_file(p);
+    }
+
+    #[test]
+    fn verified_quic_frame_is_committed_only_after_wal_sync() {
+        use crate::transport::verify_signed_frame;
+        let key = SigningKey::from_bytes(&[24; 32]);
+        let p = path("verified-commit");
+        let mut ring = keyring(&key);
+        let (mut wal, _) = FileWal::open_and_recover(&p, &mut ring).unwrap();
+        let bytes = signed(&key, 1, b"authenticated payload");
+        let verified = verify_signed_frame(&bytes, &ring).unwrap();
+        assert_eq!(ring.peer_epoch(77), Some(1));
+        let (offset, committed) = wal.append_verified(&verified, &mut ring).unwrap();
+        assert_eq!(offset, wal.valid_offset());
+        assert_eq!(committed.nonce, 1);
+        assert!(wal.append_verified(&verified, &mut ring).is_err());
+        drop(wal);
         let _ = fs::remove_file(p);
     }
 
