@@ -1,0 +1,13 @@
+[package]
+name = "kalki-frost"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+frost-ristretto255 = "3.0.0"
+rand_core = { version = "0.6.4", features = ["getrandom"] }
+thiserror = "2"
+
+[lints]
+workspace = true
