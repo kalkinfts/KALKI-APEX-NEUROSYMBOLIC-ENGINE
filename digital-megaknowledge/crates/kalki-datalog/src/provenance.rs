@@ -46,7 +46,7 @@ pub fn verify_provenance_step(
     let mut parents_by_predicate:BTreeMap<u64,BTreeSet<Fact>>=BTreeMap::new();
     for digest in &record.parent_hashes {
         let fact=known.get(digest).ok_or(VerificationError::MissingParentFact(*digest))?;
-        parents_by_predicate.entry(fact.predicate).or_default().insert((*fact).clone());
+        parents_by_predicate.entry(fact.predicate).or_default().insert((**fact).clone());
     }
     if rederive_exact(rule,&parents_by_predicate,&engine.relations)
         .into_iter().any(|(fact,parents)|fact==record.fact && parents==record.parent_hashes) {
