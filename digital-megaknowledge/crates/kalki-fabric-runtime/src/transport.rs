@@ -138,8 +138,10 @@ pub async fn accept_authenticated_peer(
 ) -> Result<quinn::Connection> {
     let (connection, peer_id, epoch) =
         accept_authenticated_peer_any(endpoint, local_binding, keyring).await?;
-    ensure!(peer_id == expected_peer_id && epoch == expected_epoch,
-        "authenticated peer identity did not match expected peer/epoch");
+    if peer_id != expected_peer_id || epoch != expected_epoch {
+        connection.close(0_u32.into(), b"unexpected authenticated peer identity");
+        anyhow::bail!("authenticated peer identity did not match expected peer/epoch");
+    }
     Ok(connection)
 }
 
