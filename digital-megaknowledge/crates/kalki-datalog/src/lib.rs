@@ -121,8 +121,8 @@ fn is_safe(rule:&Rule)->bool {
     true
 }
 fn compute_strata(rules:&[Rule], base:impl Iterator<Item=u64>)->Result<BTreeMap<u64,u32>,DatalogError> {
-    let mut s=BTreeMap::new();
-    for p in base { s.entry(p).or_insert(0); }
+    let mut s:BTreeMap<u64,u32>=BTreeMap::new();
+    for p in base { s.entry(p).or_insert(0u32); }
     for r in rules { s.entry(r.head.predicate).or_insert(0);
         for l in &r.body { let p=match l { Literal::Positive(a)|Literal::Negative(a)=>a.predicate }; s.entry(p).or_insert(0); }
     }
@@ -133,7 +133,7 @@ fn compute_strata(rules:&[Rule], base:impl Iterator<Item=u64>)->Result<BTreeMap<
             let mut required=0u32;
             for l in &r.body {
                 let (a,neg)=match l { Literal::Positive(a)=>(a,false),Literal::Negative(a)=>(a,true) };
-                let dep=s.get(&a.predicate).copied().unwrap_or(0).checked_add(if neg { 1 } else { 0 })
+                let dep=s.get(&a.predicate).copied().unwrap_or(0u32).checked_add(if neg { 1u32 } else { 0u32 })
                     .ok_or(DatalogError::UnstratifiableNegation)?;
                 required=required.max(dep);
             }
