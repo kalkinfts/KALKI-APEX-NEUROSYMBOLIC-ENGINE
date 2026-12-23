@@ -8,6 +8,7 @@
 
 use frost_ristretto255 as frost;
 use std::collections::{BTreeMap, BTreeSet};
+use rand_core::OsRng;
 use thiserror::Error;
 
 pub use frost::{keys::{KeyPackage, PublicKeyPackage}, Identifier};
@@ -62,7 +63,7 @@ impl DkgRound1 {
         if n < 2 || threshold < 2 || threshold > n || !ids.contains(&own_id) {
             return Err(FrostProtocolError::InvalidConfiguration);
         }
-        let mut rng = rand::rngs::OsRng;
+        let mut rng = OsRng;
         let (secret, package) = frost::keys::dkg::part1(own_id, n, threshold, &mut rng)
             .map_err(|e| FrostProtocolError::Frost(e.to_string()))?;
         let encoded = package.serialize()
@@ -186,7 +187,7 @@ pub fn sign_once(nonce: OneShotSigningNonce, signing_package: &frost::SigningPac
 {
     let share = frost::round2::sign(signing_package, &nonce.0, key_package)
         .map_err(|e| FrostProtocolError::Frost(e.to_string()))?;
-    share.serialize().map_err(|e| FrostProtocolError::Serialization(e.to_string()))
+    Ok(share.serialize())
 }
 
 /// Aggregate shares and verify the final signature before returning its bytes.
