@@ -231,7 +231,10 @@ struct PeerKeys {
 }
 
 #[derive(Clone, Default)]
-pub struct PeerKeyring { peers: BTreeMap<u64, PeerKeys> }
+pub struct PeerKeyring {
+    peers: BTreeMap<u64, PeerKeys>,
+    certificate_pins: BTreeMap<(u64, u64), [u8; 32]>,
+}
 
 impl PeerKeyring {
     pub fn register_peer(&mut self, peer_id: u64, epoch: u64, key: VerifyingKey) -> Result<(), IdentityError> {
@@ -247,6 +250,36 @@ impl PeerKeyring {
             active_epoch: epoch, keys: BTreeMap::from([(epoch, key)]), last_nonce: 0,
             last_digest: [0; 32], node_id, last_hlc: None,
         });
+        Ok(())
+    }
+
+    /// Bind an operator-provisioned peer key to the exact TLS leaf certificate.
+    /// The binding itself must be signed by the currently registered Ed25519 key.
+    pub fn bind_peer_certificate(
+        &mut self,
+        binding: &CertificateBinding,
+        leaf_certificate_der: &[u8],
+    ) -> Result<(), IdentityError> {
+        binding.verify(binding.peer_id, binding.key_epoch, leaf_certificate_der, self)?;
+        self.certificate_pins.insert(
+            (binding.peer_id, binding.key_epoch),
+            certificate_digest(leaf_certificate_der),
+        );
+        Ok(())
+    }
+
+    /// Require a previously verified Ed25519 certificate binding for this peer epoch.
+    pub fn verify_peer_certificate(
+        &self,
+        peer_id: u64,
+        epoch: u64,
+        leaf_certificate_der: &[u8],
+    ) -> Result<(), IdentityError> {
+        let expected = self.certificate_pins.get(&(peer_id, epoch))
+            .ok_or(IdentityError::CertificateMismatch)?;
+        if *expected != certificate_digest(leaf_certificate_der) {
+            return Err(IdentityError::CertificateMismatch);
+        }
         Ok(())
     }
 
@@ -316,6 +349,7 @@ impl PeerKeyring {
         peer.keys.clear();
         peer.keys.insert(b.new_epoch, new_key);
         peer.active_epoch = b.new_epoch;
+        self.certificate_pins.retain(|(peer_id, _), _| *peer_id != b.peer_id);
         peer.last_nonce = peer.last_nonce.max(b.activation_nonce);
         Ok(())
     }
@@ -368,6 +402,22 @@ mod tests {
         FrameBody { protocol:crate::PROTOCOL_ID, peer_id:42, key_epoch:epoch, nonce,
             timestamp: HlcTimestamp { wall_time_ms: nonce, logical_counter: 0, node_id: peer_node_id(42) },
             previous_digest:[0;32], payload:b"fact".to_vec() }
+    }
+
+    #[test]
+    fn binds_tls_leaf_certificate_to_registered_ed25519_peer_epoch() {
+        let signing = key(14);
+        let certificate = b"test leaf certificate DER";
+        let binding = CertificateBinding::sign(42, 1, certificate, &signing);
+        let mut ring = PeerKeyring::default();
+        ring.register_peer(42, 1, signing.verifying_key()).unwrap();
+        ring.bind_peer_certificate(&binding, certificate).unwrap();
+        assert!(ring.verify_peer_certificate(42, 1, certificate).is_ok());
+        assert_eq!(ring.verify_peer_certificate(42, 1, b"different certificate"),
+            Err(IdentityError::CertificateMismatch));
+        let mut altered = binding;
+        altered.signature[0] ^= 1;
+        assert!(ring.bind_peer_certificate(&altered, certificate).is_err());
     }
 
     #[test]
