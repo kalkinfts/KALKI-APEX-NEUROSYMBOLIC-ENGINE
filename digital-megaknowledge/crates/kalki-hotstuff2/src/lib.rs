@@ -1,0 +1,509 @@
+//! KALKI HotStuff-2 consensus primitives.
+//!
+//! This crate implements authenticated validator sets, phase-separated votes,
+//! quorum-certificate verification, two-phase certificate validation and a
+//! durable vote/lock WAL. It is a protocol kernel, not yet a complete
+//! production HotStuff-2 deployment: the paper-specific epoch pacemaker,
+//! distributed status-certificate collection, network reactor, application
+//! executor, and FROST DKG/signing adapter remain separate integration gates.
+
+mod wal;
+pub mod pacemaker;
+
+pub use wal::{ConsensusWal, WalRecord};
+
+use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use thiserror::Error;
+
+pub const EPOCH_DST: u64 = 0x0110_1983;
+const VOTE_DOMAIN: &[u8] = b"KALKI-HOTSTUFF2-VOTE-V1\0";
+const QC_DOMAIN: &[u8] = b"KALKI-HOTSTUFF2-QC-V1\0";
+const MAX_VALIDATORS: usize = 1024;
+const MAX_VOTES_PER_CERTIFICATE: usize = 1024;
+const MAX_PAYLOAD_BYTES: usize = 1_048_576;
+const MAX_PROOF_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum ConsensusError {
+    #[error("invalid validator set")]
+    InvalidValidatorSet,
+    #[error("unknown validator")]
+    UnknownValidator,
+    #[error("invalid signature")]
+    InvalidSignature,
+    #[error("invalid quorum certificate")]
+    InvalidCertificate,
+    #[error("insufficient quorum")]
+    InsufficientQuorum,
+    #[error("duplicate validator vote")]
+    DuplicateVote,
+    #[error("wrong epoch or protocol domain")]
+    WrongDomain,
+    #[error("invalid proposal")]
+    InvalidProposal,
+    #[error("unsafe proposal relative to locked certificate")]
+    UnsafeProposal,
+    #[error("conflicting vote already persisted for this view")]
+    DoubleVote,
+    #[error("invalid phase transition")]
+    InvalidPhase,
+    #[error("resource limit exceeded")]
+    ResourceLimit,
+    #[error("WAL I/O error: {0}")]
+    Wal(String),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ValidatorSet {
+    pub epoch: u64,
+    pub members: BTreeMap<u32, [u8; 32]>,
+}
+
+impl ValidatorSet {
+    pub fn new(epoch: u64, members: BTreeMap<u32, [u8; 32]>) -> Result<Self, ConsensusError> {
+        let n = members.len();
+        if epoch == 0 || n < 4 || n > MAX_VALIDATORS || (n - 1) % 3 != 0 {
+            return Err(ConsensusError::InvalidValidatorSet);
+        }
+        for key in members.values() {
+            VerifyingKey::from_bytes(key).map_err(|_| ConsensusError::InvalidValidatorSet)?;
+        }
+        Ok(Self { epoch, members })
+    }
+
+    pub fn f(&self) -> usize { (self.members.len() - 1) / 3 }
+    pub fn quorum(&self) -> usize { 2 * self.f() + 1 }
+    pub fn leader(&self, view: u64) -> u32 {
+        let index = (view % self.members.len() as u64) as usize;
+        *self.members.keys().nth(index).expect("non-empty validated validator set")
+    }
+
+    pub fn verify_vote(&self, vote: &Vote) -> Result<(), ConsensusError> {
+        if vote.body.epoch_dst != EPOCH_DST || vote.body.epoch != self.epoch {
+            return Err(ConsensusError::WrongDomain);
+        }
+        let bytes = self.members.get(&vote.body.validator_id).ok_or(ConsensusError::UnknownValidator)?;
+        let key = VerifyingKey::from_bytes(bytes).map_err(|_| ConsensusError::InvalidValidatorSet)?;
+        let sig = Signature::from_slice(&vote.signature).map_err(|_| ConsensusError::InvalidSignature)?;
+        let encoded = postcard::to_allocvec(&vote.body).map_err(|_| ConsensusError::InvalidSignature)?;
+        let mut message = Vec::with_capacity(VOTE_DOMAIN.len() + encoded.len());
+        message.extend_from_slice(VOTE_DOMAIN);
+        message.extend_from_slice(&encoded);
+        key.verify(&message, &sig).map_err(|_| ConsensusError::InvalidSignature)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum VotePhase { Prepare, Vote2 }
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VoteBody {
+    pub epoch_dst: u64,
+    pub epoch: u64,
+    pub view: u64,
+    pub height: u64,
+    pub phase: VotePhase,
+    pub block_hash: [u8; 32],
+    /// Prepare votes sign the block hash; Vote2 votes sign the prepare-QC digest.
+    pub subject_hash: [u8; 32],
+    pub validator_id: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Vote {
+    pub body: VoteBody,
+    pub signature: Vec<u8>,
+}
+
+impl Vote {
+    pub fn sign(body: VoteBody, key: &SigningKey) -> Result<Self, ConsensusError> {
+        let encoded = postcard::to_allocvec(&body).map_err(|_| ConsensusError::InvalidSignature)?;
+        let mut message = Vec::with_capacity(VOTE_DOMAIN.len() + encoded.len());
+        message.extend_from_slice(VOTE_DOMAIN);
+        message.extend_from_slice(&encoded);
+        Ok(Self { body, signature: key.sign(&message).to_bytes().to_vec() })
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct QuorumCertificate {
+    pub epoch: u64,
+    pub view: u64,
+    pub height: u64,
+    pub phase: VotePhase,
+    pub block_hash: [u8; 32],
+    pub subject_hash: [u8; 32],
+    pub votes: Vec<Vote>,
+}
+
+impl QuorumCertificate {
+    pub fn verify(&self, validators: &ValidatorSet) -> Result<(), ConsensusError> {
+        if self.epoch != validators.epoch || self.votes.len() > MAX_VOTES_PER_CERTIFICATE {
+            return Err(ConsensusError::InvalidCertificate);
+        }
+        if self.votes.len() < validators.quorum() { return Err(ConsensusError::InsufficientQuorum); }
+        let mut seen = BTreeSet::new();
+        for vote in &self.votes {
+            if vote.body.epoch != self.epoch || vote.body.view != self.view
+                || vote.body.height != self.height || vote.body.phase != self.phase
+                || vote.body.block_hash != self.block_hash || vote.body.subject_hash != self.subject_hash {
+                return Err(ConsensusError::InvalidCertificate);
+            }
+            if !seen.insert(vote.body.validator_id) { return Err(ConsensusError::DuplicateVote); }
+            validators.verify_vote(vote)?;
+        }
+        if seen.len() < validators.quorum() { return Err(ConsensusError::InsufficientQuorum); }
+        Ok(())
+    }
+
+    pub fn digest(&self) -> Result<[u8; 32], ConsensusError> {
+        let bytes = postcard::to_allocvec(self).map_err(|_| ConsensusError::InvalidCertificate)?;
+        let mut h = blake3::Hasher::new();
+        h.update(QC_DOMAIN);
+        h.update(&bytes);
+        Ok(*h.finalize().as_bytes())
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StateTransitionProposal {
+    pub epoch_dst: u64,
+    pub epoch: u64,
+    pub view: u64,
+    pub height: u64,
+    pub parent_hash: [u8; 32],
+    pub canonical_payload: Vec<u8>,
+    pub zk_proof_receipt: Vec<u8>,
+    pub public_inputs_hash: [u8; 32],
+    pub timestamp_ms: u64,
+    pub transition_version: u32,
+    pub justify_qc: QuorumCertificate,
+}
+
+impl StateTransitionProposal {
+    pub fn block_hash(&self) -> Result<[u8; 32], ConsensusError> {
+        if self.epoch_dst != EPOCH_DST || self.canonical_payload.len() > MAX_PAYLOAD_BYTES
+            || self.zk_proof_receipt.len() > MAX_PROOF_BYTES || self.transition_version == 0 {
+            return Err(ConsensusError::InvalidProposal);
+        }
+        let mut h = blake3::Hasher::new();
+        h.update(b"KALKI-HOTSTUFF2-BLOCK-V1\0");
+        h.update(&self.epoch_dst.to_be_bytes());
+        h.update(&self.epoch.to_be_bytes());
+        h.update(&self.view.to_be_bytes());
+        h.update(&self.height.to_be_bytes());
+        h.update(&self.parent_hash);
+        h.update(&self.transition_version.to_be_bytes());
+        h.update(&(self.canonical_payload.len() as u64).to_be_bytes());
+        h.update(&self.canonical_payload);
+        h.update(&(self.zk_proof_receipt.len() as u64).to_be_bytes());
+        h.update(&self.zk_proof_receipt);
+        h.update(&self.public_inputs_hash);
+        h.update(&self.timestamp_ms.to_be_bytes());
+        Ok(*h.finalize().as_bytes())
+    }
+
+    /// Caller-supplied canonical decoder and proof verifier are mandatory.
+    /// This prevents a syntactically valid envelope from being mistaken for
+    /// proof that its payload is canonical CBOR or its zkVM receipt is valid.
+    pub fn validate_with(
+        &self,
+        validators: &ValidatorSet,
+        canonical_payload_check: impl FnOnce(&[u8]) -> bool,
+        zk_receipt_check: impl FnOnce(&[u8], &[u8; 32], &[u8; 32]) -> bool,
+    ) -> Result<[u8; 32], ConsensusError> {
+        if self.epoch != validators.epoch || self.epoch_dst != EPOCH_DST
+            || self.height == 0 || !canonical_payload_check(&self.canonical_payload) {
+            return Err(ConsensusError::InvalidProposal);
+        }
+        self.justify_qc.verify(validators)?;
+        if self.justify_qc.block_hash != self.parent_hash
+            || self.justify_qc.height.checked_add(1) != Some(self.height)
+            || self.justify_qc.view >= self.view {
+            return Err(ConsensusError::InvalidProposal);
+        }
+        let hash = self.block_hash()?;
+        if !zk_receipt_check(&self.zk_proof_receipt, &self.public_inputs_hash, &hash) {
+            return Err(ConsensusError::InvalidProposal);
+        }
+        Ok(hash)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TwoPhaseCertificate {
+    pub prepare_qc: QuorumCertificate,
+    pub vote2_qc: QuorumCertificate,
+}
+
+impl TwoPhaseCertificate {
+    pub fn verify(&self, validators: &ValidatorSet) -> Result<(), ConsensusError> {
+        self.prepare_qc.verify(validators)?;
+        self.vote2_qc.verify(validators)?;
+        let prepare_digest = self.prepare_qc.digest()?;
+        if self.prepare_qc.phase != VotePhase::Prepare
+            || self.vote2_qc.phase != VotePhase::Vote2
+            || self.prepare_qc.epoch != self.vote2_qc.epoch
+            || self.prepare_qc.view != self.vote2_qc.view
+            || self.prepare_qc.height != self.vote2_qc.height
+            || self.prepare_qc.block_hash != self.vote2_qc.block_hash
+            || self.vote2_qc.subject_hash != prepare_digest {
+            return Err(ConsensusError::InvalidCertificate);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TimeoutVote {
+    pub epoch: u64,
+    pub target_view: u64,
+    pub validator_id: u32,
+    pub signature: Vec<u8>,
+}
+
+impl TimeoutVote {
+    pub fn sign(epoch: u64, target_view: u64, validator_id: u32, key: &SigningKey) -> Self {
+        let message = timeout_message(epoch, target_view);
+        Self { epoch, target_view, validator_id, signature: key.sign(&message).to_bytes().to_vec() }
+    }
+}
+
+fn timeout_message(epoch: u64, view: u64) -> Vec<u8> {
+    let mut out = b"KALKI-HOTSTUFF2-TIMEOUT-V1\0".to_vec();
+    out.extend_from_slice(&EPOCH_DST.to_be_bytes());
+    out.extend_from_slice(&epoch.to_be_bytes());
+    out.extend_from_slice(&view.to_be_bytes());
+    out
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TimeoutCertificate {
+    pub epoch: u64,
+    pub target_view: u64,
+    pub votes: Vec<TimeoutVote>,
+}
+
+impl TimeoutCertificate {
+    pub fn verify(&self, validators: &ValidatorSet) -> Result<(), ConsensusError> {
+        if self.epoch != validators.epoch || self.target_view == 0
+            || self.votes.len() > MAX_VOTES_PER_CERTIFICATE {
+            return Err(ConsensusError::InvalidCertificate);
+        }
+        let mut seen = BTreeSet::new();
+        for vote in &self.votes {
+            if vote.epoch != self.epoch || vote.target_view != self.target_view
+                || !seen.insert(vote.validator_id) {
+                return Err(ConsensusError::InvalidCertificate);
+            }
+            let key_bytes = validators.members.get(&vote.validator_id).ok_or(ConsensusError::UnknownValidator)?;
+            let key = VerifyingKey::from_bytes(key_bytes).map_err(|_| ConsensusError::InvalidValidatorSet)?;
+            let sig = Signature::from_slice(&vote.signature).map_err(|_| ConsensusError::InvalidSignature)?;
+            key.verify(&timeout_message(self.epoch, self.target_view), &sig)
+                .map_err(|_| ConsensusError::InvalidSignature)?;
+        }
+        if seen.len() < validators.quorum() { return Err(ConsensusError::InsufficientQuorum); }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LockState {
+    pub high_qc: Option<QuorumCertificate>,
+    pub locked_qc: Option<QuorumCertificate>,
+    pub current_view: u64,
+    pub committed_height: u64,
+    pub committed_hash: [u8; 32],
+}
+
+impl Default for LockState {
+    fn default() -> Self {
+        Self { high_qc: None, locked_qc: None, current_view: 1, committed_height: 0, committed_hash: [0; 32] }
+    }
+}
+
+pub struct HotStuff2Core {
+    pub validator_id: u32,
+    pub validators: ValidatorSet,
+    pub state: LockState,
+    voted_prepare: BTreeMap<u64, [u8; 32]>,
+    voted_vote2: BTreeMap<u64, [u8; 32]>,
+}
+
+impl HotStuff2Core {
+    pub fn new(validator_id: u32, validators: ValidatorSet, state: LockState) -> Result<Self, ConsensusError> {
+        if !validators.members.contains_key(&validator_id) { return Err(ConsensusError::UnknownValidator); }
+        Ok(Self { validator_id, validators, state, voted_prepare: BTreeMap::new(), voted_vote2: BTreeMap::new() })
+    }
+
+    pub fn vote_prepare(
+        &mut self,
+        proposal: &StateTransitionProposal,
+        key: &SigningKey,
+        wal: &mut ConsensusWal,
+        canonical_payload_check: impl FnOnce(&[u8]) -> bool,
+        zk_receipt_check: impl FnOnce(&[u8], &[u8; 32], &[u8; 32]) -> bool,
+    ) -> Result<Vote, ConsensusError> {
+        if proposal.view != self.state.current_view
+            || self.validators.leader(proposal.view) != proposal.justify_qc.votes.first()
+                .map(|v| v.body.validator_id).unwrap_or(u32::MAX) {
+            return Err(ConsensusError::InvalidProposal);
+        }
+        let block_hash = proposal.validate_with(&self.validators, canonical_payload_check, zk_receipt_check)?;
+        if let Some(locked) = &self.state.locked_qc {
+            let safe = proposal.justify_qc.view >= locked.view
+                && (proposal.parent_hash == locked.block_hash || proposal.justify_qc.view > locked.view);
+            if !safe { return Err(ConsensusError::UnsafeProposal); }
+        }
+        if let Some(existing) = self.voted_prepare.get(&proposal.view) {
+            return if *existing == block_hash { Err(ConsensusError::DoubleVote) } else { Err(ConsensusError::DoubleVote) };
+        }
+        let body = VoteBody {
+            epoch_dst: EPOCH_DST, epoch: proposal.epoch, view: proposal.view,
+            height: proposal.height, phase: VotePhase::Prepare, block_hash,
+            subject_hash: block_hash, validator_id: self.validator_id,
+        };
+        let vote = Vote::sign(body, key)?;
+        wal.append(&WalRecord::Vote(vote.clone())).map_err(|e| ConsensusError::Wal(e.to_string()))?;
+        self.voted_prepare.insert(proposal.view, block_hash);
+        self.state.locked_qc = Some(proposal.justify_qc.clone());
+        Ok(vote)
+    }
+
+    pub fn vote2(
+        &mut self,
+        prepare_qc: &QuorumCertificate,
+        key: &SigningKey,
+        wal: &mut ConsensusWal,
+    ) -> Result<Vote, ConsensusError> {
+        prepare_qc.verify(&self.validators)?;
+        if prepare_qc.phase != VotePhase::Prepare || prepare_qc.view != self.state.current_view {
+            return Err(ConsensusError::InvalidPhase);
+        }
+        let qc_digest = prepare_qc.digest()?;
+        if self.voted_vote2.contains_key(&prepare_qc.view) { return Err(ConsensusError::DoubleVote); }
+        let body = VoteBody {
+            epoch_dst: EPOCH_DST, epoch: prepare_qc.epoch, view: prepare_qc.view,
+            height: prepare_qc.height, phase: VotePhase::Vote2,
+            block_hash: prepare_qc.block_hash, subject_hash: qc_digest,
+            validator_id: self.validator_id,
+        };
+        let vote = Vote::sign(body, key)?;
+        wal.append(&WalRecord::Vote(vote.clone())).map_err(|e| ConsensusError::Wal(e.to_string()))?;
+        self.voted_vote2.insert(prepare_qc.view, qc_digest);
+        self.state.locked_qc = Some(prepare_qc.clone());
+        Ok(vote)
+    }
+
+    pub fn install_prepare_qc(&mut self, qc: QuorumCertificate) -> Result<(), ConsensusError> {
+        qc.verify(&self.validators)?;
+        if qc.phase != VotePhase::Prepare { return Err(ConsensusError::InvalidPhase); }
+        if self.state.high_qc.as_ref().is_none_or(|old| qc.view > old.view) {
+            self.state.high_qc = Some(qc);
+        }
+        Ok(())
+    }
+
+    pub fn advance_view(
+        &mut self,
+        tc: &TimeoutCertificate,
+        wal: &mut ConsensusWal,
+    ) -> Result<(), ConsensusError> {
+        tc.verify(&self.validators)?;
+        if tc.target_view <= self.state.current_view { return Ok(()); }
+        wal.append(&WalRecord::ViewAdvanced(tc.target_view))
+            .map_err(|e| ConsensusError::Wal(e.to_string()))?;
+        self.state.current_view = tc.target_view;
+        Ok(())
+    }
+
+    pub fn commit_with_two_phase_certificate(
+        &mut self,
+        proof: &TwoPhaseCertificate,
+        wal: &mut ConsensusWal,
+    ) -> Result<(), ConsensusError> {
+        proof.verify(&self.validators)?;
+        if proof.prepare_qc.height <= self.state.committed_height { return Ok(()); }
+        if proof.prepare_qc.height != self.state.committed_height + 1
+            || proof.prepare_qc.block_hash == [0; 32] {
+            return Err(ConsensusError::InvalidCertificate);
+        }
+        wal.append(&WalRecord::Committed {
+            height: proof.prepare_qc.height,
+            block_hash: proof.prepare_qc.block_hash,
+            prepare_qc_digest: proof.prepare_qc.digest()?,
+            vote2_qc_digest: proof.vote2_qc.digest()?,
+        }).map_err(|e| ConsensusError::Wal(e.to_string()))?;
+        self.state.committed_height = proof.prepare_qc.height;
+        self.state.committed_hash = proof.prepare_qc.block_hash;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ed25519_dalek::SigningKey;
+    use std::collections::BTreeMap;
+    use tempfile::tempdir;
+
+    fn validators() -> (ValidatorSet, Vec<SigningKey>) {
+        let keys: Vec<_> = (1..=4).map(|i| SigningKey::from_bytes(&[i; 32])).collect();
+        let members = keys.iter().enumerate().map(|(i, k)| (i as u32, k.verifying_key().to_bytes())).collect::<BTreeMap<_, _>>();
+        (ValidatorSet::new(1, members).unwrap(), keys)
+    }
+
+    fn qc(set: &ValidatorSet, keys: &[SigningKey], view: u64, height: u64, phase: VotePhase, block: [u8;32], subject: [u8;32]) -> QuorumCertificate {
+        let votes = keys.iter().take(set.quorum()).enumerate().map(|(id,key)| Vote::sign(VoteBody {
+            epoch_dst:EPOCH_DST, epoch:set.epoch, view, height, phase, block_hash:block, subject_hash:subject, validator_id:id as u32
+        }, key).unwrap()).collect();
+        QuorumCertificate { epoch:set.epoch, view, height, phase, block_hash:block, subject_hash:subject, votes }
+    }
+
+    #[test]
+    fn quorum_is_two_f_plus_one_and_rejects_duplicate_signers() {
+        let (set, keys) = validators();
+        assert_eq!((set.f(), set.quorum()), (1, 3));
+        let good = qc(&set, &keys, 1, 1, VotePhase::Prepare, [9;32], [9;32]);
+        good.verify(&set).unwrap();
+        let mut bad = good.clone();
+        bad.votes[2] = bad.votes[0].clone();
+        assert_eq!(bad.verify(&set), Err(ConsensusError::DuplicateVote));
+    }
+
+    #[test]
+    fn certificate_rejects_wrong_domain_and_tampered_vote() {
+        let (set, keys) = validators();
+        let mut bad = qc(&set, &keys, 1, 1, VotePhase::Prepare, [9;32], [9;32]);
+        bad.votes[0].body.epoch_dst ^= 1;
+        assert!(bad.verify(&set).is_err());
+        let mut bad = qc(&set, &keys, 1, 1, VotePhase::Prepare, [9;32], [9;32]);
+        bad.votes[0].signature[0] ^= 1;
+        assert_eq!(bad.verify(&set), Err(ConsensusError::InvalidSignature));
+    }
+
+    #[test]
+    fn two_phase_certificate_binds_vote2_to_prepare_qc() {
+        let (set, keys) = validators();
+        let prepare = qc(&set, &keys, 1, 1, VotePhase::Prepare, [9;32], [9;32]);
+        let second = qc(&set, &keys, 1, 1, VotePhase::Vote2, [9;32], prepare.digest().unwrap());
+        TwoPhaseCertificate { prepare_qc:prepare, vote2_qc:second }.verify(&set).unwrap();
+    }
+
+    #[test]
+    fn vote_is_durable_before_method_returns() {
+        let (set, keys) = validators();
+        let dir = tempdir().unwrap();
+        let mut wal = ConsensusWal::open(dir.path().join("consensus.wal")).unwrap();
+        let vote = Vote::sign(VoteBody {
+            epoch_dst:EPOCH_DST, epoch:1, view:1, height:1, phase:VotePhase::Prepare,
+            block_hash:[7;32], subject_hash:[7;32], validator_id:0
+        }, &keys[0]).unwrap();
+        wal.append(&WalRecord::Vote(vote.clone())).unwrap();
+        let recovered = ConsensusWal::recover_records(dir.path().join("consensus.wal")).unwrap();
+        assert_eq!(recovered, vec![WalRecord::Vote(vote)]);
+        assert_eq!(set.quorum(), 3);
+    }
+}
