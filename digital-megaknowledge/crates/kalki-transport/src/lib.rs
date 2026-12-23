@@ -256,3 +256,64 @@ mod tests {
         assert!(replay.accept(&stale).is_err());
     }
 }
+
+
+#[cfg(test)]
+mod quic_mtls_tests {
+    use super::*;
+    use rcgen::{BasicConstraints,CertificateParams,ExtendedKeyUsagePurpose,IsCa,KeyPair,KeyUsagePurpose};
+    use std::{collections::BTreeMap,net::SocketAddr,sync::Arc};
+    use tempfile::tempdir;
+
+    fn test_identity(directory:&Path)->(IdentityFiles,[u8;32]) {
+        let mut ca_params=CertificateParams::default();
+        ca_params.is_ca=IsCa::Ca(BasicConstraints::Unconstrained);
+        ca_params.key_usages=vec![KeyUsagePurpose::KeyCertSign,KeyUsagePurpose::CrlSign];
+        let ca_key=KeyPair::generate().unwrap();
+        let ca_cert=ca_params.self_signed(&ca_key).unwrap();
+
+        let mut leaf_params=CertificateParams::new(vec!["localhost".to_string()]).unwrap();
+        leaf_params.extended_key_usages=vec![
+            ExtendedKeyUsagePurpose::ServerAuth,
+            ExtendedKeyUsagePurpose::ClientAuth,
+        ];
+        let leaf_key=KeyPair::generate().unwrap();
+        let leaf_cert=leaf_params.signed_by(&leaf_key,&ca_cert,&ca_key).unwrap();
+        let ca_path=directory.join("test-ca.pem");
+        let cert_path=directory.join("node.pem");
+        let key_path=directory.join("node-key.pem");
+        std::fs::write(&ca_path,ca_cert.pem()).unwrap();
+        std::fs::write(&cert_path,leaf_cert.pem()).unwrap();
+        std::fs::write(&key_path,leaf_key.serialize_pem()).unwrap();
+        let fingerprint=*blake3::hash(leaf_cert.der().as_ref()).as_bytes();
+        (IdentityFiles{certificate_chain:cert_path,private_key:key_path,trusted_ca:ca_path},fingerprint)
+    }
+
+    #[tokio::test]
+    async fn quic_tls13_requires_both_certificates_and_transfers_signed_frame() {
+        let directory=tempdir().unwrap();
+        let (identity,fingerprint)=test_identity(directory.path());
+        let server=Arc::new(server_endpoint("127.0.0.1:0".parse::<SocketAddr>().unwrap(),&identity).unwrap());
+        let address=server.local_addr().unwrap();
+        let expected=BTreeMap::from([(55,fingerprint)]);
+        let server_expected=expected.clone();
+        let server_task=tokio::spawn(async move {
+            let connection=accept(&server).await.unwrap();
+            let verified=verify_peer_certificate(&connection,55,&server_expected).unwrap();
+            let frame=receive_frame(&connection).await.unwrap();
+            (verified,frame)
+        });
+
+        let client=client_endpoint("127.0.0.1:0".parse().unwrap(),&identity).unwrap();
+        let connection=connect(&client,address,"localhost").await.unwrap();
+        assert_eq!(verify_peer_certificate(&connection,55,&expected).unwrap(),fingerprint);
+        let signing=SigningKey::from_bytes(&[55;32]);
+        let frame=SignedFrame::sign(55,7,1,b"mutual-authenticated".to_vec(),&signing).unwrap();
+        send_frame(&connection,&frame).await.unwrap();
+
+        let (server_fingerprint,received)=server_task.await.unwrap();
+        assert_eq!(server_fingerprint,fingerprint);
+        assert_eq!(received,frame);
+        received.verify(55,&signing.verifying_key()).unwrap();
+    }
+}
