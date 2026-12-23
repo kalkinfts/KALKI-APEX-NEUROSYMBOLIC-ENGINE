@@ -45,7 +45,7 @@ pub fn prove_batch(input: &BatchInput) -> Result<ProvedBatch> {
     ensure!(output.previous_state_root == input.previous_state_root, "journal predecessor root mismatch");
     ensure!(output.frame_count as usize == input.frames.len(), "journal frame count mismatch");
     let mut journal_hasher = Sha3_256::new();
-    journal_hasher.update(b\"KALKI-ZKVM-PUBLIC-JOURNAL-V1\\0\");
+    journal_hasher.update(b"KALKI-ZKVM-PUBLIC-JOURNAL-V1\0");
     journal_hasher.update(&receipt.journal.bytes);
     let public_inputs_hash: [u8; 32] = journal_hasher.finalize().into();
     Ok(ProvedBatch { output, public_inputs_hash, receipt })
