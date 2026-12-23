@@ -82,11 +82,11 @@ pub fn run_datalog_partition_simulation(
     for _ in 0..(nodes * 3) {
         for source in 0..nodes {
             let batch = engines[source].export_proofs();
-            for target in 0..nodes {
+            for (target, engine) in engines.iter_mut().enumerate() {
                 if source == target { continue; }
-                let count = engines[target].import_peer_proofs(batch.clone(), &rules)?;
+                let count = engine.import_peer_proofs(batch.clone(), &rules)?;
                 if count == 0 { replayed += 1; } else { delivered += 1; }
-                engines[target].evaluate(&rules, 64)?;
+                engine.evaluate(&rules, 64)?;
             }
         }
     }
