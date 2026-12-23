@@ -1,0 +1,32 @@
+name: KALKI HotStuff-2 consensus conformance
+
+on:
+  pull_request:
+    paths:
+      - "digital-megaknowledge/Cargo.toml"
+      - "digital-megaknowledge/crates/kalki-hotstuff2/**"
+      - ".github/workflows/kalki-hotstuff2.yml"
+  push:
+    branches:
+      - "feat/kalki-hotstuff2-consensus-core"
+    paths:
+      - "digital-megaknowledge/Cargo.toml"
+      - "digital-megaknowledge/crates/kalki-hotstuff2/**"
+      - ".github/workflows/kalki-hotstuff2.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kalki-hotstuff2-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  consensus:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run consensus unit and recovery tests
+        run: cargo test --manifest-path digital-megaknowledge/crates/kalki-hotstuff2/Cargo.toml
