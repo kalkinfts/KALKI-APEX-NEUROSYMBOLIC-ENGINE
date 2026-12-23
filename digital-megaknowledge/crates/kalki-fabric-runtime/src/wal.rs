@@ -2,18 +2,36 @@
 //! Incomplete final frames are truncated; complete CRC/signature failures fail closed.
 use crate::identity::{PeerKeyring, SignedFrame};
 use crate::transport::{authenticate_signed_frame, AuthenticatedFrame, MAX_SIGNED_FRAME_BYTES};
+use crate::snapshot::{read_verified_snapshot, write_snapshot_atomic, SignedSnapshot};
 use std::{
     fs::{File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
-    path::Path,
+    path::{Path, PathBuf},
+    collections::BTreeSet,
 };
 
 const HEADER_LEN: u64 = 8;
 
+fn previous_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".previous");
+    PathBuf::from(name)
+}
+
+#[cfg(unix)]
+fn sync_parent(path: &Path) -> io::Result<()> {
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    OpenOptions::new().read(true).open(parent)?.sync_all()
+}
+#[cfg(not(unix))]
+fn sync_parent(_path: &Path) -> io::Result<()> { Ok(()) }
+
 pub struct FileWal {
-    file: File,
+    file: Option<File>,
+    path: PathBuf,
     valid_offset: u64,
     poisoned: bool,
+    live_frames: Vec<Vec<u8>>,
 }
 
 impl FileWal {
@@ -23,11 +41,18 @@ impl FileWal {
         path: P,
         keyring: &mut PeerKeyring,
     ) -> io::Result<(Self, Vec<AuthenticatedFrame>)> {
-        let mut file = OpenOptions::new().read(true).write(true).create(true).open(path)?;
+        let path = path.as_ref().to_path_buf();
+        let backup = previous_path(&path);
+        if !path.exists() && backup.exists() {
+            std::fs::rename(&backup, &path)?;
+            sync_parent(&path)?;
+        }
+        let mut file = OpenOptions::new().read(true).write(true).create(true).open(&path)?;
         let file_len = file.metadata()?.len();
         let mut cursor = 0_u64;
         let mut staged_keyring = keyring.clone();
         let mut recovered = Vec::new();
+        let mut live_frames = Vec::new();
         file.seek(SeekFrom::Start(0))?;
 
         while cursor < file_len {
@@ -67,13 +92,18 @@ impl FileWal {
                 io::Error::new(io::ErrorKind::PermissionDenied, format!("WAL identity validation failed: {e}")))?;
             let authenticated = authenticate_signed_frame(&bytes, &mut staged_keyring).map_err(|e|
                 io::Error::new(io::ErrorKind::PermissionDenied, format!("WAL authentication failed: {e}")))?;
+            live_frames.push(authenticated.wire_bytes.clone());
             recovered.push(authenticated);
             cursor = frame_end;
         }
 
         file.seek(SeekFrom::End(0))?;
         *keyring = staged_keyring;
-        Ok((Self { file, valid_offset: cursor, poisoned: false }, recovered))
+        if backup.exists() {
+            std::fs::remove_file(&backup)?;
+            sync_parent(&path)?;
+        }
+        Ok((Self { file: Some(file), path, valid_offset: cursor, poisoned: false, live_frames }, recovered))
     }
 
     /// Validate identity/replay state before writing, then fsync the complete
@@ -102,7 +132,8 @@ impl FileWal {
         frame.extend_from_slice(&crc.to_le_bytes());
         frame.extend_from_slice(wire_bytes);
 
-        if let Err(error) = self.file.write_all(&frame).and_then(|_| self.file.sync_data()) {
+        let file = self.file.as_mut().ok_or_else(|| io::Error::new(io::ErrorKind::Other, "WAL file is not open"))?;
+        if let Err(error) = file.write_all(&frame).and_then(|_| file.sync_data()) {
             self.poisoned = true;
             return Err(error);
         }
@@ -115,11 +146,114 @@ impl FileWal {
             }
         };
         self.valid_offset += frame.len() as u64;
+        self.live_frames.push(wire_bytes.to_vec());
         Ok((self.valid_offset, authenticated))
     }
 
     pub fn valid_offset(&self) -> u64 { self.valid_offset }
-    pub fn sync_all(&self) -> io::Result<()> { self.file.sync_all() }
+    pub fn sync_all(&self) -> io::Result<()> {
+        self.file.as_ref().ok_or_else(|| io::Error::new(io::ErrorKind::Other, "WAL file is not open"))?.sync_all()
+    }
+
+    /// Compact only after a trusted authority signs a checkpoint that covers
+    /// the exact current WAL offset. The snapshot is durable before the WAL
+    /// replacement begins. A previous-file fallback handles interruption
+    /// between the two atomic renames.
+    pub fn compact_with_snapshot(
+        &mut self,
+        snapshot_path: &Path,
+        snapshot: &SignedSnapshot,
+        trusted_authorities: &BTreeSet<[u8; 32]>,
+    ) -> io::Result<()> {
+        if self.poisoned { return Err(io::Error::new(io::ErrorKind::Other, "WAL is poisoned")); }
+        if !snapshot.verify(trusted_authorities, crate::PROTOCOL_ID) {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "snapshot authority signature rejected"));
+        }
+        if snapshot.body.covered_wal_offset != self.valid_offset {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "snapshot does not cover current WAL offset"));
+        }
+        for peer_id in snapshot.body.nonce_watermarks.keys() {
+            if !snapshot.body.peer_epochs.contains_key(peer_id) {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "snapshot nonce watermark lacks peer epoch"));
+            }
+        }
+        write_snapshot_atomic(snapshot_path, snapshot)?;
+
+        let mut retained = Vec::new();
+        for bytes in &self.live_frames {
+            let signed: SignedFrame = postcard::from_bytes(bytes).map_err(|e|
+                io::Error::new(io::ErrorKind::InvalidData, format!("invalid in-memory WAL envelope: {e}")))?;
+            let covered = snapshot.body.nonce_watermarks.get(&signed.body.peer_id).copied().unwrap_or(0);
+            if signed.body.nonce > covered { retained.push(bytes.clone()); }
+        }
+
+        let parent = self.path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let name = self.path.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "WAL path has no file name"))?;
+        let temp = parent.join(format!(".{}.compact-{}-{}.tmp", name.to_string_lossy(),
+            std::process::id(), snapshot.body.generation));
+        let backup = previous_path(&self.path);
+        if backup.exists() || temp.exists() {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, "stale compaction temporary or backup exists"));
+        }
+        let mut replacement = OpenOptions::new().write(true).create_new(true).open(&temp)?;
+        let mut new_offset = 0_u64;
+        for bytes in &retained {
+            let len = u32::try_from(bytes.len()).map_err(|_|
+                io::Error::new(io::ErrorKind::InvalidInput, "WAL frame length overflow"))?;
+            let crc = crc32c::crc32c(bytes);
+            replacement.write_all(&len.to_le_bytes())?;
+            replacement.write_all(&crc.to_le_bytes())?;
+            replacement.write_all(bytes)?;
+            new_offset += 8 + bytes.len() as u64;
+        }
+        if let Err(error) = replacement.sync_all() {
+            let _ = std::fs::remove_file(&temp);
+            return Err(error);
+        }
+        drop(replacement);
+        drop(self.file.take());
+
+        if let Err(error) = std::fs::rename(&self.path, &backup) {
+            self.file = Some(OpenOptions::new().read(true).write(true).open(&self.path)?);
+            let _ = std::fs::remove_file(&temp);
+            return Err(error);
+        }
+        sync_parent(&self.path)?;
+        if let Err(error) = std::fs::rename(&temp, &self.path) {
+            let _ = std::fs::rename(&backup, &self.path);
+            sync_parent(&self.path)?;
+            self.file = Some(OpenOptions::new().read(true).write(true).open(&self.path)?);
+            let _ = std::fs::remove_file(&temp);
+            return Err(error);
+        }
+        sync_parent(&self.path)?;
+        std::fs::remove_file(&backup)?;
+        sync_parent(&self.path)?;
+        self.file = Some(OpenOptions::new().read(true).write(true).open(&self.path)?);
+        self.file.as_mut().expect("reopened WAL").seek(SeekFrom::End(0))?;
+        self.valid_offset = new_offset;
+        self.live_frames = retained;
+        Ok(())
+    }
+
+    /// Load a signed checkpoint, restore replay watermarks against already
+    /// provisioned peer keys, then authenticate the retained WAL suffix.
+    pub fn open_with_snapshot<P: AsRef<Path>, S: AsRef<Path>>(
+        path: P,
+        snapshot_path: S,
+        keyring: &mut PeerKeyring,
+        trusted_authorities: &BTreeSet<[u8; 32]>,
+    ) -> io::Result<(Self, Vec<AuthenticatedFrame>, SignedSnapshot)> {
+        let snapshot = read_verified_snapshot(snapshot_path, trusted_authorities, crate::PROTOCOL_ID)?;
+        for (peer_id, nonce) in &snapshot.body.nonce_watermarks {
+            let epoch = snapshot.body.peer_epochs.get(peer_id).copied().ok_or_else(||
+                io::Error::new(io::ErrorKind::InvalidData, "snapshot nonce watermark lacks peer epoch"))?;
+            keyring.restore_watermark(*peer_id, epoch, *nonce).map_err(|e|
+                io::Error::new(io::ErrorKind::PermissionDenied, format!("snapshot replay watermark rejected: {e}")))?;
+        }
+        let (wal, records) = Self::open_and_recover(path, keyring)?;
+        Ok((wal, records, snapshot))
+    }
 }
 
 #[cfg(test)]
