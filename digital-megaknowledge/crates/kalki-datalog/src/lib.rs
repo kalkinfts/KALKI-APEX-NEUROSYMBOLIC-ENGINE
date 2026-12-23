@@ -133,7 +133,7 @@ fn compute_strata(rules:&[Rule], base:impl Iterator<Item=u64>)->Result<BTreeMap<
             let mut required=0u32;
             for l in &r.body {
                 let (a,neg)=match l { Literal::Positive(a)=>(a,false),Literal::Negative(a)=>(a,true) };
-                let dep=s.get(&a.predicate).copied().unwrap_or(0).checked_add(u32::from(neg))
+                let dep=s.get(&a.predicate).copied().unwrap_or(0).checked_add(if neg { 1 } else { 0 })
                     .ok_or(DatalogError::UnstratifiableNegation)?;
                 required=required.max(dep);
             }
