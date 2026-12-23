@@ -529,9 +529,6 @@ impl HotStuff2Core {
         zk_receipt_check: impl FnOnce(&[u8], &[u8; 32], &[u8; 32]) -> bool,
     ) -> Result<(), ConsensusError> {
         proposal.validate_with(&self.validators, canonical_payload_check, zk_receipt_check)?;
-        if proposal.view <= self.state.current_view {
-            return Err(ConsensusError::InvalidProposal);
-        }
         let proof = proposal.high_double_certificate.as_ref().ok_or(ConsensusError::InvalidCertificate)?;
         proof.verify(&self.validators)?;
         let height = proof.prepare_qc.height;
