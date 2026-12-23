@@ -63,7 +63,7 @@ impl DkgRound1 {
         if n < 2 || threshold < 2 || threshold > n || !ids.contains(&own_id) {
             return Err(FrostProtocolError::InvalidConfiguration);
         }
-        let mut rng = OsRng;
+        let rng = OsRng;
         let (secret, package) = frost::keys::dkg::part1(own_id, n, threshold, rng)
             .map_err(|e| FrostProtocolError::Frost(e.to_string()))?;
         let encoded = package.serialize()
