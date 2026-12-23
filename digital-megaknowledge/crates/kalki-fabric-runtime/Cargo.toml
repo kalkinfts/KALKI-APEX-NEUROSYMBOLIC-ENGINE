@@ -8,6 +8,7 @@ license.workspace = true
 anyhow.workspace = true
 blake3.workspace = true
 ed25519-dalek.workspace = true
+kalki-partitioned-ledger = { path = "../kalki-partitioned-ledger" }
 crc32c = "0.6"
 serde.workspace = true
 postcard = { version = "1.0", features = ["alloc"] }
@@ -20,3 +21,6 @@ thiserror = "2"
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+tempfile = "3.14"
