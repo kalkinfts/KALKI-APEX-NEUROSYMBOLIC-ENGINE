@@ -88,3 +88,30 @@ test("oversized payloads are rejected before event creation", () => {
   assert.throws(() => sim.write("node-0", "large", "x".repeat(12_001)), /12000/);
   assert.equal(sim.nodes()[0].acceptedEvents, 0);
 });
+
+test("later tombstones deterministically remove prior values", () => {
+  const sim = createSimulation({ nodeCount: 2 });
+  sim.write("node-0", "profile.name", "Ada");
+  sim.write("node-0", "profile.name", null, { tombstone: true });
+  sim.run(8);
+  assert.equal(Object.hasOwn(sim.nodes()[0].state, "profile.name"), false);
+  assert.equal(sim.converged(), true);
+});
+
+test("packet loss is repeatable for a fixed seed", () => {
+  const scenario = () => {
+    const sim = createSimulation({ nodeCount: 5, seed: 12345, dropRate: 0.35, maxMessagesPerPeerPerRound: 2 });
+    for (let i = 0; i < 5; i += 1) sim.write(`node-${i}`, `k-${i}`, i);
+    sim.run(30);
+    return sim.report();
+  };
+  assert.deepEqual(scenario(), scenario());
+});
+
+test("oversized replication messages are not accepted by peers", () => {
+  const sim = createSimulation({ nodeCount: 2, maxMessageBytes: 128 });
+  sim.write("node-0", "large", "x".repeat(300));
+  sim.run(2);
+  assert.ok(sim.metrics().oversized > 0);
+  assert.equal(sim.nodes()[1].acceptedEvents, 0);
+});
