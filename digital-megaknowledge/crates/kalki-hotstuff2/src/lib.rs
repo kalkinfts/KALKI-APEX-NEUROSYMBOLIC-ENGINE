@@ -182,6 +182,7 @@ pub struct StateTransitionProposal {
     pub timestamp_ms: u64,
     pub transition_version: u32,
     pub justify_qc: QuorumCertificate,
+    pub high_double_certificate: Option<TwoPhaseCertificate>,
     pub signature: Vec<u8>,
 }
 
@@ -211,11 +212,16 @@ impl StateTransitionProposal {
     pub fn sign(&mut self, key: &SigningKey) -> Result<(), ConsensusError> {
         let hash = self.block_hash()?;
         let qc_digest = self.justify_qc.digest()?;
+        let double_digest = match &self.high_double_certificate {
+            Some(certificate) => certificate.prepare_qc.digest()?,
+            None => [0; 32],
+        };
         let mut message = b"KALKI-HOTSTUFF2-PROPOSAL-V1\\0".to_vec();
         message.extend_from_slice(&self.proposer_id.to_be_bytes());
         message.extend_from_slice(&self.view.to_be_bytes());
         message.extend_from_slice(&hash);
         message.extend_from_slice(&qc_digest);
+        message.extend_from_slice(&double_digest);
         self.signature = key.sign(&message).to_bytes().to_vec();
         Ok(())
     }
@@ -240,16 +246,29 @@ impl StateTransitionProposal {
             || self.justify_qc.view >= self.view {
             return Err(ConsensusError::InvalidProposal);
         }
+        if let Some(double_certificate) = &self.high_double_certificate {
+            double_certificate.verify(validators)?;
+            if double_certificate.prepare_qc.block_hash != self.parent_hash
+                || double_certificate.prepare_qc.height.checked_add(1) != Some(self.height)
+                || double_certificate.prepare_qc.view >= self.view {
+                return Err(ConsensusError::InvalidCertificate);
+            }
+        }
         let hash = self.block_hash()?;
         let proposer_key_bytes = validators.members.get(&self.proposer_id).ok_or(ConsensusError::UnknownValidator)?;
         let proposer_key = VerifyingKey::from_bytes(proposer_key_bytes).map_err(|_| ConsensusError::InvalidValidatorSet)?;
         let signature = Signature::from_slice(&self.signature).map_err(|_| ConsensusError::InvalidSignature)?;
         let qc_digest = self.justify_qc.digest()?;
+        let double_digest = match &self.high_double_certificate {
+            Some(certificate) => certificate.prepare_qc.digest()?,
+            None => [0; 32],
+        };
         let mut message = b"KALKI-HOTSTUFF2-PROPOSAL-V1\\0".to_vec();
         message.extend_from_slice(&self.proposer_id.to_be_bytes());
         message.extend_from_slice(&self.view.to_be_bytes());
         message.extend_from_slice(&hash);
         message.extend_from_slice(&qc_digest);
+        message.extend_from_slice(&double_digest);
         proposer_key.verify(&message, &signature).map_err(|_| ConsensusError::InvalidSignature)?;
         if !zk_receipt_check(&self.zk_proof_receipt, &self.public_inputs_hash, &hash) {
             return Err(ConsensusError::InvalidProposal);
@@ -500,24 +519,33 @@ impl HotStuff2Core {
         Ok(())
     }
 
-    pub fn commit_with_two_phase_certificate(
+    /// Commit a parent only when a valid two-phase certificate is carried
+    /// by a signed proposal in a later view. A bare certificate is not enough.
+    pub fn commit_parent_from_proposal(
         &mut self,
-        proof: &TwoPhaseCertificate,
+        proposal: &StateTransitionProposal,
         wal: &mut ConsensusWal,
+        canonical_payload_check: impl FnOnce(&[u8]) -> bool,
+        zk_receipt_check: impl FnOnce(&[u8], &[u8; 32], &[u8; 32]) -> bool,
     ) -> Result<(), ConsensusError> {
+        proposal.validate_with(&self.validators, canonical_payload_check, zk_receipt_check)?;
+        if proposal.view <= self.state.current_view {
+            return Err(ConsensusError::InvalidProposal);
+        }
+        let proof = proposal.high_double_certificate.as_ref().ok_or(ConsensusError::InvalidCertificate)?;
         proof.verify(&self.validators)?;
-        if proof.prepare_qc.height <= self.state.committed_height { return Ok(()); }
-        if proof.prepare_qc.height != self.state.committed_height + 1
-            || proof.prepare_qc.block_hash == [0; 32] {
+        let height = proof.prepare_qc.height;
+        if height <= self.state.committed_height { return Ok(()); }
+        if height != self.state.committed_height + 1 || proof.prepare_qc.block_hash != proposal.parent_hash {
             return Err(ConsensusError::InvalidCertificate);
         }
         wal.append(&WalRecord::Committed {
-            height: proof.prepare_qc.height,
+            height,
             block_hash: proof.prepare_qc.block_hash,
             prepare_qc_digest: proof.prepare_qc.digest()?,
             vote2_qc_digest: proof.vote2_qc.digest()?,
         }).map_err(|e| ConsensusError::Wal(e.to_string()))?;
-        self.state.committed_height = proof.prepare_qc.height;
+        self.state.committed_height = height;
         self.state.committed_hash = proof.prepare_qc.block_hash;
         Ok(())
     }
@@ -581,7 +609,7 @@ mod tests {
             proposer_id: set.leader(1), epoch_dst:EPOCH_DST, epoch:1, view:1, height:1,
             parent_hash:[1;32], canonical_payload:vec![1,2,3], zk_proof_receipt:vec![4],
             public_inputs_hash:[5;32], timestamp_ms:10, transition_version:1,
-            justify_qc:genesis, signature:Vec::new()
+            justify_qc:genesis, high_double_certificate:None, signature:Vec::new()
         };
         proposal.sign(&keys[1]).unwrap();
         let dir = tempdir().unwrap();
