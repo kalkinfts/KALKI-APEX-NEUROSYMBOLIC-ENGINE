@@ -357,9 +357,11 @@ impl TimeoutVote {
     }
 }
 
-fn timeout_message(epoch: u64, view: u64) -> Vec<u8> {
-    let mut out = b"KALKI-HOTSTUFF2-TIMEOUT-V1\0".to_vec();
+fn timeout_message(chain_id: [u8; 32], validator_set_hash: [u8; 32], epoch: u64, view: u64) -> Vec<u8> {
+    let mut out = b"KALKI-HOTSTUFF2-TIMEOUT-V1\\0".to_vec();
     out.extend_from_slice(&EPOCH_DST.to_be_bytes());
+    out.extend_from_slice(&chain_id);
+    out.extend_from_slice(&validator_set_hash);
     out.extend_from_slice(&epoch.to_be_bytes());
     out.extend_from_slice(&view.to_be_bytes());
     out
@@ -707,7 +709,7 @@ mod tests {
             votes.push(vote);
         }
         let certificate = QuorumCertificate {
-            epoch:1, view:1, height:1, phase:VotePhase::Prepare,
+            chain_id:set.chain_id, validator_set_hash:set.validator_set_hash(), epoch:1, view:1, height:1, phase:VotePhase::Prepare,
             block_hash:first.block_hash().unwrap(), subject_hash:first.block_hash().unwrap(), votes
         };
         certificate.verify(&set).unwrap();
