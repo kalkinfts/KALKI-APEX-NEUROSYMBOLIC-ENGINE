@@ -6,7 +6,7 @@ license.workspace = true
 
 [dependencies]
 frost-ristretto255 = "3.0.0"
-rand = "0.10"
+rand = "0.9"
 thiserror = "2"
 
 [lints]
