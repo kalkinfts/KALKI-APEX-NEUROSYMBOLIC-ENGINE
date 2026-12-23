@@ -275,6 +275,7 @@ impl PeerKeyring {
         epoch: u64,
         leaf_certificate_der: &[u8],
     ) -> Result<(), IdentityError> {
+        if self.peer_epoch(peer_id) != Some(epoch) { return Err(IdentityError::WrongEpoch); }
         let expected = self.certificate_pins.get(&(peer_id, epoch))
             .ok_or(IdentityError::CertificateMismatch)?;
         if *expected != certificate_digest(leaf_certificate_der) {
@@ -435,12 +436,20 @@ mod tests {
         let old=key(1); let new=key(2);
         let mut ring=PeerKeyring::default();
         ring.register_peer(42,1,old.verifying_key()).unwrap();
+        let old_certificate = b"old leaf certificate";
+        let old_binding = CertificateBinding::sign(42, 1, old_certificate, &old);
+        ring.bind_peer_certificate(&old_binding, old_certificate).unwrap();
         let rotation=SignedKeyRotation::sign(KeyRotationBody {
             protocol:crate::PROTOCOL_ID, peer_id:42, old_epoch:1, new_epoch:2,
             activation_nonce:5, new_public_key:new.verifying_key().to_bytes(),
         },&old).unwrap();
         ring.rotate(&rotation).unwrap();
         assert_eq!(ring.peer_epoch(42),Some(2));
+        assert_eq!(ring.verify_peer_certificate(42, 1, old_certificate), Err(IdentityError::WrongEpoch));
+        let new_certificate = b"new leaf certificate";
+        let new_binding = CertificateBinding::sign(42, 2, new_certificate, &new);
+        ring.bind_peer_certificate(&new_binding, new_certificate).unwrap();
+        assert!(ring.verify_peer_certificate(42, 2, new_certificate).is_ok());
         let fresh=SignedFrame::sign(body(2,6),&new).unwrap();
         assert!(ring.authenticate_frame(&fresh).is_ok());
         let stale=SignedFrame::sign(body(1,7),&old).unwrap();
