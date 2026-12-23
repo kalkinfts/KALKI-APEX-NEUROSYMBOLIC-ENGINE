@@ -224,6 +224,22 @@ mod tests {
         db.add_rule(Rule{id:3,head:atom(2,vec![]),body:vec![Literal::Negative(atom(1,vec![]))]}).unwrap();
         assert_eq!(db.run_fixpoint(32),Err(DatalogError::UnstratifiableNegation));
     }
+    #[test] fn three_way_join_derives_only_matching_bindings() {
+        let mut db=DatalogEngine::new();
+        db.insert_base_fact(fact(1,vec![Term::Symbol(1),Term::Symbol(2)]));
+        db.insert_base_fact(fact(2,vec![Term::Symbol(2),Term::Symbol(3)]));
+        db.insert_base_fact(fact(3,vec![Term::Symbol(3),Term::Symbol(4)]));
+        db.insert_base_fact(fact(3,vec![Term::Symbol(99),Term::Symbol(100)]));
+        db.add_rule(Rule{id:30,head:atom(4,vec![v(0),v(3)]),body:vec![
+            Literal::Positive(atom(1,vec![v(0),v(1)])),
+            Literal::Positive(atom(2,vec![v(1),v(2)])),
+            Literal::Positive(atom(3,vec![v(2),v(3)])),
+        ]}).unwrap();
+        db.run_fixpoint(16).unwrap();
+        let result=db.facts(4).unwrap();
+        assert_eq!(result.len(),1);
+        assert!(result.contains(&fact(4,vec![Term::Symbol(1),Term::Symbol(4)])));
+    }
     #[test] fn root_is_insertion_order_independent() {
         let a=fact(1,vec![Term::Int(4)]); let b=fact(1,vec![Term::Bytes(vec![0,1,2])]);
         let mut x=DatalogEngine::new(); let mut y=DatalogEngine::new();
