@@ -11,6 +11,13 @@ use std::{collections::BTreeSet, net::SocketAddr, sync::Arc};
 
 const ALPN: &[u8] = b"kalki/01101983/1";
 pub const MAX_SYNC_FRAME_BYTES: usize = 1_048_576;
+// The ring provider is retained for broad target portability. It does not
+// claim post-quantum key exchange; that requires a separately validated provider.
+#[allow(deprecated)]
+fn portable_crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    portable_crypto_provider()
+}
+
 pub const MAX_SIGNED_FRAME_BYTES: usize = 262_144 + 2_048;
 pub const MAX_SESSION_FRAMES: u32 = 4_096;
 pub const MAX_SESSION_BYTES: usize = 16 * 1024 * 1024;
