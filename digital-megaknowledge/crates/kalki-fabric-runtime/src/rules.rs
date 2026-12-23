@@ -4,6 +4,10 @@
 //! Function symbols, arithmetic, disjunction and aggregates are intentionally rejected.
 use std::collections::{BTreeMap, BTreeSet};
 
+type RuleBindings = BTreeMap<String, String>;
+type RuleParents = Vec<[u8; 32]>;
+type JoinMatches = Vec<(RuleBindings, RuleParents)>;
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Term { Var(String), Const(String) }
 
@@ -218,9 +222,9 @@ impl PcasEngine {
                     let positives: Vec<usize> = rule.body.iter().enumerate().filter_map(|(i,l)| (!l.negated).then_some(i)).collect();
                     if positives.is_empty() { return Err(CompileError::InvalidRule(rule.id.clone())); }
                     for delta_pos in positives {
-                        let mut matches = Vec::new();
-                        self.join(rule, 0, delta_pos, &snapshot, &delta, &mut BTreeMap::new(),
-                            &mut Vec::new(), &barrier, &mut matches);
+                        let mut matches = JoinMatches::new();
+                        let context = RuleJoinContext { rule, delta_pos, snapshot: &snapshot, delta: &delta };
+                        join(&context, 0, &mut BTreeMap::new(), &mut Vec::new(), &mut matches);
                         for (bindings, parents) in matches {
                             let Some(fact) = ground(&rule.head, &bindings) else { continue };
                             let hash = derived_hash(&rule.id, &fact, &parents, &barrier);
@@ -237,29 +241,6 @@ impl PcasEngine {
             if !delta.is_empty() { return Err(CompileError::InvalidRule("fixed-point round budget exhausted".into())); }
         }
         Ok(derived)
-    }
-
-    fn join(&self, rule: &Rule, pos: usize, delta_pos: usize,
-        snapshot: &BTreeMap<Fact, BTreeSet<[u8;32]>>, delta: &BTreeSet<Fact>,
-        env: &mut BTreeMap<String,String>, parents: &mut Vec<[u8;32]>,
-        barrier: &[u8;32], out: &mut Vec<(BTreeMap<String,String>,Vec<[u8;32]>)>) {
-        if pos == rule.body.len() { out.push((env.clone(), parents.clone())); return; }
-        let lit = &rule.body[pos];
-        if lit.negated {
-            let found = snapshot.keys().any(|f| unify(&lit.atom, f, env).is_some());
-            if !found { self.join(rule,pos+1,delta_pos,snapshot,delta,env,parents,barrier,out); }
-            return;
-        }
-        for (fact, proofs) in snapshot {
-            if pos == delta_pos && !delta.contains(fact) { continue; }
-            if let Some(next_env) = unify(&lit.atom, fact, env) {
-                for proof in proofs {
-                    parents.push(*proof);
-                    self.join(rule,pos+1,delta_pos,snapshot,delta,&mut next_env.clone(),parents,barrier,out);
-                    parents.pop();
-                }
-            }
-        }
     }
 
     fn state_digest_below(&self, stratum: usize) -> [u8;32] {
@@ -384,7 +365,7 @@ fn build_merkle_proof(hashes: &[[u8;32]], index: usize) -> ProvenanceMerkleProof
     let mut cursor = index;
     let mut siblings = Vec::new();
     while level.len() > 1 {
-        let sibling_index = if cursor % 2 == 0 { cursor + 1 } else { cursor - 1 };
+        let sibling_index = if cursor.is_multiple_of(2) { cursor + 1 } else { cursor - 1 };
         siblings.push(level.get(sibling_index).copied().unwrap_or(level[cursor]));
         let mut next = Vec::with_capacity((level.len()+1)/2);
         for pair in level.chunks(2) {
@@ -404,7 +385,7 @@ pub fn verify_provenance_inclusion(
     if proof.leaf_count == 0 || proof.leaf_index >= proof.leaf_count { return false; }
     let mut expected_levels = 0;
     let mut width = proof.leaf_count;
-    while width > 1 { width = (width + 1) / 2; expected_levels += 1; }
+    while width > 1 { width = width.div_ceil(2); expected_levels += 1; }
     if proof.siblings.len() != expected_levels { return false; }
     let mut cursor = proof.leaf_index;
     let mut current = merkle_leaf(hash);
@@ -414,6 +395,43 @@ pub fn verify_provenance_inclusion(
         cursor /= 2;
     }
     current == expected_root
+}
+
+struct RuleJoinContext<'a> {
+    rule: &'a Rule,
+    delta_pos: usize,
+    snapshot: &'a BTreeMap<Fact, BTreeSet<[u8; 32]>>,
+    delta: &'a BTreeSet<Fact>,
+}
+
+fn join(
+    context: &RuleJoinContext<'_>,
+    position: usize,
+    env: &mut RuleBindings,
+    parents: &mut RuleParents,
+    output: &mut JoinMatches,
+) {
+    if position == context.rule.body.len() {
+        output.push((env.clone(), parents.clone()));
+        return;
+    }
+    let literal = &context.rule.body[position];
+    if literal.negated {
+        let found = context.snapshot.keys().any(|fact| unify(&literal.atom, fact, env).is_some());
+        if !found { join(context, position + 1, env, parents, output); }
+        return;
+    }
+    for (fact, proofs) in context.snapshot {
+        if position == context.delta_pos && !context.delta.contains(fact) { continue; }
+        if let Some(next_env) = unify(&literal.atom, fact, env) {
+            for proof in proofs {
+                parents.push(*proof);
+                let mut branch_env = next_env.clone();
+                join(context, position + 1, &mut branch_env, parents, output);
+                parents.pop();
+            }
+        }
+    }
 }
 
 fn verify_semantic_proof(
