@@ -230,7 +230,8 @@ impl StateTransitionProposal {
         zk_receipt_check: impl FnOnce(&[u8], &[u8; 32], &[u8; 32]) -> bool,
     ) -> Result<[u8; 32], ConsensusError> {
         if self.epoch != validators.epoch || self.epoch_dst != EPOCH_DST
-            || self.height == 0 || !canonical_payload_check(&self.canonical_payload) {
+            || self.height == 0 || validators.leader(self.view) != self.proposer_id
+            || !canonical_payload_check(&self.canonical_payload) {
             return Err(ConsensusError::InvalidProposal);
         }
         self.justify_qc.verify(validators)?;
@@ -433,8 +434,8 @@ impl HotStuff2Core {
                 && (proposal.parent_hash == locked.block_hash || proposal.justify_qc.view > locked.view);
             if !safe { return Err(ConsensusError::UnsafeProposal); }
         }
-        if let Some(existing) = self.voted_prepare.get(&proposal.view) {
-            return if *existing == block_hash { Err(ConsensusError::DoubleVote) } else { Err(ConsensusError::DoubleVote) };
+        if self.voted_prepare.contains_key(&proposal.view) {
+            return Err(ConsensusError::DoubleVote);
         }
         let body = VoteBody {
             epoch_dst: EPOCH_DST, epoch: proposal.epoch, view: proposal.view,
@@ -476,10 +477,11 @@ impl HotStuff2Core {
         Ok(vote)
     }
 
-    pub fn install_prepare_qc(&mut self, qc: QuorumCertificate) -> Result<(), ConsensusError> {
+    pub fn install_prepare_qc(&mut self, qc: QuorumCertificate, wal: &mut ConsensusWal) -> Result<(), ConsensusError> {
         qc.verify(&self.validators)?;
         if qc.phase != VotePhase::Prepare { return Err(ConsensusError::InvalidPhase); }
         if self.state.high_qc.as_ref().is_none_or(|old| qc.view > old.view) {
+            wal.append(&WalRecord::HighQc(qc.clone())).map_err(|e| ConsensusError::Wal(e.to_string()))?;
             self.state.high_qc = Some(qc);
         }
         Ok(())
@@ -569,6 +571,30 @@ mod tests {
         let prepare = qc(&set, &keys, 1, 1, VotePhase::Prepare, [9;32], [9;32]);
         let second = qc(&set, &keys, 1, 1, VotePhase::Vote2, [9;32], prepare.digest().unwrap());
         TwoPhaseCertificate { prepare_qc:prepare, vote2_qc:second }.verify(&set).unwrap();
+    }
+
+    #[test]
+    fn vote_persists_lock_before_signature_and_recovers_no_double_vote() {
+        let (set, keys) = validators();
+        let genesis = qc(&set, &keys, 0, 0, VotePhase::Prepare, [1;32], [1;32]);
+        let mut proposal = StateTransitionProposal {
+            proposer_id: set.leader(1), epoch_dst:EPOCH_DST, epoch:1, view:1, height:1,
+            parent_hash:[1;32], canonical_payload:vec![1,2,3], zk_proof_receipt:vec![4],
+            public_inputs_hash:[5;32], timestamp_ms:10, transition_version:1,
+            justify_qc:genesis, signature:Vec::new()
+        };
+        proposal.sign(&keys[1]).unwrap();
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("node.wal");
+        let mut wal = ConsensusWal::open(&path).unwrap();
+        let mut core = HotStuff2Core::new(0, set.clone(), LockState::default()).unwrap();
+        let vote = core.vote_prepare(&proposal, &keys[0], &mut wal, |_| true, |_,_,_| true).unwrap();
+        set.verify_vote(&vote).unwrap();
+        let records = ConsensusWal::recover_records(&path).unwrap();
+        assert!(matches!(records.first(), Some(WalRecord::Locked(_))));
+        let mut recovered = HotStuff2Core::recover(0, set, &records).unwrap();
+        assert_eq!(recovered.state.locked_qc.unwrap().block_hash, [1;32]);
+        assert_eq!(recovered.vote_prepare(&proposal, &keys[0], &mut wal, |_| true, |_,_,_| true), Err(ConsensusError::DoubleVote));
     }
 
     #[test]
