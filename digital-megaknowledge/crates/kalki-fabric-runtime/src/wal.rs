@@ -201,8 +201,10 @@ impl FileWal {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "snapshot does not cover current WAL offset"));
         }
         for peer_id in snapshot.body.nonce_watermarks.keys() {
-            if !snapshot.body.peer_epochs.contains_key(peer_id) {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, "snapshot nonce watermark lacks peer epoch"));
+            if !snapshot.body.peer_epochs.contains_key(peer_id)
+                || !snapshot.body.last_digests.contains_key(peer_id) {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput,
+                    "snapshot nonce watermark lacks peer epoch or predecessor digest"));
             }
         }
         write_snapshot_atomic(snapshot_path, snapshot)?;
@@ -280,7 +282,9 @@ impl FileWal {
         for (peer_id, nonce) in &snapshot.body.nonce_watermarks {
             let epoch = snapshot.body.peer_epochs.get(peer_id).copied().ok_or_else(||
                 io::Error::new(io::ErrorKind::InvalidData, "snapshot nonce watermark lacks peer epoch"))?;
-            keyring.restore_watermark(*peer_id, epoch, *nonce).map_err(|e|
+            let digest = snapshot.body.last_digests.get(peer_id).copied().ok_or_else(||
+                io::Error::new(io::ErrorKind::InvalidData, "snapshot nonce watermark lacks predecessor digest"))?;
+            keyring.restore_watermark(*peer_id, epoch, *nonce, digest).map_err(|e|
                 io::Error::new(io::ErrorKind::PermissionDenied, format!("snapshot replay watermark rejected: {e}")))?;
         }
         Ok((wal, records, snapshot))
@@ -300,12 +304,18 @@ mod tests {
         std::env::temp_dir().join(format!("kalki-wal-{label}-{}-{}.bin",
             std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)))
     }
-    fn signed(key: &SigningKey, nonce: u64, payload: &[u8]) -> Vec<u8> {
+    fn signed_with_previous(key: &SigningKey, nonce: u64, payload: &[u8], previous_digest: [u8; 32]) -> Vec<u8> {
         let frame = SignedFrame::sign(FrameBody {
             protocol: crate::PROTOCOL_ID, peer_id: 77, key_epoch: 1, nonce,
-            previous_digest: [0; 32], payload: payload.to_vec(),
+            previous_digest, payload: payload.to_vec(),
         }, key).unwrap();
         encode_signed_frame(&frame).unwrap()
+    }
+    fn signed(key: &SigningKey, nonce: u64, payload: &[u8]) -> Vec<u8> {
+        signed_with_previous(key, nonce, payload, [0; 32])
+    }
+    fn digest(bytes: &[u8]) -> [u8; 32] {
+        postcard::from_bytes::<SignedFrame>(bytes).unwrap().digest().unwrap()
     }
     fn keyring(key: &SigningKey) -> PeerKeyring {
         let mut ring = PeerKeyring::default();
@@ -318,7 +328,7 @@ mod tests {
         let key = SigningKey::from_bytes(&[11; 32]);
         let p = path("torn");
         let first = signed(&key, 1, b"first");
-        let second = signed(&key, 2, b"second");
+        let second = signed_with_previous(&key, 2, b"second", digest(&first));
         let (offset, _) = {
             let mut ring = keyring(&key);
             let (mut wal, _) = FileWal::open_and_recover(&p, &mut ring).unwrap();
@@ -371,11 +381,12 @@ mod tests {
             protocol: crate::PROTOCOL_ID, peer_id: 77, key_epoch: 1, nonce: 1,
             previous_digest: [0; 32], payload: control,
         }, &old).unwrap();
-        wal.append_signed(&encode_signed_frame(&control_frame).unwrap(), &mut ring).unwrap();
+        let control_bytes = encode_signed_frame(&control_frame).unwrap();
+        wal.append_signed(&control_bytes, &mut ring).unwrap();
         assert_eq!(ring.peer_epoch(77), Some(2));
         let next = SignedFrame::sign(FrameBody {
             protocol: crate::PROTOCOL_ID, peer_id: 77, key_epoch: 2, nonce: 2,
-            previous_digest: [0; 32], payload: b"new epoch".to_vec(),
+            previous_digest: digest(&control_bytes), payload: b"new epoch".to_vec(),
         }, &new).unwrap();
         wal.append_signed(&encode_signed_frame(&next).unwrap(), &mut ring).unwrap();
         drop(wal);
@@ -406,6 +417,7 @@ mod tests {
             protocol: crate::PROTOCOL_ID, generation: 1, state_root: [6; 32],
             covered_wal_offset: old_size,
             nonce_watermarks: std::collections::BTreeMap::from([(77, 1)]),
+            last_digests: std::collections::BTreeMap::from([(77, digest(&first))]),
             peer_epochs: std::collections::BTreeMap::from([(77, 1)]),
         }, &authority).unwrap();
         wal.compact_with_snapshot(&snapshot_path, &snapshot, &trusted).unwrap();
@@ -419,7 +431,7 @@ mod tests {
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].nonce, 2);
         assert!(restored.append_signed(&first, &mut restored_ring).is_err());
-        restored.append_signed(&signed(&key, 3, b"third"), &mut restored_ring).unwrap();
+        restored.append_signed(&signed_with_previous(&key, 3, b"third", digest(&second)), &mut restored_ring).unwrap();
         drop(restored);
         let _ = fs::remove_file(p);
         let _ = fs::remove_file(snapshot_path);
@@ -436,13 +448,17 @@ mod tests {
         let mut ring = keyring(&key);
         let (mut wal, _) = FileWal::open_and_recover(&p, &mut ring).unwrap();
         wal.append_signed(&signed(&key, 1, b"one"), &mut ring).unwrap();
-        wal.append_signed(&signed(&key, 2, b"two"), &mut ring).unwrap();
+        let first = signed(&key, 1, b"one");
+        wal.append_signed(&first, &mut ring).unwrap();
+        let second = signed_with_previous(&key, 2, b"two", digest(&first));
+        wal.append_signed(&second, &mut ring).unwrap();
         let covered = wal.valid_offset();
         drop(wal);
         let snapshot = SignedSnapshot::sign(SnapshotBody {
             protocol: crate::PROTOCOL_ID, generation: 2, state_root: [7; 32],
             covered_wal_offset: covered,
             nonce_watermarks: std::collections::BTreeMap::from([(77, 2)]),
+            last_digests: std::collections::BTreeMap::from([(77, digest(&second))]),
             peer_epochs: std::collections::BTreeMap::from([(77, 1)]),
         }, &authority).unwrap();
         write_snapshot_atomic(&snapshot_path, &snapshot).unwrap();
