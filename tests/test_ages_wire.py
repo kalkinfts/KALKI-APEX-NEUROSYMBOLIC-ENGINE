@@ -117,3 +117,21 @@ def test_legacy_v1_wire_frames_remain_decodable():
     decoded = decode_air_packet(encoded, key)
     np.testing.assert_array_equal(decoded.indices, packet.indices)
     np.testing.assert_array_equal(decoded.values, packet.values)
+
+
+def test_encoder_falls_back_when_delta_varints_expand_indices():
+    from dataclasses import replace
+    from apex_spec.ages.wire import _HEADER
+
+    packet = make_packet()
+    packet = replace(
+        packet,
+        dimension=1_000_000,
+        indices=np.array([1, 999_999], dtype=np.int64),
+        values=np.array([1.0, -1.0], dtype=np.float16),
+    )
+    encoded = encode_air_packet(packet, b"0123456789abcdef-secret")
+    assert _HEADER.unpack_from(encoded)[1] == 1
+    decoded = decode_air_packet(encoded, b"0123456789abcdef-secret")
+    np.testing.assert_array_equal(decoded.indices, packet.indices)
+    np.testing.assert_array_equal(decoded.values, packet.values)
