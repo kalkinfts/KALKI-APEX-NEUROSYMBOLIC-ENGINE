@@ -167,7 +167,7 @@ pub fn server_endpoint(
 ) -> Result<Endpoint> {
     let mut roots = rustls::RootCertStore::empty();
     roots.add(pinned_client_ca).context("load pinned client CA")?;
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = portable_crypto_provider();
     let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
         Arc::new(roots), provider.clone())
         .build().context("require and verify client certificate")?;
@@ -197,7 +197,7 @@ pub fn client_endpoint(
 ) -> Result<Endpoint> {
     let mut roots = rustls::RootCertStore::empty();
     roots.add(pinned_server_ca).context("load pinned server CA")?;
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = portable_crypto_provider();
     let mut tls = rustls::ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])
         .context("select TLS 1.3 for QUIC")?
