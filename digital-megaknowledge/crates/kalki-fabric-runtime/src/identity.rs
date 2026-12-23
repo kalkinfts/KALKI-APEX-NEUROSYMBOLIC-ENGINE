@@ -511,6 +511,34 @@ mod tests {
     }
 
     #[test]
+    fn deterministic_clock_checks_reject_future_skew_and_hlc_regression() {
+        let signing = key(15);
+        let now = 10_000_u64;
+        let mut future_ring = PeerKeyring::default();
+        future_ring.register_peer(42, 1, signing.verifying_key()).unwrap();
+        let future = SignedFrame::sign(FrameBody {
+            protocol: crate::PROTOCOL_ID, peer_id: 42, key_epoch: 1, nonce: 1,
+            timestamp: HlcTimestamp {
+                wall_time_ms: now + MAX_FUTURE_SKEW_MS + 1,
+                logical_counter: 0, node_id: peer_node_id(42),
+            },
+            previous_digest: [0; 32], payload: b"future".to_vec(),
+        }, &signing).unwrap();
+        assert_eq!(future_ring.validate_frame_at(&future, now), Err(IdentityError::ClockSkew));
+
+        let mut ring = PeerKeyring::default();
+        ring.register_peer(42, 1, signing.verifying_key()).unwrap();
+        let first = SignedFrame::sign(body(1, 1), &signing).unwrap();
+        ring.authenticate_frame(&first).unwrap();
+        let second = SignedFrame::sign(FrameBody {
+            protocol: crate::PROTOCOL_ID, peer_id: 42, key_epoch: 1, nonce: 2,
+            timestamp: first.body.timestamp,
+            previous_digest: first.digest().unwrap(), payload: b"regressed".to_vec(),
+        }, &signing).unwrap();
+        assert_eq!(ring.validate_frame_at(&second, now), Err(IdentityError::ClockRegression));
+    }
+
+    #[test]
     fn rejects_unbounded_nonce_jump() {
         let signing = key(9);
         let mut ring = PeerKeyring::default();
