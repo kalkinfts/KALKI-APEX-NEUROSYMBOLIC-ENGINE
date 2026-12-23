@@ -224,6 +224,8 @@ pub struct PcasEngine {
     facts: BTreeMap<Fact, BTreeSet<[u8; 32]>>,
     proofs: BTreeMap<[u8; 32], Proof>,
     trusted_authorities: BTreeSet<[u8; 32]>,
+    pending_delta: BTreeSet<Fact>,
+    rule_set_digest: Option<[u8; 32]>,
 }
 impl PcasEngine {
     /// Add a source key before accepting signed EDB facts from it.
@@ -240,8 +242,9 @@ impl PcasEngine {
         if let Some(existing) = self.proofs.get(&hash) {
             if existing != &proof { return Err(CompileError::InvalidProof("base record hash collision".into())); }
         } else {
-            self.facts.entry(fact).or_default().insert(hash);
+            self.facts.entry(fact.clone()).or_default().insert(hash);
             self.proofs.insert(hash, proof);
+            self.pending_delta.insert(fact);
         }
         Ok(hash)
     }
@@ -268,6 +271,7 @@ impl PcasEngine {
         for hash in candidates {
             let proof = combined.get(&hash).expect("verified candidate exists").clone();
             self.facts.entry(proof.fact.clone()).or_default().insert(hash);
+            self.pending_delta.insert(proof.fact.clone());
             self.proofs.insert(hash, proof);
             imported += 1;
         }
@@ -275,22 +279,44 @@ impl PcasEngine {
     }
 
     pub fn evaluate(&mut self, rules: &[Rule], max_rounds_per_stratum: usize) -> Result<usize, CompileError> {
-        let max_stratum = rules.iter().map(|r| r.stratum).max().unwrap_or(0);
+        let current_rule_digest = rules_digest(rules);
+        let mut carry_delta = std::mem::take(&mut self.pending_delta);
+
+        // Rule-set changes invalidate prior IDB conclusions. Retain only
+        // authenticated EDB roots and deterministically rebuild derived state.
+        if self.rule_set_digest.is_some_and(|previous| previous != current_rule_digest) {
+            self.proofs.retain(|_, proof| proof.rule_id.is_none());
+            self.facts.clear();
+            for (hash, proof) in &self.proofs {
+                self.facts.entry(proof.fact.clone()).or_default().insert(*hash);
+            }
+            carry_delta = self.facts.keys().cloned().collect();
+        }
+        self.rule_set_digest = Some(current_rule_digest);
+        if carry_delta.is_empty() { return Ok(0); }
+
+        let max_stratum = rules.iter().map(|rule| rule.stratum).max().unwrap_or(0);
         let mut derived = 0;
         for stratum in 0..=max_stratum {
-            let selected: Vec<&Rule> = rules.iter().filter(|r| r.stratum == stratum).collect();
+            let selected: Vec<&Rule> = rules.iter().filter(|rule| rule.stratum == stratum).collect();
+            if selected.is_empty() { continue; }
             let has_negation = selected.iter().any(|rule| rule.body.iter().any(|literal| literal.negated));
             let barrier = if has_negation { self.state_digest_below(stratum, rules) } else { [0; 32] };
-            let mut delta: BTreeSet<Fact> = self.facts.keys().cloned().collect();
-            // A per-stratum delta starts with all facts available to positive joins.
+            let mut delta = carry_delta.clone();
+            let mut stratum_new = BTreeSet::new();
             let mut round = 0;
+
             while !delta.is_empty() && round < max_rounds_per_stratum {
                 round += 1;
                 let snapshot = self.facts.clone();
                 let mut next = BTreeSet::new();
                 for rule in &selected {
-                    let positives: Vec<usize> = rule.body.iter().enumerate().filter_map(|(i,l)| (!l.negated).then_some(i)).collect();
-                    if positives.is_empty() { return Err(CompileError::InvalidRule(rule.id.clone())); }
+                    let positives: Vec<usize> = rule.body.iter().enumerate()
+                        .filter_map(|(index, literal)| (!literal.negated).then_some(index)).collect();
+                    if positives.is_empty() {
+                        self.pending_delta.extend(self.facts.keys().cloned());
+                        return Err(CompileError::InvalidRule(rule.id.clone()));
+                    }
                     for delta_pos in positives {
                         let mut matches = JoinMatches::new();
                         let context = RuleJoinContext { rule, delta_pos, snapshot: &snapshot, delta: &delta };
@@ -301,14 +327,21 @@ impl PcasEngine {
                             if self.facts.entry(fact.clone()).or_default().insert(hash) {
                                 self.proofs.insert(hash, Proof { fact: fact.clone(), rule_id: Some(rule.id.clone()),
                                     parents, negation_barrier: Some(barrier), base_record: None, hash });
-                                next.insert(fact); derived += 1;
+                                next.insert(fact.clone());
+                                stratum_new.insert(fact);
+                                derived += 1;
                             }
                         }
                     }
                 }
                 delta = next;
             }
-            if !delta.is_empty() { return Err(CompileError::InvalidRule("fixed-point round budget exhausted".into())); }
+            if !delta.is_empty() {
+                // Evaluation is resumable: retry from the known facts on the next call.
+                self.pending_delta.extend(self.facts.keys().cloned());
+                return Err(CompileError::InvalidRule("fixed-point round budget exhausted".into()));
+            }
+            carry_delta.extend(stratum_new);
         }
         Ok(derived)
     }
@@ -563,6 +596,34 @@ fn ground(atom:&Atom, env:&BTreeMap<String,String>) -> Option<Fact> {
         Term::Const(c)=>Some(c.clone()), Term::Var(v)=>env.get(v).cloned()
     }).collect::<Option<Vec<_>>>()? })
 }
+fn rules_digest(rules: &[Rule]) -> [u8; 32] {
+    let mut h = blake3::Hasher::new();
+    h.update(b"KALKI-01101983-RULESET-V1\\0");
+    h.update(&(rules.len() as u64).to_be_bytes());
+    for rule in rules {
+        h.update(&(rule.id.len() as u64).to_be_bytes()); h.update(rule.id.as_bytes());
+        encode_atom(&rule.head, &mut h);
+        h.update(&(rule.body.len() as u64).to_be_bytes());
+        for literal in &rule.body {
+            h.update(&[u8::from(literal.negated)]);
+            encode_atom(&literal.atom, &mut h);
+        }
+        h.update(&(rule.stratum as u64).to_be_bytes());
+    }
+    *h.finalize().as_bytes()
+}
+
+fn encode_atom(atom: &Atom, h: &mut blake3::Hasher) {
+    h.update(&(atom.predicate.len() as u64).to_be_bytes()); h.update(atom.predicate.as_bytes());
+    h.update(&(atom.terms.len() as u64).to_be_bytes());
+    for term in &atom.terms {
+        match term {
+            Term::Var(name) => { h.update(&[0]); h.update(&(name.len() as u64).to_be_bytes()); h.update(name.as_bytes()); }
+            Term::Const(value) => { h.update(&[1]); h.update(&(value.len() as u64).to_be_bytes()); h.update(value.as_bytes()); }
+        }
+    }
+}
+
 fn encode_fact(f:&Fact,h:&mut blake3::Hasher) {
     h.update(&(f.predicate.len() as u64).to_be_bytes()); h.update(f.predicate.as_bytes());
     h.update(&(f.terms.len() as u64).to_be_bytes());
@@ -603,6 +664,26 @@ mod tests {
     fn add_base(engine: &mut PcasEngine, key: &SigningKey, p: &str, terms: &[&str]) {
         engine.insert_signed_base(SignedBaseFact::sign(fact(p, terms), 1, key)).unwrap();
     }
+    #[test]
+    fn repeated_evaluation_is_incremental_and_rule_changes_rebuild_idb() {
+        let rules = compile_rules("path(X,Y) :- edge(X,Y). path(X,Z) :- edge(X,Y), path(Y,Z).").unwrap();
+        let (mut engine, key) = signed_engine(70);
+        add_base(&mut engine, &key, "edge", &["a", "b"]);
+        assert!(engine.evaluate(&rules, 16).unwrap() > 0);
+        let first_root = engine.provenance_root();
+        assert_eq!(engine.evaluate(&rules, 16).unwrap(), 0);
+        assert_eq!(engine.provenance_root(), first_root);
+
+        add_base(&mut engine, &key, "edge", &["b", "c"]);
+        assert!(engine.evaluate(&rules, 16).unwrap() > 0);
+        assert!(engine.facts().contains(&fact("path", &["a", "c"])));
+
+        let changed_rules = compile_rules("reachable(X,Y) :- edge(X,Y).").unwrap();
+        engine.evaluate(&changed_rules, 16).unwrap();
+        assert!(!engine.facts().iter().any(|item| item.predicate == "path"));
+        assert!(engine.facts().contains(&fact("reachable", &["a", "b"])));
+    }
+
     #[test]
     fn rejects_base_facts_without_trusted_authority_or_valid_signature() {
         let key = SigningKey::from_bytes(&[77; 32]);
