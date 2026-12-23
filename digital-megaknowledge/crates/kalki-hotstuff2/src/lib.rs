@@ -140,7 +140,8 @@ pub struct QuorumCertificate {
 
 impl QuorumCertificate {
     pub fn verify(&self, validators: &ValidatorSet) -> Result<(), ConsensusError> {
-        if self.epoch != validators.epoch || self.votes.len() > MAX_VOTES_PER_CERTIFICATE {
+        if self.epoch != validators.epoch || self.votes.len() > MAX_VOTES_PER_CERTIFICATE
+            || (self.phase == VotePhase::Prepare && self.subject_hash != self.block_hash) {
             return Err(ConsensusError::InvalidCertificate);
         }
         if self.votes.len() < validators.quorum() { return Err(ConsensusError::InsufficientQuorum); }
@@ -169,6 +170,7 @@ impl QuorumCertificate {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct StateTransitionProposal {
+    pub proposer_id: u32,
     pub epoch_dst: u64,
     pub epoch: u64,
     pub view: u64,
@@ -338,6 +340,57 @@ impl HotStuff2Core {
         Ok(Self { validator_id, validators, state, voted_prepare: BTreeMap::new(), voted_vote2: BTreeMap::new() })
     }
 
+    /// Rebuild safety-critical state from the authenticated, durable WAL prefix.
+    /// Every QC and vote is re-verified; conflicting local votes fail closed.
+    pub fn recover(
+        validator_id: u32,
+        validators: ValidatorSet,
+        records: &[WalRecord],
+    ) -> Result<Self, ConsensusError> {
+        let mut core = Self::new(validator_id, validators, LockState::default())?;
+        for record in records {
+            match record {
+                WalRecord::Vote(vote) => {
+                    core.validators.verify_vote(vote)?;
+                    if vote.body.validator_id != validator_id { continue; }
+                    let votes = match vote.body.phase {
+                        VotePhase::Prepare => &mut core.voted_prepare,
+                        VotePhase::Vote2 => &mut core.voted_vote2,
+                    };
+                    if let Some(existing) = votes.insert(vote.body.view, vote.body.subject_hash) {
+                        if existing != vote.body.subject_hash { return Err(ConsensusError::DoubleVote); }
+                    }
+                }
+                WalRecord::Locked(qc) => {
+                    qc.verify(&core.validators)?;
+                    if core.state.locked_qc.as_ref().is_none_or(|old| qc.view >= old.view) {
+                        core.state.locked_qc = Some(qc.clone());
+                    }
+                }
+                WalRecord::HighQc(qc) => {
+                    qc.verify(&core.validators)?;
+                    if core.state.high_qc.as_ref().is_none_or(|old| qc.view > old.view) {
+                        core.state.high_qc = Some(qc.clone());
+                    }
+                }
+                WalRecord::ViewAdvanced(view) => {
+                    if *view < core.state.current_view { return Err(ConsensusError::InvalidCertificate); }
+                    core.state.current_view = *view;
+                }
+                WalRecord::Committed { height, block_hash, .. } => {
+                    if *height < core.state.committed_height { return Err(ConsensusError::InvalidCertificate); }
+                    if *height == core.state.committed_height && core.state.committed_height != 0
+                        && *block_hash != core.state.committed_hash {
+                        return Err(ConsensusError::InvalidCertificate);
+                    }
+                    core.state.committed_height = *height;
+                    core.state.committed_hash = *block_hash;
+                }
+            }
+        }
+        Ok(core)
+    }
+
     pub fn vote_prepare(
         &mut self,
         proposal: &StateTransitionProposal,
@@ -347,8 +400,8 @@ impl HotStuff2Core {
         zk_receipt_check: impl FnOnce(&[u8], &[u8; 32], &[u8; 32]) -> bool,
     ) -> Result<Vote, ConsensusError> {
         if proposal.view != self.state.current_view
-            || self.validators.leader(proposal.view) != proposal.justify_qc.votes.first()
-                .map(|v| v.body.validator_id).unwrap_or(u32::MAX) {
+            || self.validators.leader(proposal.view) != proposal.proposer_id
+            || self.validators.members.get(&self.validator_id) != Some(&key.verifying_key().to_bytes()) {
             return Err(ConsensusError::InvalidProposal);
         }
         let block_hash = proposal.validate_with(&self.validators, canonical_payload_check, zk_receipt_check)?;
@@ -366,6 +419,7 @@ impl HotStuff2Core {
             subject_hash: block_hash, validator_id: self.validator_id,
         };
         let vote = Vote::sign(body, key)?;
+        wal.append(&WalRecord::Locked(proposal.justify_qc.clone())).map_err(|e| ConsensusError::Wal(e.to_string()))?;
         wal.append(&WalRecord::Vote(vote.clone())).map_err(|e| ConsensusError::Wal(e.to_string()))?;
         self.voted_prepare.insert(proposal.view, block_hash);
         self.state.locked_qc = Some(proposal.justify_qc.clone());
@@ -379,7 +433,8 @@ impl HotStuff2Core {
         wal: &mut ConsensusWal,
     ) -> Result<Vote, ConsensusError> {
         prepare_qc.verify(&self.validators)?;
-        if prepare_qc.phase != VotePhase::Prepare || prepare_qc.view != self.state.current_view {
+        if prepare_qc.phase != VotePhase::Prepare || prepare_qc.view != self.state.current_view
+            || self.validators.members.get(&self.validator_id) != Some(&key.verifying_key().to_bytes()) {
             return Err(ConsensusError::InvalidPhase);
         }
         let qc_digest = prepare_qc.digest()?;
@@ -391,6 +446,7 @@ impl HotStuff2Core {
             validator_id: self.validator_id,
         };
         let vote = Vote::sign(body, key)?;
+        wal.append(&WalRecord::Locked(prepare_qc.clone())).map_err(|e| ConsensusError::Wal(e.to_string()))?;
         wal.append(&WalRecord::Vote(vote.clone())).map_err(|e| ConsensusError::Wal(e.to_string()))?;
         self.voted_vote2.insert(prepare_qc.view, qc_digest);
         self.state.locked_qc = Some(prepare_qc.clone());
