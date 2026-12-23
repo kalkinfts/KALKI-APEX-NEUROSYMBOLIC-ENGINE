@@ -1,0 +1,95 @@
+syntax = "proto3";
+package sovereign.apex.v1;
+
+option go_package = "sovereign/apex/v1;apexv1";
+
+// Wire contract v1. Generated gRPC bindings are intentionally a separate
+// integration step; QUIC remains the existing transport in the first runtime.
+message StateTransitionProposal {
+  uint64 epoch_dst = 1;             // Must equal 0x01101983.
+  uint64 validator_epoch = 2;
+  uint64 view_number = 3;
+  uint64 block_height = 4;
+  uint32 proposer_id = 5;
+  bytes prev_block_hash = 6;        // Exactly 32 bytes, BLAKE3 domain-separated.
+  bytes canonical_payload = 7;      // Canonical-CBOR profile; validate after decode.
+  bytes zk_proof_receipt = 8;       // Opaque proof receipt, verified by configured verifier.
+  bytes verifying_key_digest = 9;   // Binds proof to the expected guest image / VK.
+  bytes public_inputs = 10;         // Canonically encoded public inputs.
+  bytes public_inputs_hash = 11;    // Exactly 32 bytes.
+  uint64 timestamp_ms = 12;         // Policy metadata; never a consensus clock.
+  uint32 transition_version = 13;
+  QuorumCertificate justify_qc = 14;
+  TwoPhaseCertificate high_double_certificate = 15;
+  bytes proposer_signature = 16;   // Ed25519 signature over domain + proposal digest.
+}
+
+enum VotePhase {
+  VOTE_PHASE_UNSPECIFIED = 0;
+  VOTE_PHASE_PREPARE = 1;
+  VOTE_PHASE_VOTE2 = 2;
+}
+
+message SignedVote {
+  uint64 epoch_dst = 1;
+  uint64 validator_epoch = 2;
+  uint64 view_number = 3;
+  uint64 block_height = 4;
+  VotePhase phase = 5;
+  bytes block_hash = 6;
+  bytes subject_hash = 7;
+  uint32 validator_id = 8;
+  bytes signature = 9;
+}
+
+message QuorumCertificate {
+  uint64 validator_epoch = 1;
+  uint64 view_number = 2;
+  uint64 block_height = 3;
+  VotePhase phase = 4;
+  bytes block_hash = 5;
+  bytes subject_hash = 6;
+  repeated SignedVote votes = 7;    // >= 2f+1 distinct validator signatures.
+}
+
+message TwoPhaseCertificate {
+  QuorumCertificate prepare_qc = 1;
+  QuorumCertificate vote2_qc = 2;   // Vote2 signs the prepare-QC digest.
+}
+
+message TimeoutVote {
+  uint64 validator_epoch = 1;
+  uint64 target_view = 2;
+  uint32 validator_id = 3;
+  bytes signature = 4;
+}
+
+message TimeoutCertificate {
+  uint64 validator_epoch = 1;
+  uint64 target_view = 2;
+  repeated TimeoutVote votes = 3;   // >= 2f+1 distinct validator signatures.
+}
+
+message ConsensusAck {
+  bool accepted = 1;
+  string reject_reason = 2;
+  QuorumCertificate high_qc = 3;
+  uint64 current_view = 4;
+}
+
+message SyncRequest {
+  uint64 from_height = 1;
+  uint64 to_height = 2;             // Server enforces bounded range.
+  uint32 max_blocks = 3;
+}
+
+message CommittedBlock {
+  StateTransitionProposal proposal = 1;
+  TwoPhaseCertificate commit_certificate = 2;
+}
+
+service SovereignConsensus {
+  rpc ProposeBlock(StateTransitionProposal) returns (ConsensusAck);
+  rpc SubmitVote(SignedVote) returns (ConsensusAck);
+  rpc SyncBlocks(SyncRequest) returns (stream CommittedBlock);
+}
