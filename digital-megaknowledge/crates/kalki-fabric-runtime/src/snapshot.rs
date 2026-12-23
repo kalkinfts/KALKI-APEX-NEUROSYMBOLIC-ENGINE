@@ -124,6 +124,11 @@ pub fn read_verified_snapshot<P: AsRef<Path>>(
     }
     let snapshot: SignedSnapshot = postcard::from_bytes(&bytes).map_err(|e|
         io::Error::new(io::ErrorKind::InvalidData, format!("snapshot decoding failed: {e}")))?;
+    let canonical = postcard::to_allocvec(&snapshot).map_err(|e|
+        io::Error::new(io::ErrorKind::InvalidData, format!("snapshot canonical encoding failed: {e}")))?;
+    if canonical != bytes {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "non-canonical snapshot encoding"));
+    }
     if !snapshot.verify(trusted_authorities, protocol) {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "snapshot authority signature rejected"));
     }
