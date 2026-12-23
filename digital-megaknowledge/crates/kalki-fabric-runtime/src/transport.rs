@@ -494,7 +494,7 @@ pub fn inventory_root(digests: &BTreeSet<[u8; 32]>) -> [u8; 32] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::identity::{peer_node_id, HlcTimestamp};
+    use crate::identity::{peer_node_id, FrameBody, HlcTimestamp};
     #[test]
     fn durable_ingress_commits_before_independent_provenance_verification() {
         use crate::identity::{FrameBody, PeerKeyring, SignedFrame, HlcTimestamp};
