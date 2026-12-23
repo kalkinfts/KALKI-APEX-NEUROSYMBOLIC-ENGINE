@@ -32,24 +32,28 @@ enum VotePhase {
 
 message SignedVote {
   uint64 epoch_dst = 1;
-  uint64 validator_epoch = 2;
-  uint64 view_number = 3;
-  uint64 block_height = 4;
-  VotePhase phase = 5;
-  bytes block_hash = 6;
-  bytes subject_hash = 7;
-  uint32 validator_id = 8;
-  bytes signature = 9;
+  bytes chain_id = 2;
+  bytes validator_set_hash = 3;
+  uint64 validator_epoch = 4;
+  uint64 view_number = 5;
+  uint64 block_height = 6;
+  VotePhase phase = 7;
+  bytes block_hash = 8;
+  bytes subject_hash = 9;
+  uint32 validator_id = 10;
+  bytes signature = 11;
 }
 
 message QuorumCertificate {
-  uint64 validator_epoch = 1;
-  uint64 view_number = 2;
-  uint64 block_height = 3;
-  VotePhase phase = 4;
-  bytes block_hash = 5;
-  bytes subject_hash = 6;
-  repeated SignedVote votes = 7;    // >= 2f+1 distinct validator signatures.
+  bytes chain_id = 1;
+  bytes validator_set_hash = 2;
+  uint64 validator_epoch = 3;
+  uint64 view_number = 4;
+  uint64 block_height = 5;
+  VotePhase phase = 6;
+  bytes block_hash = 7;
+  bytes subject_hash = 8;
+  repeated SignedVote votes = 9;    // >= 2f+1 distinct validator signatures.
 }
 
 message TwoPhaseCertificate {
@@ -58,16 +62,20 @@ message TwoPhaseCertificate {
 }
 
 message TimeoutVote {
-  uint64 validator_epoch = 1;
-  uint64 target_view = 2;
-  uint32 validator_id = 3;
-  bytes signature = 4;
+  bytes chain_id = 1;
+  bytes validator_set_hash = 2;
+  uint64 validator_epoch = 3;
+  uint64 target_view = 4;
+  uint32 validator_id = 5;
+  bytes signature = 6;
 }
 
 message TimeoutCertificate {
-  uint64 validator_epoch = 1;
-  uint64 target_view = 2;
-  repeated TimeoutVote votes = 3;   // >= 2f+1 distinct validator signatures.
+  bytes chain_id = 1;
+  bytes validator_set_hash = 2;
+  uint64 validator_epoch = 3;
+  uint64 target_view = 4;
+  repeated TimeoutVote votes = 5;   // >= 2f+1 distinct validator signatures.
 }
 
 message ConsensusAck {
