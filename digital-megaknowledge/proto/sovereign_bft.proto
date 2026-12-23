@@ -96,6 +96,76 @@ message CommittedBlock {
   TwoPhaseCertificate commit_certificate = 2;
 }
 
+
+enum FrostDkgRound {
+  FROST_DKG_ROUND_UNSPECIFIED = 0;
+  FROST_DKG_ROUND_ONE_BROADCAST = 1;
+  FROST_DKG_ROUND_TWO_PRIVATE = 2;
+  FROST_DKG_ROUND_COMPLETE = 3;
+}
+
+message FrostDkgEnvelope {
+  bytes session_id = 1;             // 32-byte unique, monotonic DKG session ID.
+  bytes chain_id = 2;               // 32-byte chain domain.
+  uint64 key_epoch = 3;
+  bytes participant_set_hash = 4;   // 32-byte canonical participant-set digest.
+  uint32 sender_id = 5;
+  uint32 recipient_id = 6;          // zero only for Round-1 broadcast.
+  FrostDkgRound round = 7;
+  bytes package = 8;                // Upstream FROST serialized package; opaque.
+  bytes transcript_parent = 9;      // 32-byte transcript hash before this message.
+  bytes sender_signature = 10;      // Identity signature over all fields 1-9.
+}
+
+message FrostGroupKey {
+  bytes session_id = 1;
+  uint64 key_epoch = 2;
+  bytes participant_set_hash = 3;
+  uint32 min_signers = 4;
+  uint32 max_signers = 5;
+  bytes group_verifying_key = 6;
+  bytes transcript_hash = 7;
+  bytes activation_certificate = 8;
+}
+
+message FrostSigningCommitment {
+  bytes session_id = 1;
+  bytes message_digest = 2;
+  uint32 participant_id = 3;
+  bytes serialized_commitment = 4;
+}
+
+message FrostSignatureShare {
+  bytes session_id = 1;
+  bytes message_digest = 2;
+  uint32 participant_id = 3;
+  bytes serialized_share = 4;
+}
+
+message FrostSignatureRequest {
+  bytes session_id = 1;
+  bytes message = 2;
+  repeated FrostSigningCommitment commitments = 3;
+}
+
+message FrostSignatureResponse {
+  bytes session_id = 1;
+  bytes message_digest = 2;
+  bytes group_signature = 3;
+  repeated uint32 signer_ids = 4;
+}
+
+service FrostKeyManagement {
+  // Round 1 is a consistent broadcast: peers must agree on the exact sender
+  // package. Round 2 must be delivered only to the named recipient over an
+  // authenticated confidential channel. The service does not implement those
+  // transport guarantees merely by declaring these RPCs.
+  rpc SubmitDkgPackage(FrostDkgEnvelope) returns (ConsensusAck);
+  rpc StreamDkgPackages(SyncRequest) returns (stream FrostDkgEnvelope);
+  rpc RequestThresholdSignature(FrostSignatureRequest) returns (stream FrostSignatureShare);
+  rpc FinalizeThresholdSignature(FrostSignatureResponse) returns (ConsensusAck);
+}
+
 service SovereignConsensus {
   rpc ProposeBlock(StateTransitionProposal) returns (ConsensusAck);
   rpc SubmitVote(SignedVote) returns (ConsensusAck);
