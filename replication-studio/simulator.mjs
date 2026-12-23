@@ -154,8 +154,7 @@ export function createSimulation({
   function setPartitions(groups) {
     if (!Array.isArray(groups)) throw new TypeError("groups must be an array");
     const assigned = new Set();
-    for (const node of nodes) node.partition = `isolated:${node.id}`;
-    groups.forEach((group, groupIndex) => {
+    groups.forEach((group) => {
       if (!Array.isArray(group) || group.length === 0) {
         throw new TypeError("each partition group must be a non-empty array");
       }
@@ -163,8 +162,11 @@ export function createSimulation({
         nodeById(id);
         if (assigned.has(id)) throw new TypeError(`Node assigned to multiple partitions: ${id}`);
         assigned.add(id);
-        nodeById(id).partition = `partition:${groupIndex}`;
       }
+    });
+    for (const node of nodes) node.partition = `isolated:${node.id}`;
+    groups.forEach((group, groupIndex) => {
+      for (const id of group) nodeById(id).partition = `partition:${groupIndex}`;
     });
   }
 
