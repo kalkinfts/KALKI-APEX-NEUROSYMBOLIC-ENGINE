@@ -1,0 +1,162 @@
+//! Deterministic, seeded network-fault simulation over the real WAL,
+//! Datalog evaluator, signed frame codec and durable replay window.
+use rand::{Rng,SeedableRng};
+use rand_chacha::ChaCha20Rng;
+
+#[derive(Debug,Clone,Copy)]
+pub struct FaultConfig { pub drop_rate:f64, pub replay_rate:f64 }
+impl FaultConfig {
+    pub fn validate(self)->Result<Self,&'static str> {
+        if !self.drop_rate.is_finite() || !(0.0..=1.0).contains(&self.drop_rate) { return Err("drop_rate must be in [0,1]"); }
+        if !self.replay_rate.is_finite() || !(0.0..=1.0).contains(&self.replay_rate) { return Err("replay_rate must be in [0,1]"); }
+        Ok(self)
+    }
+}
+pub struct DeterministicHarness {
+    rng:ChaCha20Rng,
+    captured_frames:Vec<Vec<u8>>,
+    virtual_time_ms:u64,
+    max_captured:usize,
+}
+impl DeterministicHarness {
+    pub fn new(seed:u64)->Self {
+        Self{rng:ChaCha20Rng::seed_from_u64(seed),captured_frames:Vec::new(),virtual_time_ms:0,max_captured:4096}
+    }
+    pub fn intercept_outbound(&mut self,frame:Vec<u8>,config:FaultConfig)->Result<Vec<Vec<u8>>,&'static str> {
+        let config=config.validate()?;
+        if self.captured_frames.len()<self.max_captured { self.captured_frames.push(frame.clone()); }
+        if self.rng.gen_bool(config.drop_rate) { return Ok(Vec::new()); }
+        let mut delivered=vec![frame];
+        if !self.captured_frames.is_empty() && self.rng.gen_bool(config.replay_rate) {
+            let index=self.rng.gen_range(0..self.captured_frames.len());
+            delivered.push(self.captured_frames[index].clone());
+        }
+        Ok(delivered)
+    }
+    pub fn advance_clock(&mut self,delta_ms:u64) { self.virtual_time_ms=self.virtual_time_ms.saturating_add(delta_ms); }
+    pub fn virtual_time_ms(&self)->u64 { self.virtual_time_ms }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ed25519_dalek::SigningKey;
+    use kalki_datalog::{Atom,DatalogEngine,Fact,Literal,PatternTerm,Rule,Term};
+    use kalki_event_ledger::segmented_wal::SegmentedWal;
+    use kalki_transport::{DurableEpochReplay,SignedFrame};
+    use std::{collections::BTreeMap,fs};
+
+    fn variable(id:u32)->PatternTerm { PatternTerm::Var(id) }
+    fn atom(predicate:u64,terms:Vec<PatternTerm>)->Atom { Atom{predicate,terms} }
+    fn base_facts()->Vec<Fact> {
+        vec![
+            Fact{predicate:1,terms:vec![Term::Symbol(10),Term::Symbol(20)]},
+            Fact{predicate:1,terms:vec![Term::Symbol(20),Term::Symbol(30)]},
+        ]
+    }
+    fn add_rules(db:&mut DatalogEngine) {
+        db.add_rule(Rule{id:1,head:atom(2,vec![variable(0),variable(1)]),
+            body:vec![Literal::Positive(atom(1,vec![variable(0),variable(1)]))]}).unwrap();
+        db.add_rule(Rule{id:2,head:atom(2,vec![variable(0),variable(2)]),
+            body:vec![Literal::Positive(atom(2,vec![variable(0),variable(1)])),
+                      Literal::Positive(atom(1,vec![variable(1),variable(2)]))]}).unwrap();
+    }
+    fn encode_fact(f:&Fact)->Vec<u8> {
+        let mut out=Vec::new(); out.extend_from_slice(&f.predicate.to_be_bytes());
+        out.extend_from_slice(&(f.terms.len() as u32).to_be_bytes());
+        for term in &f.terms { match term {
+            Term::Int(v)=>{out.push(0);out.extend_from_slice(&v.to_be_bytes());}
+            Term::Bytes(v)=>{out.push(1);out.extend_from_slice(&(v.len() as u32).to_be_bytes());out.extend_from_slice(v);}
+            Term::Symbol(v)=>{out.push(2);out.extend_from_slice(&v.to_be_bytes());}
+        }}
+        out
+    }
+    fn decode_fact(bytes:&[u8])->Result<Fact,&'static str> {
+        let mut cursor=0usize;
+        fn take<'a>(b:&'a[u8],c:&mut usize,n:usize)->Result<&'a[u8],&'static str>{
+            let end=c.checked_add(n).ok_or("offset overflow")?;
+            if end>b.len(){return Err("truncated fact encoding");}
+            let slice=&b[*c..end];*c=end;Ok(slice)
+        }
+        let predicate=u64::from_be_bytes(take(bytes,&mut cursor,8)?.try_into().map_err(|_|"predicate")?);
+        let count=u32::from_be_bytes(take(bytes,&mut cursor,4)?.try_into().map_err(|_|"term count")?) as usize;
+        if count>1024{return Err("too many terms");}
+        let mut terms=Vec::with_capacity(count);
+        for _ in 0..count { let tag=take(bytes,&mut cursor,1)?[0]; terms.push(match tag {
+            0=>Term::Int(i64::from_be_bytes(take(bytes,&mut cursor,8)?.try_into().map_err(|_|"integer")?)),
+            1=>{let n=u32::from_be_bytes(take(bytes,&mut cursor,4)?.try_into().map_err(|_|"byte length")?) as usize;
+                Term::Bytes(take(bytes,&mut cursor,n)?.to_vec())},
+            2=>Term::Symbol(u64::from_be_bytes(take(bytes,&mut cursor,8)?.try_into().map_err(|_|"symbol")?)),
+            _=>return Err("unknown term tag"),
+        });}
+        if cursor!=bytes.len(){return Err("trailing fact bytes");}
+        Ok(Fact{predicate,terms})
+    }
+
+    #[test]
+    fn partition_heals_replays_are_rejected_and_datalog_state_converges() {
+        let dir=tempfile::tempdir().unwrap();
+        let mut source_wal=SegmentedWal::open(dir.path().join("source")).unwrap();
+        let mut target_wal=SegmentedWal::open(dir.path().join("target")).unwrap();
+        let signing=SigningKey::from_bytes(&[41;32]);
+        let trust=BTreeMap::from([(77,signing.verifying_key())]);
+        let replay=DurableEpochReplay::open(dir.path().join("replay.redb"),9,trust.clone()).unwrap();
+
+        let mut source=DatalogEngine::new(); add_rules(&mut source);
+        let base=base_facts();
+        for fact in &base { source.insert_base_fact(fact.clone()); }
+        source.run_fixpoint(64).unwrap();
+        let expected_root=source.state_root();
+
+        let mut harness=DeterministicHarness::new(0x01101983);
+        let partition=FaultConfig{drop_rate:1.0,replay_rate:0.0};
+        let mut source_frames=Vec::new();
+        for (index,fact) in base.iter().enumerate() {
+            let frame=SignedFrame::sign(77,9,index as u64+1,encode_fact(fact),&signing).unwrap();
+            let encoded=frame.encode().unwrap();
+            source_wal.append(&encoded).unwrap();
+            source_frames.push(encoded.clone());
+            assert!(harness.intercept_outbound(encoded,partition).unwrap().is_empty());
+        }
+        assert_eq!(target_wal.entries().len(),0);
+
+        let heal=FaultConfig{drop_rate:0.0,replay_rate:0.0};
+        let mut target=DatalogEngine::new(); add_rules(&mut target);
+        for bytes in &source_frames {
+            for delivered in harness.intercept_outbound(bytes.clone(),heal).unwrap() {
+                let frame=SignedFrame::decode(&delivered).unwrap();
+                replay.accept(&frame).unwrap();
+                target_wal.append(&delivered).unwrap();
+                target.insert_base_fact(decode_fact(frame.payload()).unwrap());
+            }
+        }
+        target.run_fixpoint(64).unwrap();
+        assert_eq!(target.state_root(),expected_root);
+        assert_eq!(target_wal.entries().len(),2);
+
+        let attack=FaultConfig{drop_rate:0.0,replay_rate:1.0};
+        for bytes in source_frames.iter().take(1) {
+            let injected=harness.intercept_outbound(bytes.clone(),attack).unwrap();
+            assert_eq!(injected.len(),2);
+            for duplicate in injected {
+                let frame=SignedFrame::decode(&duplicate).unwrap();
+                assert!(replay.accept(&frame).is_err());
+            }
+        }
+        drop(replay); drop(source_wal); drop(target_wal);
+        let reopened=SegmentedWal::open(dir.path().join("target")).unwrap();
+        assert_eq!(reopened.entries().len(),2);
+        let replay=DurableEpochReplay::open(dir.path().join("replay.redb"),9,trust).unwrap();
+        let duplicate=SignedFrame::decode(&source_frames[0]).unwrap();
+        assert!(replay.accept(&duplicate).is_err());
+        assert_eq!(fs::read_dir(dir.path().join("target")).unwrap().count(),1);
+    }
+
+    #[test]
+    fn rejects_invalid_fault_probabilities_and_clock_overflow_saturates() {
+        let mut harness=DeterministicHarness::new(1);
+        assert!(harness.intercept_outbound(vec![1],FaultConfig{drop_rate:f64::NAN,replay_rate:0.0}).is_err());
+        harness.advance_clock(u64::MAX); harness.advance_clock(1);
+        assert_eq!(harness.virtual_time_ms(),u64::MAX);
+    }
+}
