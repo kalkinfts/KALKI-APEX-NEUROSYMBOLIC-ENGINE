@@ -5,7 +5,7 @@ use anyhow::{ensure, Context, Result};
 use quinn::{ClientConfig, Endpoint, ServerConfig, TransportConfig};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use crate::identity::{peer_node_id, HlcTimestamp, IdentityError, PeerKeyring, SignedFrame};
+use crate::identity::{IdentityError, PeerKeyring, SignedFrame};
 use crate::wal::FileWal;
 use std::{collections::BTreeSet, net::SocketAddr, sync::Arc};
 
@@ -160,9 +160,13 @@ pub fn server_endpoint(
 ) -> Result<Endpoint> {
     let mut roots = rustls::RootCertStore::empty();
     roots.add(pinned_client_ca).context("load pinned client CA")?;
-    let verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(roots))
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+        Arc::new(roots), provider.clone())
         .build().context("require and verify client certificate")?;
-    let mut tls = rustls::ServerConfig::builder()
+    let mut tls = rustls::ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .context("select TLS 1.3 for QUIC")?
         .with_client_cert_verifier(verifier)
         .with_single_cert(server_chain, server_key)
         .context("configure server certificate")?;
@@ -186,7 +190,10 @@ pub fn client_endpoint(
 ) -> Result<Endpoint> {
     let mut roots = rustls::RootCertStore::empty();
     roots.add(pinned_server_ca).context("load pinned server CA")?;
-    let mut tls = rustls::ClientConfig::builder()
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .context("select TLS 1.3 for QUIC")?
         .with_root_certificates(roots)
         .with_client_auth_cert(client_chain, client_key)
         .context("configure client identity")?;
