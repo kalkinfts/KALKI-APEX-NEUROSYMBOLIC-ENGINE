@@ -14,7 +14,7 @@ dependencies = ["z3-solver>=4.13,<5", "numpy>=1.26,<3"]
 apex-spec-mine = "apex_spec.cli:main"
 
 [project.optional-dependencies]
-dev = ["pytest>=8,<9", "ruff>=0.6"]
+dev = ["pytest>=8,<9", "ruff>=0.6", "jsonschema>=4.23,<5"]
 
 [tool.maturin]
 manifest-path = "crates/aether-core/Cargo.toml"
