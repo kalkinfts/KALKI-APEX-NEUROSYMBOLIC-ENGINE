@@ -1,7 +1,7 @@
 //! File-backed authenticated append-only WAL with CRC32C framing.
 //! Incomplete final frames are truncated; complete CRC/signature failures fail closed.
 use crate::identity::{decode_rotation_control, PeerKeyring, SignedFrame};
-use crate::transport::{authenticate_signed_frame, AuthenticatedFrame, VerifiedFrame, MAX_SIGNED_FRAME_BYTES};
+use crate::transport::{authenticate_signed_frame, decode_signed_envelope, AuthenticatedFrame, VerifiedFrame, MAX_SIGNED_FRAME_BYTES};
 use crate::snapshot::{read_verified_snapshot, write_snapshot_atomic, SignedSnapshot};
 use std::{
     fs::{File, OpenOptions},
@@ -144,8 +144,8 @@ impl FileWal {
                     format!("complete WAL frame CRC32C mismatch at offset {cursor}")));
             }
 
-            let signed: SignedFrame = postcard::from_bytes(&bytes).map_err(|e|
-                io::Error::new(io::ErrorKind::InvalidData, format!("invalid signed WAL envelope: {e}")))?;
+            let signed = decode_signed_envelope(&bytes).map_err(|e|
+                io::Error::new(io::ErrorKind::InvalidData, format!("invalid or non-canonical signed WAL envelope: {e}")))?;
             staged_keyring.validate_frame(&signed).map_err(|e|
                 io::Error::new(io::ErrorKind::PermissionDenied, format!("WAL identity validation failed: {e}")))?;
             let authenticated = authenticate_signed_frame(&bytes, &mut staged_keyring).map_err(|e|
@@ -198,8 +198,8 @@ impl FileWal {
         if wire_bytes.len() > MAX_SIGNED_FRAME_BYTES {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "signed frame exceeds maximum size"));
         }
-        let signed: SignedFrame = postcard::from_bytes(wire_bytes).map_err(|e|
-            io::Error::new(io::ErrorKind::InvalidData, format!("invalid signed WAL envelope: {e}")))?;
+        let signed = decode_signed_envelope(wire_bytes).map_err(|e|
+            io::Error::new(io::ErrorKind::InvalidData, format!("invalid or non-canonical signed WAL envelope: {e}")))?;
         keyring.validate_frame(&signed).map_err(|e|
             io::Error::new(io::ErrorKind::PermissionDenied, format!("WAL identity validation failed: {e}")))?;
         let rotation = decode_rotation_control(&signed.body.payload).map_err(|e|
