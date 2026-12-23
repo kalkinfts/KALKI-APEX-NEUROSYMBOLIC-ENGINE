@@ -246,7 +246,7 @@ fn assign_strata(rules: &mut [Rule]) -> Result<(), CompileError> {
     Ok(())
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct PcasEngine {
     facts: BTreeMap<Fact, BTreeSet<[u8; 32]>>,
     proofs: BTreeMap<[u8; 32], Proof>,
@@ -371,7 +371,17 @@ impl PcasEngine {
         Ok(imported)
     }
 
+    /// Evaluate on a private working copy and publish the new state only when
+    /// the complete bounded fixpoint succeeds. Budget exhaustion or invalid
+    /// rules therefore cannot expose a partially applied derived state.
     pub fn evaluate(&mut self, rules: &[Rule], max_rounds_per_stratum: usize) -> Result<usize, CompileError> {
+        let mut candidate = self.clone();
+        let derived = candidate.evaluate_inner(rules, max_rounds_per_stratum)?;
+        *self = candidate;
+        Ok(derived)
+    }
+
+    fn evaluate_inner(&mut self, rules: &[Rule], max_rounds_per_stratum: usize) -> Result<usize, CompileError> {
         let current_rule_digest = rules_digest(rules);
         let mut carry_delta = std::mem::take(&mut self.pending_delta);
 
