@@ -220,6 +220,32 @@ pub(crate) fn authenticate_signed_frame(bytes: &[u8], keyring: &mut PeerKeyring)
     })
 }
 
+/// Encode one signed application frame with a u32 big-endian stream prefix.
+pub fn encode_quic_stream_frame(frame: &SignedFrame) -> Result<Vec<u8>> {
+    let payload = encode_signed_frame(frame)?;
+    let len = u32::try_from(payload.len()).context("QUIC frame length exceeds u32")?;
+    let mut framed = Vec::with_capacity(4 + payload.len());
+    framed.extend_from_slice(&len.to_be_bytes());
+    framed.extend_from_slice(&payload);
+    Ok(framed)
+}
+
+/// Validate a complete length-prefixed frame without allocating its payload.
+pub fn decode_quic_stream_frame(framed: &[u8]) -> Result<&[u8]> {
+    ensure!(framed.len() >= 4, "truncated QUIC frame length prefix");
+    let header: [u8; 4] = framed[..4].try_into().expect("four-byte header");
+    let len = parse_quic_frame_length(&header, MAX_SIGNED_FRAME_BYTES)?;
+    ensure!(framed.len() == len + 4, "QUIC frame length mismatch or trailing bytes");
+    Ok(&framed[4..])
+}
+
+fn parse_quic_frame_length(header: &[u8; 4], limit: usize) -> Result<usize> {
+    let len = u32::from_be_bytes(*header) as usize;
+    ensure!(len > 0 && len <= limit && len <= MAX_SIGNED_FRAME_BYTES,
+        "QUIC frame length is zero or exceeds configured cap");
+    Ok(len)
+}
+
 pub fn encode_signed_frame(frame: &SignedFrame) -> Result<Vec<u8>> {
     ensure!(frame.body.payload.len() <= 256 * 1024, "signed payload exceeds byte budget");
     let bytes = postcard::to_allocvec(frame).context("encode signed frame")?;
@@ -323,11 +349,11 @@ pub async fn send_signed_frame(
     frame: &SignedFrame,
     budget: &mut ReplicationBudget,
 ) -> Result<()> {
-    let bytes = encode_signed_frame(frame)?;
-    budget.admit(bytes.len())?;
+    let framed = encode_quic_stream_frame(frame)?;
+    budget.admit(framed.len())?;
     let mut stream = connection.open_uni().await.context("open authenticated QUIC stream")?;
-    tokio::io::AsyncWriteExt::write_all(&mut stream, &bytes).await
-        .context("write authenticated frame")?;
+    tokio::io::AsyncWriteExt::write_all(&mut stream, &framed).await
+        .context("write length-prefixed authenticated frame")?;
     stream.finish().context("finish authenticated stream")?;
     Ok(())
 }
@@ -339,13 +365,18 @@ pub async fn receive_signed_frame(
     keyring: &mut PeerKeyring,
     budget: &mut ReplicationBudget,
 ) -> Result<VerifiedFrame> {
-    ensure!(budget.frames_remaining > 0 && budget.bytes_remaining > 0,
+    ensure!(budget.frames_remaining > 0 && budget.bytes_remaining > 4,
         "replication session budget exhausted");
-    let limit = MAX_SIGNED_FRAME_BYTES.min(budget.bytes_remaining);
+    let limit = MAX_SIGNED_FRAME_BYTES.min(budget.bytes_remaining - 4);
     let mut stream = connection.accept_uni().await.context("accept authenticated QUIC stream")?;
-    let bytes = stream.read_to_end(limit).await
-        .context("read bounded authenticated frame")?;
-    budget.admit(bytes.len())?;
+    let mut header = [0_u8; 4];
+    stream.read_exact(&mut header).await.context("read QUIC frame length prefix")?;
+    let frame_len = parse_quic_frame_length(&header, limit)?;
+    let mut bytes = vec![0_u8; frame_len];
+    stream.read_exact(&mut bytes).await.context("read bounded signed frame payload")?;
+    let trailing = stream.read_to_end(1).await.context("check QUIC frame stream terminator")?;
+    ensure!(trailing.is_empty(), "QUIC stream contains trailing bytes after declared frame");
+    budget.admit(frame_len + 4)?;
     verify_signed_frame(&bytes, keyring)
 }
 
@@ -478,6 +509,21 @@ mod tests {
         assert!(receiver.facts().iter().any(|fact| fact.predicate == "path"));
         drop(wal);
         let _ = std::fs::remove_file(wal_path);
+    }
+
+    #[test]
+    fn quic_frame_prefix_is_big_endian_bounded_and_exact() {
+        let key = ed25519_dalek::SigningKey::from_bytes(&[101; 32]);
+        let frame = SignedFrame::sign(FrameBody {
+            protocol: crate::PROTOCOL_ID, peer_id: 101, key_epoch: 1, nonce: 1,
+            timestamp: HlcTimestamp { wall_time_ms: 1, logical_counter: 0, node_id: peer_node_id(101) },
+            previous_digest: [0; 32], payload: b"bounded".to_vec(),
+        }, &key).unwrap();
+        let encoded = encode_quic_stream_frame(&frame).unwrap();
+        assert_eq!(decode_quic_stream_frame(&encoded).unwrap(), encode_signed_frame(&frame).unwrap());
+        let mut trailing = encoded.clone(); trailing.push(0);
+        assert!(decode_quic_stream_frame(&trailing).is_err());
+        assert!(parse_quic_frame_length(&u32::MAX.to_be_bytes(), MAX_SIGNED_FRAME_BYTES).is_err());
     }
 
     #[test]
