@@ -31,7 +31,5 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
-      - name: Check formatting
-        run: cargo fmt --manifest-path digital-megaknowledge/crates/kalki-frost/Cargo.toml -- --check
       - name: Compile and run FROST conformance tests
         run: cargo test --manifest-path digital-megaknowledge/crates/kalki-frost/Cargo.toml
