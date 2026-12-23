@@ -1,0 +1,39 @@
+use anyhow::{ensure, Context, Result};
+use kalki_risc0_methods::{KALKI_ZKVM_GUEST_ELF, KALKI_ZKVM_GUEST_ID};
+use kalki_zkvm_core::{BatchInput, BatchOutput, EPOCH_DST, MAX_FRAMES, TRANSITION_VERSION};
+use risc0_zkvm::{default_prover, ExecutorEnv, ProverOpts, Receipt, VerifierContext};
+
+pub struct ProvedBatch {
+    pub output: BatchOutput,
+    pub receipt: Receipt,
+}
+
+/// Generate a Groth16-compressed receipt and verify it locally before returning.
+/// Real proving requires the RISC Zero toolchain and Groth16 prover assets.
+pub fn prove_batch(input: &BatchInput) -> Result<ProvedBatch> {
+    ensure!(input.epoch_dst == EPOCH_DST, "wrong epoch domain");
+    ensure!(input.transition_version == TRANSITION_VERSION, "unsupported transition version");
+    ensure!(!input.frames.is_empty() && input.frames.len() <= MAX_FRAMES, "invalid frame count");
+    ensure!(input.frames.windows(2).all(|w| {
+        (w[0].source_id, w[0].sequence) < (w[1].source_id, w[1].sequence)
+    }), "input frames must be strictly sorted by source and sequence");
+
+    let env = ExecutorEnv::builder().write(input).context("serialize zkVM input")?.build()
+        .context("build zkVM execution environment")?;
+    let prover = default_prover();
+    let prove_info = prover.prove_with_ctx(
+        env,
+        &VerifierContext::default(),
+        KALKI_ZKVM_GUEST_ELF,
+        &ProverOpts::groth16(),
+    ).context("execute guest and produce Groth16 receipt")?;
+
+    let receipt = prove_info.receipt;
+    receipt.verify(KALKI_ZKVM_GUEST_ID).context("verify Groth16 receipt against pinned guest ID")?;
+    let output: BatchOutput = receipt.journal.decode().context("decode public journal")?;
+    ensure!(output.epoch_dst == input.epoch_dst, "journal epoch mismatch");
+    ensure!(output.transition_version == input.transition_version, "journal transition version mismatch");
+    ensure!(output.previous_state_root == input.previous_state_root, "journal predecessor root mismatch");
+    ensure!(output.frame_count as usize == input.frames.len(), "journal frame count mismatch");
+    Ok(ProvedBatch { output, receipt })
+}
