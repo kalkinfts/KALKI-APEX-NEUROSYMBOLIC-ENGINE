@@ -572,6 +572,13 @@ impl HotStuff2Core {
                     if tc.target_view < core.state.current_view { return Err(ConsensusError::InvalidCertificate); }
                     core.state.current_view = tc.target_view;
                 }
+                WalRecord::EpochSynchronized(certificate) => {
+                    certificate.verify(&core.validators)?;
+                    if certificate.target_view < core.state.current_view {
+                        return Err(ConsensusError::InvalidCertificate);
+                    }
+                    core.state.current_view = certificate.target_view;
+                }
                 WalRecord::Committed(proposal) => {
                     proposal.validate_with(
                         &core.validators,
