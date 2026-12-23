@@ -805,14 +805,14 @@ mod epoch_sync_tests {
     #[test]
     fn epoch_sync_requires_quorum_at_the_f_plus_one_boundary() {
         let (set, keys) = fixture();
-        let certificate = certificate(&set, &keys, 3); // f=1, epoch length f+1=2
+        let certificate = certificate(&set, &keys, 2); // f=1, epoch length f+1=2
         assert_eq!(certificate.verify(&set), Ok(()));
     }
 
     #[test]
     fn epoch_sync_rejects_non_boundary_and_duplicate_wishes() {
         let (set, keys) = fixture();
-        let non_boundary = certificate(&set, &keys, 2);
+        let non_boundary = certificate(&set, &keys, 3);
         assert_eq!(non_boundary.verify(&set), Err(ConsensusError::InvalidCertificate));
 
         let mut duplicate = certificate(&set, &keys, 4);
@@ -823,13 +823,13 @@ mod epoch_sync_tests {
     #[test]
     fn epoch_sync_is_durable_before_pacemaker_advances() {
         let (set, keys) = fixture();
-        let certificate = certificate(&set, &keys, 3);
+        let certificate = certificate(&set, &keys, 2);
         let dir = tempdir().unwrap();
         let path = dir.path().join("epoch-sync.wal");
         let mut wal = ConsensusWal::open(&path).unwrap();
         let mut pacemaker = pacemaker::Pacemaker::new(1, 100, 10_000).unwrap();
         pacemaker.advance_epoch(&certificate, &set, &mut wal).unwrap();
-        assert_eq!(pacemaker.current_view(), 3);
+        assert_eq!(pacemaker.current_view(), 2);
         let records = ConsensusWal::recover_records(&path).unwrap();
         assert!(matches!(records.as_slice(), [WalRecord::EpochSynchronized(_)]));
     }
