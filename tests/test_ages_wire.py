@@ -73,7 +73,7 @@ def test_wire_rejects_values_not_representable_as_float16():
 
 
 def test_compact_wire_delta_codes_indices_and_reorders_values_together():
-    engine = AirFountainEngine(1_000_000, density=0.0001)
+    engine = AirFountainEngine(1_000_000, density=0.000006)
     gradient = np.zeros(1_000_000, dtype=np.float32)
     gradient[[3, 4, 5, 1000, 1001, 900000]] = [1, -2, 3, 4, -5, 6]
     packet = engine.compress(gradient, 99)
