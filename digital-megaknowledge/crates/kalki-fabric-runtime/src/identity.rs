@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 pub const PROTOCOL_DOMAIN: &[u8] = b"KALKI-01101983-AUTH-FRAME-V1\0";
 pub const ROTATION_CONTROL_PREFIX: &[u8] = b"KALKI-01101983-ROTATION-CONTROL-V1\0";
+pub const MAX_NONCE_ADVANCE: u64 = 65_536;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FrameBody {
@@ -92,7 +93,7 @@ pub fn decode_rotation_control(payload: &[u8]) -> Result<Option<SignedKeyRotatio
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IdentityError {
     UnknownPeer, WrongProtocol, WrongEpoch, BadSignature, Replay, InvalidRotation,
-    PayloadTooLarge, Encoding,
+    PayloadTooLarge, Encoding, NonceWindowExceeded,
 }
 impl std::fmt::Display for IdentityError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "{self:?}") }
@@ -123,6 +124,9 @@ impl PeerKeyring {
         if frame.body.protocol != crate::PROTOCOL_ID { return Err(IdentityError::WrongProtocol); }
         if frame.body.key_epoch != peer.active_epoch { return Err(IdentityError::WrongEpoch); }
         if frame.body.nonce <= peer.last_nonce { return Err(IdentityError::Replay); }
+        if frame.body.nonce.saturating_sub(peer.last_nonce) > MAX_NONCE_ADVANCE {
+            return Err(IdentityError::NonceWindowExceeded);
+        }
         let key = peer.keys.get(&peer.active_epoch).ok_or(IdentityError::WrongEpoch)?;
         frame.verify_signature(key)
     }
@@ -142,6 +146,9 @@ impl PeerKeyring {
         let peer = self.peers.get(&b.peer_id).ok_or(IdentityError::UnknownPeer)?;
         if b.old_epoch != peer.active_epoch || b.new_epoch <= b.old_epoch
             || b.activation_nonce < peer.last_nonce { return Err(IdentityError::InvalidRotation); }
+        if b.activation_nonce.saturating_sub(peer.last_nonce) > MAX_NONCE_ADVANCE {
+            return Err(IdentityError::NonceWindowExceeded);
+        }
         let old_key = peer.keys.get(&peer.active_epoch).ok_or(IdentityError::WrongEpoch)?;
         let mut bytes = b"KALKI-01101983-KEY-ROTATION-V1\\0".to_vec();
         bytes.extend_from_slice(&postcard::to_allocvec(b).map_err(|_| IdentityError::Encoding)?);
@@ -212,6 +219,15 @@ mod tests {
         assert!(ring.authenticate_frame(&fresh).is_ok());
         let stale=SignedFrame::sign(body(1,7),&old).unwrap();
         assert_eq!(ring.authenticate_frame(&stale),Err(IdentityError::WrongEpoch));
+    }
+
+    #[test]
+    fn rejects_unbounded_nonce_jump() {
+        let signing = key(9);
+        let mut ring = PeerKeyring::default();
+        ring.register_peer(42, 1, signing.verifying_key());
+        let frame = SignedFrame::sign(body(1, MAX_NONCE_ADVANCE + 1), &signing).unwrap();
+        assert_eq!(ring.authenticate_frame(&frame), Err(IdentityError::NonceWindowExceeded));
     }
 
     #[test]
