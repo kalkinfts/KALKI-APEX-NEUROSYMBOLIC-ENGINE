@@ -80,6 +80,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -89,6 +91,8 @@ jobs:
         run: node --test replication-studio/simulator.test.mjs
       - name: Generate topology snapshot
         run: node visualizer/generate_galaxy.js
+      - name: Verify topology contains fetched Git refs
+        run: grep -Eq '<desc id="desc">[1-9][0-9]* Git refs shown' assets/galaxy-topology.svg
       - uses: actions/upload-artifact@v4
         with:
           name: aether-forge-galaxy-${{ github.sha }}
