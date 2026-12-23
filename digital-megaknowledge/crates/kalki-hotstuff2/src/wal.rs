@@ -124,7 +124,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let path = dir.path().join("node.wal");
         let mut wal = ConsensusWal::open(&path).unwrap();
-        wal.append(&WalRecord::ViewAdvanced(crate::TimeoutCertificate { epoch: 1, target_view: 3, votes: Vec::new() })).unwrap();
+        wal.append(&WalRecord::ViewAdvanced(crate::TimeoutCertificate { chain_id: [42; 32], validator_set_hash: [43; 32], epoch: 1, target_view: 3, votes: Vec::new() })).unwrap();
         drop(wal);
         let original = std::fs::metadata(&path).unwrap().len();
         OpenOptions::new().append(true).open(&path).unwrap().write_all(&[0, 0, 0]).unwrap();
