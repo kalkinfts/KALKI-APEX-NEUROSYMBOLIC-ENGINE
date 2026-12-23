@@ -25,7 +25,9 @@ pub struct MmrProof {
 
 impl MmrProof {
     pub fn verify(&self, expected_root: &[u8; 32]) -> bool {
-        if self.siblings.len() != self.mountain_height as usize
+        let Some(total_leaves) = validate_peaks(&self.peaks) else { return false; };
+        if self.leaf_index >= total_leaves
+            || self.siblings.len() != self.mountain_height as usize
             || self.mountain_index >= self.peaks.len()
         {
             return false;
@@ -233,17 +235,36 @@ fn parent_hash(child_height: u8, left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] 
 
 fn bag_peaks(peaks: &[MmrPeak]) -> [u8; 32] {
     if peaks.is_empty() {
-        return *blake3::hash(b"KALKI_MMR_EMPTY_V1").as_bytes();
+        return *blake3::hash(b"KALKI_MMR_EMPTY_V2").as_bytes();
     }
-    let mut acc = peaks[0].hash;
-    for peak in peaks.iter().skip(1) {
-        let mut h = blake3::Hasher::new();
-        h.update(b"KALKI_MMR_BAG_V1");
-        h.update(&acc);
+    let leaf_count = peaks.iter().fold(0u64, |count, peak| {
+        count.saturating_add(1u64.checked_shl(peak.height as u32).unwrap_or(u64::MAX))
+    });
+    let mut h = blake3::Hasher::new();
+    h.update(b"KALKI_MMR_BAG_V2");
+    h.update(&leaf_count.to_be_bytes());
+    for peak in peaks {
+        h.update(&[peak.height]);
+        h.update(&peak.position.to_be_bytes());
         h.update(&peak.hash);
-        acc = *h.finalize().as_bytes();
     }
-    acc
+    *h.finalize().as_bytes()
+}
+
+fn validate_peaks(peaks: &[MmrPeak]) -> Option<u64> {
+    if peaks.len() > 64 { return None; }
+    let mut start_leaf = 0u64;
+    let mut previous_height = None;
+    for peak in peaks {
+        if previous_height.is_some_and(|height| height <= peak.height) { return None; }
+        let width = 1u64.checked_shl(peak.height as u32)?;
+        let end_leaf = start_leaf.checked_add(width)?;
+        let expected_position = mmr_size(end_leaf).ok()?.checked_sub(1)?;
+        if peak.position != expected_position { return None; }
+        start_leaf = end_leaf;
+        previous_height = Some(peak.height);
+    }
+    Some(start_leaf)
 }
 
 fn encode_meta(count: u64, peaks: &[MmrPeak]) -> Vec<u8> {
@@ -306,6 +327,12 @@ mod tests {
             let proof = mmr.prove(index as u64).unwrap();
             assert!(proof.verify_value(value, &root), "proof failed for leaf {index}");
             assert!(!proof.verify_value(b"tampered", &root));
+            let mut changed_position = proof.clone();
+            changed_position.peaks[0].position = changed_position.peaks[0].position.saturating_add(1);
+            assert!(!changed_position.verify(&root));
+            let mut changed_shape = proof.clone();
+            changed_shape.peaks[0].height ^= 1;
+            assert!(!changed_shape.verify(&root));
         }
         assert!(mmr.prove(19).is_err());
     }
