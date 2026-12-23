@@ -720,7 +720,7 @@ mod tests {
         let (set, keys) = validators();
         let genesis = qc(&set, &keys, 0, 0, VotePhase::Prepare, [1;32], [1;32]);
         let mut proposal = StateTransitionProposal {
-            proposer_id:set.leader(1), epoch_dst:EPOCH_DST, epoch:1, view:1, height:1,
+            proposer_id:set.leader(1), epoch_dst:EPOCH_DST, chain_id:set.chain_id, validator_set_hash:set.validator_set_hash(), epoch:1, nonce:1, view:1, height:1,
             parent_hash:[1;32], canonical_payload:vec![1], zk_proof_receipt:vec![2],
             public_inputs_hash:[3;32], timestamp_ms:4, transition_version:1,
             justify_qc:genesis, high_double_certificate:None, signature:Vec::new()
