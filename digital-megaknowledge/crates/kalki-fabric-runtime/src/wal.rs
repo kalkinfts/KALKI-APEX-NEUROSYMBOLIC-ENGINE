@@ -1,6 +1,6 @@
 //! File-backed authenticated append-only WAL with CRC32C framing.
 //! Incomplete final frames are truncated; complete CRC/signature failures fail closed.
-use crate::identity::{decode_rotation_control, peer_node_id, HlcTimestamp, PeerKeyring, SignedFrame};
+use crate::identity::{decode_rotation_control, PeerKeyring, SignedFrame};
 use crate::transport::{authenticate_signed_frame, AuthenticatedFrame, VerifiedFrame, MAX_SIGNED_FRAME_BYTES};
 use crate::snapshot::{read_verified_snapshot, write_snapshot_atomic, SignedSnapshot};
 use std::{
@@ -101,7 +101,7 @@ impl FileWal {
             sync_parent(&path)?;
         }
         let existed = path.exists();
-        let mut file = OpenOptions::new().read(true).write(true).create(true).open(&path)?;
+        let mut file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path)?;
         if !existed { sync_parent(&path)?; }
         let file_len = file.metadata()?.len();
         if file_len > MAX_WAL_BYTES {
@@ -225,7 +225,7 @@ impl FileWal {
         if self.valid_offset.saturating_add(frame.len() as u64) > MAX_WAL_BYTES {
             return Err(io::Error::new(io::ErrorKind::WouldBlock, "WAL capacity reached; signed snapshot compaction required"));
         }
-        let file = self.file.as_mut().ok_or_else(|| io::Error::new(io::ErrorKind::Other, "WAL file is not open"))?;
+        let file = self.file.as_mut().ok_or_else(|| io::Error::other("WAL file is not open"))?;
         if let Err(error) = file.write_all(&frame).and_then(|_| file.sync_data()) {
             self.poisoned = true;
             return Err(error);
@@ -265,7 +265,7 @@ impl FileWal {
         snapshot: &SignedSnapshot,
         trusted_authorities: &BTreeSet<[u8; 32]>,
     ) -> io::Result<()> {
-        if self.poisoned { return Err(io::Error::new(io::ErrorKind::Other, "WAL is poisoned")); }
+        if self.poisoned { return Err(io::Error::other("WAL is poisoned")); }
         if !snapshot.verify(trusted_authorities, crate::PROTOCOL_ID) {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "snapshot authority signature rejected"));
         }
@@ -385,7 +385,7 @@ impl FileWal {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::identity::{FrameBody, SignedFrame};
+    use crate::identity::{peer_node_id, FrameBody, HlcTimestamp, SignedFrame};
     use crate::transport::encode_signed_frame;
     use ed25519_dalek::SigningKey;
     use std::{fs, path::PathBuf, sync::atomic::{AtomicU64, Ordering}};
