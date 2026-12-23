@@ -43,6 +43,12 @@ Covered behaviors:
 8. Rejection of overlapping partition assignments.
 9. Rejection of writes from offline nodes.
 10. Rejection of oversized values before event creation.
+11. Deterministic tombstone/delete handling.
+12. Repeatable packet loss under a fixed seed.
+13. Oversized wire-message rejection.
+14. Browser UI smoke checks for controls and simulation-boundary notice.
+
+The existing Python anti-entropy reference-model suite is also available with `pytest -q tests/test_anti_entropy_recovery.py`; the Rust workspace has its own `cargo test --workspace --locked` checks.
 
 ## Advantages
 
