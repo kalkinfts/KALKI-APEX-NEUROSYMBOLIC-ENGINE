@@ -110,7 +110,7 @@ fn decode_replay_state(bytes:&[u8])->Result<(u64,[u64;4])> {
     anyhow::ensure!(bytes.len()==40,"invalid replay-window state");
     let high=u64::from_be_bytes(bytes[..8].try_into()?);
     let mut bits=[0u64;4];
-    for (i,chunk) in bytes[8..].chunks_exact(8).enumerate() { bits[i]=u64::from_be_bytes(chunk.try_into()?); }
+    for (i,chunk) in bytes[8..].as_chunks::<8>().0.iter().enumerate() { bits[i]=u64::from_be_bytes(chunk.try_into()?); }
     Ok((high,bits))
 }
 fn encode_replay_state(state:(u64,[u64;4]))->[u8;40] {
@@ -145,7 +145,7 @@ fn advance_replay_window((high,mut bits):(u64,[u64;4]),sequence:u64)->Result<(u6
 pub fn server_endpoint(bind:SocketAddr,identity:&IdentityFiles)->Result<Endpoint> {
     let (chain,key)=load_identity(identity)?;
     let roots=load_roots(&identity.trusted_ca)?;
-    let provider=Arc::new(rustls::crypto::ring::default_provider());
+    let provider=Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let verifier=rustls::server::WebPkiClientVerifier::builder_with_provider(Arc::new(roots),provider.clone())
         .build().context("build mandatory client-certificate verifier")?;
     let mut tls=rustls::ServerConfig::builder_with_provider(provider)
@@ -162,7 +162,7 @@ pub fn server_endpoint(bind:SocketAddr,identity:&IdentityFiles)->Result<Endpoint
 pub fn client_endpoint(bind:SocketAddr,identity:&IdentityFiles)->Result<Endpoint> {
     let (chain,key)=load_identity(identity)?;
     let roots=load_roots(&identity.trusted_ca)?;
-    let provider=Arc::new(rustls::crypto::ring::default_provider());
+    let provider=Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let mut tls=rustls::ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_root_certificates(roots)
@@ -207,11 +207,11 @@ pub fn verify_peer_certificate(connection:&Connection,peer_id:u64,allowed_finger
 }
 
 pub async fn connect(endpoint:&Endpoint,remote:SocketAddr,server_name:&str)->Result<Connection> {
-    Ok(endpoint.connect(remote,server_name).context("start QUIC connection")?.await.context("complete mutual-TLS QUIC handshake")?)
+    endpoint.connect(remote,server_name).context("start QUIC connection")?.await.context("complete mutual-TLS QUIC handshake")
 }
 pub async fn accept(endpoint:&Endpoint)->Result<Connection> {
     let incoming=endpoint.accept().await.context("QUIC endpoint closed")?;
-    Ok(incoming.await.context("complete mutual-TLS QUIC handshake")?)
+    incoming.await.context("complete mutual-TLS QUIC handshake")
 }
 
 /// One bounded frame per bidirectional QUIC stream; length prefix is network-order.
