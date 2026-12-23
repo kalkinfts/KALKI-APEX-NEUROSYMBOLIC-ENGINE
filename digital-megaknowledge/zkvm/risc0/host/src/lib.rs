@@ -13,6 +13,8 @@ pub struct ProvedBatch {
 pub fn prove_batch(input: &BatchInput) -> Result<ProvedBatch> {
     ensure!(input.epoch_dst == EPOCH_DST, "wrong epoch domain");
     ensure!(input.transition_version == TRANSITION_VERSION, "unsupported transition version");
+    ensure!(input.chain_id != [0; 32] && input.validator_set_hash != [0; 32], "missing chain or validator-set domain");
+    ensure!(input.block_height > 0 && input.proposal_nonce > 0, "invalid block height or proposal nonce");
     ensure!(!input.frames.is_empty() && input.frames.len() <= MAX_FRAMES, "invalid frame count");
     ensure!(input.frames.windows(2).all(|w| {
         (w[0].source_id, w[0].sequence) < (w[1].source_id, w[1].sequence)
@@ -33,6 +35,10 @@ pub fn prove_batch(input: &BatchInput) -> Result<ProvedBatch> {
     let output: BatchOutput = receipt.journal.decode().context("decode public journal")?;
     ensure!(output.epoch_dst == input.epoch_dst, "journal epoch mismatch");
     ensure!(output.transition_version == input.transition_version, "journal transition version mismatch");
+    ensure!(output.chain_id == input.chain_id, "journal chain ID mismatch");
+    ensure!(output.validator_set_hash == input.validator_set_hash, "journal validator-set hash mismatch");
+    ensure!(output.block_height == input.block_height, "journal block height mismatch");
+    ensure!(output.proposal_nonce == input.proposal_nonce, "journal proposal nonce mismatch");
     ensure!(output.previous_state_root == input.previous_state_root, "journal predecessor root mismatch");
     ensure!(output.frame_count as usize == input.frames.len(), "journal frame count mismatch");
     Ok(ProvedBatch { output, receipt })
