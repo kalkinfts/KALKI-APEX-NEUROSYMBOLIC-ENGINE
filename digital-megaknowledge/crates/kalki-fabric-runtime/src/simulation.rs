@@ -2,6 +2,104 @@
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use std::collections::BTreeMap;
+use crate::rules::{compile_rules, Fact, PcasEngine, SignedBaseFact};
+use ed25519_dalek::SigningKey;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DatalogSimulationReport {
+    pub converged: bool,
+    pub delivered_batches: u64,
+    pub dropped_batches: u64,
+    pub duplicated_batches: u64,
+    pub replay_batches: u64,
+    pub proof_count: usize,
+    pub node_roots: Vec<[u8; 32]>,
+}
+
+/// Exercise the real signed-base/provenance verifier under seeded packet
+/// loss, duplication, reordering and a temporary network partition, then
+/// perform bounded full-inventory anti-entropy until all nodes converge.
+pub fn run_datalog_partition_simulation(
+    seed: u64,
+    node_count: usize,
+    packet_ticks: u64,
+) -> Result<DatalogSimulationReport, crate::rules::CompileError> {
+    let nodes = node_count.clamp(2, 8);
+    let ticks = packet_ticks.clamp(1, 10_000);
+    let rules = compile_rules(
+        "path(X,Y) :- edge(X,Y). path(X,Z) :- edge(X,Y), path(Y,Z)."
+    )?;
+    let keys: Vec<SigningKey> = (0..nodes).map(|index| {
+        let mut h = blake3::Hasher::new();
+        h.update(b"KALKI-01101983-DATALOG-SIM-KEY-V1\\0");
+        h.update(&seed.to_be_bytes());
+        h.update(&(index as u64).to_be_bytes());
+        SigningKey::from_bytes(h.finalize().as_bytes())
+    }).collect();
+    let mut engines = Vec::with_capacity(nodes);
+    for index in 0..nodes {
+        let mut engine = PcasEngine::default();
+        for key in &keys { engine.register_source_authority(key.verifying_key().to_bytes()); }
+        let next = (index + 1) % nodes;
+        let base = Fact {
+            predicate: "edge".into(),
+            terms: vec![format!("n{index}"), format!("n{next}")],
+        };
+        engine.insert_signed_base(SignedBaseFact::sign(base, 1, &keys[index]))?;
+        engine.evaluate(&rules, 64)?;
+        engines.push(engine);
+    }
+
+    let mut rng = ChaCha8Rng::seed_from_u64(seed ^ 0x0110_1983);
+    let mut queue: Vec<(usize, Vec<crate::rules::Proof>)> = Vec::new();
+    let (mut dropped, mut duplicated, mut delivered, mut replayed) = (0_u64, 0_u64, 0_u64, 0_u64);
+
+    for tick in 0..ticks {
+        let source = (tick as usize) % nodes;
+        let mut target = rng.gen_range(0..nodes);
+        if target == source { target = (target + 1) % nodes; }
+        let partitioned = tick < ticks / 3 && (source % 2 != target % 2);
+        if partitioned { continue; }
+        if rng.gen_ratio(1, 7) { dropped += 1; continue; }
+        let batch = engines[source].export_proofs();
+        queue.push((target, batch.clone()));
+        if rng.gen_ratio(1, 4) {
+            queue.push((target, batch));
+            duplicated += 1;
+        }
+        if queue.len() >= nodes * 3 || tick % 5 == 0 {
+            // Reverse delivery order to exercise reordering deterministically.
+            queue.reverse();
+            for (destination, proofs) in std::mem::take(&mut queue) {
+                let count = engines[destination].import_peer_proofs(proofs, &rules)?;
+                if count == 0 { replayed += 1; } else { delivered += 1; }
+                engines[destination].evaluate(&rules, 64)?;
+            }
+        }
+    }
+
+    // Heal: bounded pairwise inventory exchange plus local fixpoint evaluation.
+    for _ in 0..(nodes * 3) {
+        for source in 0..nodes {
+            let batch = engines[source].export_proofs();
+            for target in 0..nodes {
+                if source == target { continue; }
+                let count = engines[target].import_peer_proofs(batch.clone(), &rules)?;
+                if count == 0 { replayed += 1; } else { delivered += 1; }
+                engines[target].evaluate(&rules, 64)?;
+            }
+        }
+    }
+
+    let roots: Vec<[u8; 32]> = engines.iter().map(PcasEngine::provenance_root).collect();
+    let converged = roots.windows(2).all(|pair| pair[0] == pair[1]);
+    let proof_count = engines.first().map_or(0, |engine| engine.export_proofs().len());
+    Ok(DatalogSimulationReport {
+        converged, delivered_batches: delivered, dropped_batches: dropped,
+        duplicated_batches: duplicated, replay_batches: replayed, proof_count,
+        node_roots: roots,
+    })
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SimulationReport {
@@ -118,6 +216,18 @@ fn state_root(state: &BTreeMap<u32, BTreeMap<u64, [u8; 32]>>) -> [u8; 32] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn signed_datalog_partition_simulation_converges_after_heal() {
+        let first = run_datalog_partition_simulation(1983, 5, 120).unwrap();
+        let second = run_datalog_partition_simulation(1983, 5, 120).unwrap();
+        assert_eq!(first, second);
+        assert!(first.converged);
+        assert!(first.dropped_batches > 0);
+        assert!(first.duplicated_batches > 0);
+        assert!(first.replay_batches > 0);
+        assert!(first.proof_count > 5);
+    }
+
     #[test]
     fn seeded_fault_matrix_is_reproducible_and_converges_after_heal() {
         let first = run_fault_simulation(1983, 5, 10_000);
