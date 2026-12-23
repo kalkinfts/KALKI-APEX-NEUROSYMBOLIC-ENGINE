@@ -641,6 +641,67 @@ mod tests {
     }
 
     #[test]
+    fn minority_partition_cannot_form_a_quorum_certificate() {
+        let (set, keys) = validators();
+        let mut partial = qc(&set, &keys[..2], 1, 1, VotePhase::Prepare, [9;32], [9;32]);
+        assert_eq!(partial.votes.len(), 2);
+        assert_eq!(partial.verify(&set), Err(ConsensusError::InsufficientQuorum));
+        partial.votes.push(Vote::sign(VoteBody {
+            epoch_dst:EPOCH_DST, epoch:1, view:1, height:1, phase:VotePhase::Prepare,
+            block_hash:[9;32], subject_hash:[9;32], validator_id:2
+        }, &keys[2]).unwrap());
+        partial.verify(&set).unwrap();
+    }
+
+    #[test]
+    fn honest_replicas_refuse_conflicting_proposal_after_durable_vote() {
+        let (set, keys) = validators();
+        let genesis = qc(&set, &keys, 0, 0, VotePhase::Prepare, [1;32], [1;32]);
+        let make_proposal = |payload: u8| {
+            let mut proposal = StateTransitionProposal {
+                proposer_id:set.leader(1), epoch_dst:EPOCH_DST, epoch:1, view:1, height:1,
+                parent_hash:[1;32], canonical_payload:vec![payload], zk_proof_receipt:vec![4],
+                public_inputs_hash:[5;32], timestamp_ms:10, transition_version:1,
+                justify_qc:genesis.clone(), high_double_certificate:None, signature:Vec::new()
+            };
+            proposal.sign(&keys[1]).unwrap();
+            proposal
+        };
+        let first = make_proposal(10);
+        let conflicting = make_proposal(11);
+        let dir = tempdir().unwrap();
+        let mut votes = Vec::new();
+        for validator_id in 1_u32..=3 {
+            let path = dir.path().join(format!("validator-{validator_id}.wal"));
+            let mut wal = ConsensusWal::open(path).unwrap();
+            let mut core = HotStuff2Core::new(validator_id, set.clone(), LockState::default()).unwrap();
+            let vote = core.vote_prepare(&first, &keys[validator_id as usize], &mut wal, |_| true, |_,_,_| true).unwrap();
+            assert_eq!(core.vote_prepare(&conflicting, &keys[validator_id as usize], &mut wal, |_| true, |_,_,_| true), Err(ConsensusError::DoubleVote));
+            votes.push(vote);
+        }
+        let certificate = QuorumCertificate {
+            epoch:1, view:1, height:1, phase:VotePhase::Prepare,
+            block_hash:first.block_hash().unwrap(), subject_hash:first.block_hash().unwrap(), votes
+        };
+        certificate.verify(&set).unwrap();
+    }
+
+    #[test]
+    fn signed_proposal_rejects_payload_mutation() {
+        let (set, keys) = validators();
+        let genesis = qc(&set, &keys, 0, 0, VotePhase::Prepare, [1;32], [1;32]);
+        let mut proposal = StateTransitionProposal {
+            proposer_id:set.leader(1), epoch_dst:EPOCH_DST, epoch:1, view:1, height:1,
+            parent_hash:[1;32], canonical_payload:vec![1], zk_proof_receipt:vec![2],
+            public_inputs_hash:[3;32], timestamp_ms:4, transition_version:1,
+            justify_qc:genesis, high_double_certificate:None, signature:Vec::new()
+        };
+        proposal.sign(&keys[1]).unwrap();
+        proposal.canonical_payload[0] ^= 1;
+        assert_eq!(proposal.validate_with(&set, |_| true, |_,_,_| true), Err(ConsensusError::InvalidSignature));
+    }
+
+    #[test]
     fn vote_persists_lock_before_signature_and_recovers_no_double_vote() {
         let (set, keys) = validators();
         let genesis = qc(&set, &keys, 0, 0, VotePhase::Prepare, [1;32], [1;32]);
