@@ -332,15 +332,37 @@ pub async fn connect_peer(
     endpoint: &Endpoint,
     remote: SocketAddr,
     server_name: &str,
+    expected_peer_id: u64,
+    keyring: &PeerKeyring,
 ) -> Result<quinn::Connection> {
-    endpoint.connect(remote, server_name).context("start QUIC peer connection")?
-        .await.context("complete QUIC peer handshake")
+    let connection = endpoint.connect(remote, server_name).context("start QUIC peer connection")?
+        .await.context("complete QUIC peer handshake")?;
+    let epoch = keyring.peer_epoch(expected_peer_id)
+        .context("expected peer is not registered in the application keyring")?;
+    verify_connection_certificate(&connection, expected_peer_id, epoch, keyring)?;
+    Ok(connection)
 }
 
 /// Accept the next inbound mutual-TLS QUIC connection.
 pub async fn accept_peer(endpoint: &Endpoint) -> Result<quinn::Connection> {
     let incoming = endpoint.accept().await.context("QUIC endpoint is closed")?;
     incoming.await.context("complete inbound QUIC handshake")
+}
+
+/// Verify the TLS peer leaf certificate against the Ed25519-signed pin
+/// registered for the application peer and active key epoch.
+fn verify_connection_certificate(
+    connection: &quinn::Connection,
+    peer_id: u64,
+    epoch: u64,
+    keyring: &PeerKeyring,
+) -> Result<()> {
+    let identity = connection.peer_identity().context("QUIC peer supplied no TLS certificate identity")?;
+    let certificates = identity.downcast::<Vec<CertificateDer<'static>>>()
+        .map_err(|_| anyhow::anyhow!("QUIC TLS backend returned an unexpected peer identity type"))?;
+    let leaf = certificates.first().context("QUIC peer certificate chain is empty")?;
+    keyring.verify_peer_certificate(peer_id, epoch, leaf.as_ref())
+        .map_err(|error| anyhow::anyhow!("TLS leaf certificate is not bound to the Ed25519 peer key: {error}"))
 }
 
 /// Send an Ed25519-signed application frame over a bounded QUIC uni stream.
@@ -377,6 +399,8 @@ pub async fn receive_signed_frame(
     let trailing = stream.read_to_end(1).await.context("check QUIC frame stream terminator")?;
     ensure!(trailing.is_empty(), "QUIC stream contains trailing bytes after declared frame");
     budget.admit(frame_len + 4)?;
+    let envelope = decode_signed_envelope(&bytes)?;
+    verify_connection_certificate(connection, envelope.body.peer_id, envelope.body.key_epoch, keyring)?;
     verify_signed_frame(&bytes, keyring)
 }
 
