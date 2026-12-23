@@ -407,6 +407,100 @@ impl TimeoutCertificate {
     }
 }
 
+
+const EPOCH_WISH_DOMAIN: &[u8] = b"KALKI-HOTSTUFF2-EPOCH-WISH-V1\0";
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EpochWish {
+    pub chain_id: [u8; 32],
+    pub validator_set_hash: [u8; 32],
+    pub epoch: u64,
+    pub target_view: u64,
+    pub validator_id: u32,
+    pub signature: Vec<u8>,
+}
+
+impl EpochWish {
+    pub fn sign(validators: &ValidatorSet, target_view: u64, validator_id: u32, key: &SigningKey) -> Self {
+        let mut message = EPOCH_WISH_DOMAIN.to_vec();
+        message.extend_from_slice(&EPOCH_DST.to_be_bytes());
+        message.extend_from_slice(&validators.chain_id);
+        message.extend_from_slice(&validators.validator_set_hash());
+        message.extend_from_slice(&validators.epoch.to_be_bytes());
+        message.extend_from_slice(&target_view.to_be_bytes());
+        message.extend_from_slice(&validator_id.to_be_bytes());
+        Self {
+            chain_id: validators.chain_id,
+            validator_set_hash: validators.validator_set_hash(),
+            epoch: validators.epoch,
+            target_view,
+            validator_id,
+            signature: key.sign(&message).to_bytes().to_vec(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EpochSyncCertificate {
+    pub chain_id: [u8; 32],
+    pub validator_set_hash: [u8; 32],
+    pub epoch: u64,
+    pub target_view: u64,
+    pub wishes: Vec<EpochWish>,
+}
+
+impl EpochSyncCertificate {
+    /// Verifies 2f+1 distinct signed wishes for an (f+1)-view epoch boundary.
+    pub fn verify(&self, validators: &ValidatorSet) -> Result<(), ConsensusError> {
+        let epoch_len = validators.f() + 1;
+        if self.chain_id != validators.chain_id
+            || self.validator_set_hash != validators.validator_set_hash()
+            || self.epoch != validators.epoch
+            || self.target_view == 0
+            || self.target_view % epoch_len as u64 != 0
+            || self.wishes.len() > MAX_VOTES_PER_CERTIFICATE
+        {
+            return Err(ConsensusError::InvalidCertificate);
+        }
+        if self.wishes.len() < validators.quorum() {
+            return Err(ConsensusError::InsufficientQuorum);
+        }
+        let mut seen = BTreeSet::new();
+        let mut previous_id = None;
+        for wish in &self.wishes {
+            if wish.chain_id != self.chain_id
+                || wish.validator_set_hash != self.validator_set_hash
+                || wish.epoch != self.epoch
+                || wish.target_view != self.target_view
+                || !seen.insert(wish.validator_id)
+                || previous_id.is_some_and(|previous| previous >= wish.validator_id)
+            {
+                return Err(ConsensusError::InvalidCertificate);
+            }
+            previous_id = Some(wish.validator_id);
+            let key_bytes = validators.members.get(&wish.validator_id)
+                .ok_or(ConsensusError::UnknownValidator)?;
+            let key = VerifyingKey::from_bytes(key_bytes)
+                .map_err(|_| ConsensusError::InvalidValidatorSet)?;
+            let mut message = EPOCH_WISH_DOMAIN.to_vec();
+            message.extend_from_slice(&EPOCH_DST.to_be_bytes());
+            message.extend_from_slice(&self.chain_id);
+            message.extend_from_slice(&self.validator_set_hash);
+            message.extend_from_slice(&self.epoch.to_be_bytes());
+            message.extend_from_slice(&self.target_view.to_be_bytes());
+            message.extend_from_slice(&wish.validator_id.to_be_bytes());
+            let signature = Signature::from_slice(&wish.signature)
+                .map_err(|_| ConsensusError::InvalidSignature)?;
+            key.verify(&message, &signature)
+                .map_err(|_| ConsensusError::InvalidSignature)?;
+        }
+        if seen.len() < validators.quorum() {
+            return Err(ConsensusError::InsufficientQuorum);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LockState {
     pub high_qc: Option<QuorumCertificate>,
