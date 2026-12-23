@@ -274,7 +274,7 @@ impl PcasEngine {
     }
 
     pub fn export_proofs(&self) -> Vec<Proof> {
-        self.proofs.values().filter(|proof| proof.rule_id.is_none() || proof.negation_barrier == Some([0; 32]))
+        self.proofs.values().filter(|proof| proof.rule_id.is_none() || proof.negation_barrier.is_none())
             .cloned().collect()
     }
 
@@ -361,6 +361,9 @@ impl PcasEngine {
                 let snapshot = self.facts.clone();
                 let mut next = BTreeSet::new();
                 for rule in &selected {
+                    let rule_has_negation = rule.body.iter().any(|literal| literal.negated);
+                    let rule_barrier = if rule_has_negation { barrier } else { [0; 32] };
+                    let stored_barrier = rule_has_negation.then_some(barrier);
                     let positives: Vec<usize> = rule.body.iter().enumerate()
                         .filter_map(|(index, literal)| (!literal.negated).then_some(index)).collect();
                     if positives.is_empty() {
@@ -377,10 +380,10 @@ impl PcasEngine {
                                 self.pending_delta.extend(self.facts.keys().cloned());
                                 return Err(CompileError::InvalidRule(rule.id.clone()));
                             }
-                            let hash = derived_hash(&rule.id, &fact, &parents, &barrier);
+                            let hash = derived_hash(&rule.id, &fact, &parents, &rule_barrier);
                             if self.facts.entry(fact.clone()).or_default().insert(hash) {
                                 self.proofs.insert(hash, Proof { fact: fact.clone(), rule_id: Some(rule.id.clone()),
-                                    parents, negation_barrier: Some(barrier), base_record: None, hash });
+                                    parents, negation_barrier: stored_barrier, base_record: None, hash });
                                 next.insert(fact.clone());
                                 stratum_new.insert(fact);
                                 derived += 1;
@@ -466,7 +469,7 @@ impl PcasEngine {
             None => p.parents.is_empty() && p.negation_barrier.is_none()
                 && p.base_record.as_ref().is_some_and(|record| record.fact == p.fact && record.verify(&self.trusted_authorities) && source_hash(record) == *hash),
             Some(rule) => p.base_record.is_none()
-                && p.negation_barrier.is_some_and(|b| derived_hash(rule,&p.fact,&p.parents,&b)==*hash)
+                && derived_hash(rule,&p.fact,&p.parents,&p.negation_barrier.unwrap_or([0; 32]))==*hash
                 && p.parents.iter().all(|parent| self.verify_proof_inner(parent, visiting)),
         };
         visiting.remove(hash);
@@ -633,7 +636,7 @@ fn verify_semantic_proof(
                 }
                 parents_valid
                     && ground(&rule.head, &env).as_ref() == Some(&proof.fact)
-                    && proof.negation_barrier == Some([0; 32])
+                    && proof.negation_barrier.is_none()
                     && derived_hash(rule_id, &proof.fact, &proof.parents, &[0; 32]) == hash
             }
         }
