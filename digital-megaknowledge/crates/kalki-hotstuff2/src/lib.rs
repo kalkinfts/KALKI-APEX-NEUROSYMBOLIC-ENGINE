@@ -772,3 +772,65 @@ mod tests {
         assert_eq!(set.quorum(), 3);
     }
 }
+
+
+#[cfg(test)]
+mod epoch_sync_tests {
+    use super::*;
+    use ed25519_dalek::SigningKey;
+    use std::collections::BTreeMap;
+    use tempfile::tempdir;
+
+    fn fixture() -> (ValidatorSet, Vec<SigningKey>) {
+        let keys: Vec<_> = (1..=4).map(|i| SigningKey::from_bytes(&[i; 32])).collect();
+        let members = keys.iter().enumerate()
+            .map(|(i, key)| (i as u32, key.verifying_key().to_bytes()))
+            .collect::<BTreeMap<_, _>>();
+        (ValidatorSet::new([42; 32], 1, members).unwrap(), keys)
+    }
+
+    fn certificate(set: &ValidatorSet, keys: &[SigningKey], target_view: u64) -> EpochSyncCertificate {
+        let wishes = keys.iter().take(set.quorum()).enumerate()
+            .map(|(id, key)| EpochWish::sign(set, target_view, id as u32, key))
+            .collect();
+        EpochSyncCertificate {
+            chain_id: set.chain_id,
+            validator_set_hash: set.validator_set_hash(),
+            epoch: set.epoch,
+            target_view,
+            wishes,
+        }
+    }
+
+    #[test]
+    fn epoch_sync_requires_quorum_at_the_f_plus_one_boundary() {
+        let (set, keys) = fixture();
+        let certificate = certificate(&set, &keys, 3); // f=1, epoch length f+1=2
+        assert_eq!(certificate.verify(&set), Ok(()));
+    }
+
+    #[test]
+    fn epoch_sync_rejects_non_boundary_and_duplicate_wishes() {
+        let (set, keys) = fixture();
+        let non_boundary = certificate(&set, &keys, 2);
+        assert_eq!(non_boundary.verify(&set), Err(ConsensusError::InvalidCertificate));
+
+        let mut duplicate = certificate(&set, &keys, 4);
+        duplicate.wishes[2] = duplicate.wishes[0].clone();
+        assert_eq!(duplicate.verify(&set), Err(ConsensusError::InvalidCertificate));
+    }
+
+    #[test]
+    fn epoch_sync_is_durable_before_pacemaker_advances() {
+        let (set, keys) = fixture();
+        let certificate = certificate(&set, &keys, 3);
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("epoch-sync.wal");
+        let mut wal = ConsensusWal::open(&path).unwrap();
+        let mut pacemaker = pacemaker::Pacemaker::new(1, 100, 10_000).unwrap();
+        pacemaker.advance_epoch(&certificate, &set, &mut wal).unwrap();
+        assert_eq!(pacemaker.current_view(), 3);
+        let records = ConsensusWal::recover_records(&path).unwrap();
+        assert!(matches!(records.as_slice(), [WalRecord::EpochSynchronized(_)]));
+    }
+}
