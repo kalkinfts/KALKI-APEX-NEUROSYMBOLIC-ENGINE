@@ -12,6 +12,7 @@ This document separates implemented code from design goals. A passing unit test 
 | Merkle Mountain Range | `crates/kalki-merkle-db/src/mmr.rs` | Append-only nodes, peak commitments, inclusion proofs, metadata validation and reopen tests. |
 | Segmented WAL | `crates/kalki-event-ledger/src/segmented_wal.rs` | Rotating files, CRC32C plus BLAKE3 chaining, sequence continuity, truncation of incomplete final frames, fail-closed complete corruption. |
 | Stratified Datalog | `crates/kalki-datalog/src/lib.rs` | Ordered facts, positive joins, safe stratified negation, semi-naive delta pivots, deterministic state root and tests for transitive closure/negative cycles. |
+| Independent provenance verifier | `crates/kalki-datalog/src/provenance.rs` | Resolves exact parent digests, independently re-runs the referenced rule, checks stratified negation against the full verified state, and validates epoch/digest binding. |
 | QUIC transport | `crates/kalki-transport/src/lib.rs` | Quinn endpoint builders using TLS 1.3 mutual certificate authentication, signed bounded frames, peer-certificate fingerprint binding helper, persistent 256-sequence replay window. |
 | Fault simulation | `crates/kalki-simulation/src/lib.rs` | Seeded drop/replay injection, partition healing, durable WAL reopen, replay rejection and deterministic Datalog convergence test. |
 | Existing event ledger | `crates/kalki-event-ledger/src/lib.rs` | redb atomic event/head updates, versioned frame hashing, immutable segment export and chain verification. |
@@ -30,7 +31,7 @@ This document separates implemented code from design goals. A passing unit test 
 
 - QUIC endpoint configuration and bounded stream framing are implemented; a live multi-process QUIC cluster, certificate issuance/rotation/revocation service, and handshake integration test are still outstanding.
 - TLS certificate trust and Ed25519 frame signatures are implemented separately. ML-DSA-65 hybrid authentication is not integrated into the transport.
-- The Datalog evaluator is a deterministic reference engine. It does not yet include predicate indexes, bounded-memory query planning, incremental deletion, distributed rule replication, or a proof object that an independent verifier can validate without re-running the rule engine.
+- The Datalog evaluator is a deterministic reference engine. It now includes independent one-step derivation re-verification, but does not yet include predicate indexes, bounded-memory query planning, incremental deletion, distributed rule replication, or a succinct proof object that avoids re-running the rule engine.
 - The segmented WAL is single-writer per directory. Cross-process file locking and durable parent-directory fsync behavior need platform-specific implementation and testing before power-loss guarantees can be stated across all supported filesystems.
 - The simulation is deterministic in-process fault injection, not a Jepsen-style multi-host deployment or proof of consensus liveness.
 - No throughput, latency, quantum-resistance, or absolute-finality claim is made.
