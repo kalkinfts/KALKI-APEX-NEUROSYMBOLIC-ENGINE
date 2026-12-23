@@ -62,7 +62,7 @@ pub async fn authenticate_quic_peer(
     local_binding: &CertificateBinding,
     expected_peer_id: u64,
     expected_epoch: u64,
-    keyring: &PeerKeyring,
+    keyring: &mut PeerKeyring,
 ) -> Result<()> {
     let exchange = async {
         let ((), remote_binding) = tokio::try_join!(
@@ -72,6 +72,8 @@ pub async fn authenticate_quic_peer(
         let leaf = peer_leaf_certificate_der(connection)?;
         remote_binding.verify(expected_peer_id, expected_epoch, &leaf, keyring)
             .map_err(|e: IdentityError| anyhow::anyhow!("Ed25519 certificate binding rejected: {e}"))?;
+        keyring.bind_peer_certificate(&remote_binding, &leaf)
+            .map_err(|e| anyhow::anyhow!("could not persist authenticated TLS leaf pin: {e}"))?;
         Ok::<(), anyhow::Error>(())
     }.await;
     if exchange.is_err() {
@@ -87,9 +89,9 @@ pub async fn connect_authenticated_peer(
     local_binding: &CertificateBinding,
     expected_peer_id: u64,
     expected_epoch: u64,
-    keyring: &PeerKeyring,
+    keyring: &mut PeerKeyring,
 ) -> Result<quinn::Connection> {
-    let connection = connect_peer(endpoint, address, server_name, expected_peer_id, keyring).await?;
+    let connection = connect_peer(endpoint, address, server_name).await?;
     authenticate_quic_peer(&connection, local_binding, expected_peer_id, expected_epoch, keyring).await?;
     Ok(connection)
 }
@@ -99,7 +101,7 @@ pub async fn accept_authenticated_peer(
     local_binding: &CertificateBinding,
     expected_peer_id: u64,
     expected_epoch: u64,
-    keyring: &PeerKeyring,
+    keyring: &mut PeerKeyring,
 ) -> Result<quinn::Connection> {
     let connection = accept_peer(endpoint).await?;
     authenticate_quic_peer(&connection, local_binding, expected_peer_id, expected_epoch, keyring).await?;
@@ -328,19 +330,15 @@ pub fn client_endpoint(
 
 /// Complete a QUIC client handshake. TLS certificate validation and ALPN
 /// negotiation are enforced by the endpoint configuration.
+/// Complete the TLS 1.3 mutual-certificate handshake only. This is not
+/// application authorization; use connect_authenticated_peer before streams.
 pub async fn connect_peer(
     endpoint: &Endpoint,
     remote: SocketAddr,
     server_name: &str,
-    expected_peer_id: u64,
-    keyring: &PeerKeyring,
 ) -> Result<quinn::Connection> {
-    let connection = endpoint.connect(remote, server_name).context("start QUIC peer connection")?
-        .await.context("complete QUIC peer handshake")?;
-    let epoch = keyring.peer_epoch(expected_peer_id)
-        .context("expected peer is not registered in the application keyring")?;
-    verify_connection_certificate(&connection, expected_peer_id, epoch, keyring)?;
-    Ok(connection)
+    endpoint.connect(remote, server_name).context("start QUIC peer connection")?
+        .await.context("complete QUIC peer handshake")
 }
 
 /// Accept the next inbound mutual-TLS QUIC connection.
