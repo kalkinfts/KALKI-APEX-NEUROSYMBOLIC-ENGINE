@@ -12,7 +12,8 @@ pub const GENESIS_NONCE:u64=0x01101983;
 pub const PROTOCOL_VERSION:u16=1;
 pub const MAX_FRAME_BYTES:usize=1024*1024;
 const FRAME_DOMAIN:&[u8]=b"KALKI-UTOPIA3000-QUIC-FRAME-V1\0";
-const REPLAY_TABLE:TableDefinition<&str,u64>=TableDefinition::new("kalki_transport_replay_v1");
+const REPLAY_TABLE:TableDefinition<&str,&[u8]>=TableDefinition::new("kalki_transport_replay_v1");
+const REPLAY_WINDOW_BITS:usize=256;
 
 #[derive(Debug,Clone)]
 pub struct IdentityFiles { pub certificate_chain:PathBuf, pub private_key:PathBuf, pub trusted_ca:PathBuf }
@@ -83,13 +84,51 @@ impl DurableEpochReplay {
         let tx=self.db.begin_write()?;
         {
             let mut table=tx.open_table(REPLAY_TABLE)?;
-            let previous=table.get(table_key.as_str())?.map(|v|v.value()).unwrap_or(0);
-            anyhow::ensure!(frame.sequence()>previous,"replayed or out-of-order frame");
-            table.insert(table_key.as_str(),frame.sequence())?;
+            let previous=table.get(table_key.as_str())?.map(|v|decode_replay_state(v.value())).transpose()?.unwrap_or((0,[0;4]));
+            let next=advance_replay_window(previous,frame.sequence())?;
+            let encoded=encode_replay_state(next);
+            table.insert(table_key.as_str(),encoded.as_slice())?;
         }
         tx.commit()?;
         Ok(())
     }
+}
+
+
+fn decode_replay_state(bytes:&[u8])->Result<(u64,[u64;4])> {
+    anyhow::ensure!(bytes.len()==40,"invalid replay-window state");
+    let high=u64::from_be_bytes(bytes[..8].try_into()?);
+    let mut bits=[0u64;4];
+    for (i,chunk) in bytes[8..].chunks_exact(8).enumerate() { bits[i]=u64::from_be_bytes(chunk.try_into()?); }
+    Ok((high,bits))
+}
+fn encode_replay_state(state:(u64,[u64;4]))->[u8;40] {
+    let mut out=[0u8;40]; out[..8].copy_from_slice(&state.0.to_be_bytes());
+    for (i,word) in state.1.iter().enumerate() { out[8+i*8..16+i*8].copy_from_slice(&word.to_be_bytes()); }
+    out
+}
+fn advance_replay_window((high,mut bits):(u64,[u64;4]),sequence:u64)->Result<(u64,[u64;4])> {
+    anyhow::ensure!(sequence>0,"sequence zero is reserved");
+    if high==0 { bits[0]=1; return Ok((sequence,bits)); }
+    if sequence>high {
+        let shift=usize::try_from(sequence-high).unwrap_or(usize::MAX);
+        if shift>=REPLAY_WINDOW_BITS { bits=[0;4]; }
+        else if shift>0 {
+            let words=shift/64; let rem=shift%64; let old=bits; bits=[0;4];
+            for target in (0..4).rev() {
+                if target>=words {
+                    bits[target]|=old[target-words]<<rem;
+                    if rem>0 && target>words { bits[target]|=old[target-words-1]>>(64-rem); }
+                }
+            }
+        }
+        bits[0]|=1; return Ok((sequence,bits));
+    }
+    let distance=usize::try_from(high-sequence).unwrap_or(usize::MAX);
+    anyhow::ensure!(distance<REPLAY_WINDOW_BITS,"sequence is outside replay window");
+    let word=distance/64; let mask=1u64<<(distance%64);
+    anyhow::ensure!(bits[word]&mask==0,"replayed frame");
+    bits[word]|=mask; Ok((high,bits))
 }
 
 pub fn server_endpoint(bind:SocketAddr,identity:&IdentityFiles)->Result<Endpoint> {
@@ -175,18 +214,22 @@ mod tests {
         assert!(changed.verify(9,&signing.verifying_key()).is_err());
     }
     #[test]
-    fn durable_epoch_replay_rejects_duplicates_after_reopen() {
+    fn durable_replay_window_accepts_reordering_but_rejects_duplicates_after_restart() {
         let dir=tempdir().unwrap(); let signing=key(11);
         let trust=BTreeMap::from([(5,signing.verifying_key())]);
-        let frame=SignedFrame::sign(5,3,1,b"event".to_vec(),&signing).unwrap();
         {
             let replay=DurableEpochReplay::open(dir.path().join("replay.redb"),3,trust.clone()).unwrap();
-            assert!(replay.accept(&frame).is_ok());
-            assert!(replay.accept(&frame).is_err());
+            for seq in [1,3,2] {
+                let frame=SignedFrame::sign(5,3,seq,format!("event-{seq}").into_bytes(),&signing).unwrap();
+                assert!(replay.accept(&frame).is_ok());
+            }
+            let duplicate=SignedFrame::sign(5,3,2,b"duplicate".to_vec(),&signing).unwrap();
+            assert!(replay.accept(&duplicate).is_err());
         }
         let replay=DurableEpochReplay::open(dir.path().join("replay.redb"),3,trust).unwrap();
-        assert!(replay.accept(&frame).is_err());
-        let stale=SignedFrame::sign(5,2,2,b"old".to_vec(),&signing).unwrap();
+        let duplicate=SignedFrame::sign(5,3,1,b"old-duplicate".to_vec(),&signing).unwrap();
+        assert!(replay.accept(&duplicate).is_err());
+        let stale=SignedFrame::sign(5,2,4,b"old-epoch".to_vec(),&signing).unwrap();
         assert!(replay.accept(&stale).is_err());
     }
 }
