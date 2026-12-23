@@ -60,3 +60,31 @@ test("actor sequence equivocation is quarantined", () => {
   assert.ok(sim.metrics().rejectedEquivocations > 0);
   assert.equal(sim.nodes().some((node) => node.state.key === "forged"), false);
 });
+
+test("special object keys remain ordinary data keys", () => {
+  const sim = createSimulation({ nodeCount: 2 });
+  sim.write("node-0", "__proto__", { safe: true });
+  sim.run(4);
+  assert.equal(Object.hasOwn(sim.nodes()[0].state, "__proto__"), true);
+  assert.equal(sim.nodes()[1].state["__proto__"].value.safe, true);
+});
+
+test("overlapping partition membership is rejected", () => {
+  const sim = createSimulation({ nodeCount: 3 });
+  assert.throws(
+    () => sim.setPartitions([["node-0", "node-1"], ["node-1", "node-2"]]),
+    /multiple partitions/
+  );
+});
+
+test("offline nodes cannot originate writes", () => {
+  const sim = createSimulation({ nodeCount: 2 });
+  sim.setOnline("node-0", false);
+  assert.throws(() => sim.write("node-0", "key", "value"), /offline/);
+});
+
+test("oversized payloads are rejected before event creation", () => {
+  const sim = createSimulation({ nodeCount: 2 });
+  assert.throws(() => sim.write("node-0", "large", "x".repeat(12_001)), /12000/);
+  assert.equal(sim.nodes()[0].acceptedEvents, 0);
+});
