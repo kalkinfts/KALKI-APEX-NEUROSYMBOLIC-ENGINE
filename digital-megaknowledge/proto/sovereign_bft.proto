@@ -78,6 +78,24 @@ message TimeoutCertificate {
   repeated TimeoutVote votes = 5;   // >= 2f+1 distinct validator signatures.
 }
 
+
+message EpochWish {
+  bytes chain_id = 1;
+  bytes validator_set_hash = 2;
+  uint64 validator_epoch = 3;
+  uint64 target_view = 4;            // Must be divisible by f+1.
+  uint32 validator_id = 5;
+  bytes signature = 6;               // Domain-separated Ed25519 wish signature.
+}
+
+message EpochSyncCertificate {
+  bytes chain_id = 1;
+  bytes validator_set_hash = 2;
+  uint64 validator_epoch = 3;
+  uint64 target_view = 4;
+  repeated EpochWish wishes = 5;     // 2f+1 distinct, ordered validators.
+}
+
 message ConsensusAck {
   bool accepted = 1;
   string reject_reason = 2;
@@ -170,4 +188,6 @@ service SovereignConsensus {
   rpc ProposeBlock(StateTransitionProposal) returns (ConsensusAck);
   rpc SubmitVote(SignedVote) returns (ConsensusAck);
   rpc SyncBlocks(SyncRequest) returns (stream CommittedBlock);
+  rpc SubmitEpochWish(EpochWish) returns (ConsensusAck);
+  rpc BroadcastEpochSync(EpochSyncCertificate) returns (ConsensusAck);
 }
