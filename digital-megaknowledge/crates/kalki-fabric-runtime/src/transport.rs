@@ -563,16 +563,21 @@ mod tests {
     use super::*;
     use crate::identity::{peer_node_id, FrameBody, HlcTimestamp};
     #[test]
-    fn durable_ingress_commits_before_independent_provenance_verification() {
-        use crate::identity::{FrameBody, PeerKeyring, SignedFrame, HlcTimestamp};
+    fn durable_ingress_persists_partitioned_provenance_and_recovers_state() {
+        use crate::identity::{PeerKeyring, SignedFrame};
         use crate::rules::{compile_rules, Fact, SignedBaseFact};
         use ed25519_dalek::SigningKey;
+        use kalki_partitioned_ledger::PartitionedLedger;
 
+        let temp = tempfile::tempdir().unwrap();
         let source_key = SigningKey::from_bytes(&[91; 32]);
         let rules = compile_rules("path(X,Y) :- edge(X,Y).").unwrap();
         let mut source = PcasEngine::default();
         source.register_source_authority(source_key.verifying_key().to_bytes());
-        let base = SignedBaseFact::sign(Fact { predicate: "edge".into(), terms: vec!["a".into(), "b".into()] }, 1, &source_key);
+        let base = SignedBaseFact::sign(
+            Fact { predicate: "edge".into(), terms: vec!["a".into(), "b".into()] },
+            1, &source_key,
+        );
         source.insert_signed_base(base).unwrap();
         source.evaluate(&rules, 8).unwrap();
 
@@ -582,24 +587,41 @@ mod tests {
         let peer_key = SigningKey::from_bytes(&[92; 32]);
         let frame = SignedFrame::sign(FrameBody {
             protocol: crate::PROTOCOL_ID, peer_id: 92, key_epoch: 1, nonce: 1,
-            timestamp: HlcTimestamp { wall_time_ms: 1, logical_counter: 0, node_id: crate::identity::peer_node_id(92) },
+            timestamp: HlcTimestamp { wall_time_ms: 1, logical_counter: 0, node_id: peer_node_id(92) },
             previous_digest: [0; 32], payload,
         }, &peer_key).unwrap();
         let bytes = encode_signed_frame(&frame).unwrap();
         let mut keyring = PeerKeyring::default();
         keyring.register_peer(92, 1, peer_key.verifying_key()).unwrap();
-        let wal_path = std::env::temp_dir().join(format!("kalki-provenance-ingress-{}.wal", std::process::id()));
-        let _ = std::fs::remove_file(&wal_path);
+
+        let wal_path = temp.path().join("ingress.wal");
+        let ledger_path = temp.path().join("actor-ledger.redb");
         let (mut wal, recovered) = FileWal::open_and_recover(&wal_path, &mut keyring).unwrap();
         assert!(recovered.is_empty());
         let (_, committed) = wal.append_signed(&bytes, &mut keyring).unwrap();
 
+        let ledger = PartitionedLedger::open(&ledger_path, 1).unwrap();
         let mut receiver = PcasEngine::default();
         receiver.register_source_authority(source_key.verifying_key().to_bytes());
-        assert_eq!(apply_committed_provenance(&committed, &mut receiver, &rules).unwrap(), 2);
+        let (event, imported) = persist_committed_provenance(&committed, &mut receiver, &rules, &ledger).unwrap();
+        assert_eq!(imported, 2);
+        let event = event.unwrap();
+        assert_eq!(event.actor, "peer-92");
+        assert_eq!(event.sequence, 1);
         assert!(receiver.facts().iter().any(|fact| fact.predicate == "path"));
+        let live_root = receiver.provenance_root();
+        assert_eq!(ledger.verify_all().unwrap(), ledger.verify_all().unwrap());
         drop(wal);
-        let _ = std::fs::remove_file(wal_path);
+        drop(ledger);
+
+        let reopened = PartitionedLedger::open(&ledger_path, 1).unwrap();
+        let mut recovered_engine = PcasEngine::default();
+        recovered_engine.register_source_authority(source_key.verifying_key().to_bytes());
+        assert_eq!(replay_provenance_range(
+            &reopened, "peer-92", 1, 1, &mut recovered_engine, &rules,
+        ).unwrap(), 2);
+        assert_eq!(recovered_engine.provenance_root(), live_root);
+        reopened.verify_all().unwrap();
     }
 
     #[test]
