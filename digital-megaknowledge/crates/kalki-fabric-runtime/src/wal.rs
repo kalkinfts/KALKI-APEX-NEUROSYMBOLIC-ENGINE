@@ -1,6 +1,6 @@
 //! File-backed authenticated append-only WAL with CRC32C framing.
 //! Incomplete final frames are truncated; complete CRC/signature failures fail closed.
-use crate::identity::{PeerKeyring, SignedFrame};
+use crate::identity::{decode_rotation_control, PeerKeyring, SignedFrame};
 use crate::transport::{authenticate_signed_frame, AuthenticatedFrame, MAX_SIGNED_FRAME_BYTES};
 use crate::snapshot::{read_verified_snapshot, write_snapshot_atomic, SignedSnapshot};
 use std::{
@@ -92,6 +92,16 @@ impl FileWal {
                 io::Error::new(io::ErrorKind::PermissionDenied, format!("WAL identity validation failed: {e}")))?;
             let authenticated = authenticate_signed_frame(&bytes, &mut staged_keyring).map_err(|e|
                 io::Error::new(io::ErrorKind::PermissionDenied, format!("WAL authentication failed: {e}")))?;
+            if let Some(rotation) = decode_rotation_control(&signed.body.payload).map_err(|e|
+                io::Error::new(io::ErrorKind::InvalidData, format!("invalid rotation control payload: {e}")))? {
+                if rotation.body.peer_id != signed.body.peer_id
+                    || rotation.body.old_epoch != signed.body.key_epoch
+                    || rotation.body.activation_nonce != signed.body.nonce {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "rotation control does not match signed frame envelope"));
+                }
+                staged_keyring.rotate(&rotation).map_err(|e|
+                    io::Error::new(io::ErrorKind::PermissionDenied, format!("durable key rotation rejected: {e}")))?;
+            }
             live_frames.push(authenticated.wire_bytes.clone());
             recovered.push(authenticated);
             cursor = frame_end;
@@ -123,6 +133,17 @@ impl FileWal {
             io::Error::new(io::ErrorKind::InvalidData, format!("invalid signed WAL envelope: {e}")))?;
         keyring.validate_frame(&signed).map_err(|e|
             io::Error::new(io::ErrorKind::PermissionDenied, format!("WAL identity validation failed: {e}")))?;
+        let rotation = decode_rotation_control(&signed.body.payload).map_err(|e|
+            io::Error::new(io::ErrorKind::InvalidData, format!("invalid rotation control payload: {e}")))?;
+        if let Some(rotation) = &rotation {
+            if rotation.body.peer_id != signed.body.peer_id
+                || rotation.body.old_epoch != signed.body.key_epoch
+                || rotation.body.activation_nonce != signed.body.nonce {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "rotation control does not match signed frame envelope"));
+            }
+            keyring.validate_rotation(rotation).map_err(|e|
+                io::Error::new(io::ErrorKind::PermissionDenied, format!("key rotation validation failed: {e}")))?;
+        }
 
         let len = u32::try_from(wire_bytes.len()).map_err(|_|
             io::Error::new(io::ErrorKind::InvalidInput, "WAL frame length overflow"))?;
@@ -145,6 +166,13 @@ impl FileWal {
                     format!("durable frame could not advance identity state: {error}")));
             }
         };
+        if let Some(rotation) = rotation {
+            if let Err(error) = keyring.rotate(&rotation) {
+                self.poisoned = true;
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied,
+                    format!("durable key rotation could not be applied: {error}")));
+            }
+        }
         self.valid_offset += frame.len() as u64;
         self.live_frames.push(wire_bytes.to_vec());
         Ok((self.valid_offset, authenticated))
@@ -325,6 +353,39 @@ mod tests {
         let _ = fs::remove_file(p);
     }
 
+
+    #[test]
+    fn epoch_rotation_is_durable_and_replayed_before_new_epoch_frames() {
+        use crate::identity::{encode_rotation_control, KeyRotationBody, SignedKeyRotation};
+        let old = SigningKey::from_bytes(&[18; 32]);
+        let new = SigningKey::from_bytes(&[19; 32]);
+        let p = path("rotation");
+        let mut ring = keyring(&old);
+        let (mut wal, _) = FileWal::open_and_recover(&p, &mut ring).unwrap();
+        let rotation = SignedKeyRotation::sign(KeyRotationBody {
+            protocol: crate::PROTOCOL_ID, peer_id: 77, old_epoch: 1, new_epoch: 2,
+            activation_nonce: 1, new_public_key: new.verifying_key().to_bytes(),
+        }, &old).unwrap();
+        let control = encode_rotation_control(&rotation).unwrap();
+        let control_frame = SignedFrame::sign(FrameBody {
+            protocol: crate::PROTOCOL_ID, peer_id: 77, key_epoch: 1, nonce: 1,
+            previous_digest: [0; 32], payload: control,
+        }, &old).unwrap();
+        wal.append_signed(&encode_signed_frame(&control_frame).unwrap(), &mut ring).unwrap();
+        assert_eq!(ring.peer_epoch(77), Some(2));
+        let next = SignedFrame::sign(FrameBody {
+            protocol: crate::PROTOCOL_ID, peer_id: 77, key_epoch: 2, nonce: 2,
+            previous_digest: [0; 32], payload: b"new epoch".to_vec(),
+        }, &new).unwrap();
+        wal.append_signed(&encode_signed_frame(&next).unwrap(), &mut ring).unwrap();
+        drop(wal);
+
+        let mut recovered_ring = keyring(&old);
+        let (_recovered, records) = FileWal::open_and_recover(&p, &mut recovered_ring).unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(recovered_ring.peer_epoch(77), Some(2));
+        let _ = fs::remove_file(p);
+    }
 
     #[test]
     fn signed_snapshot_compacts_wal_and_restores_replay_watermark() {
