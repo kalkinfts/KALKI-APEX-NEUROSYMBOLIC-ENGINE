@@ -737,6 +737,11 @@ mod tests {
         assert_ne!(fact_digest(&integer), fact_digest(&string));
         assert_ne!(fact_digest(&bytes), fact_digest(&string));
         assert_eq!(BTreeSet::from([integer.clone(), bytes.clone(), string.clone()]).len(), 3);
+        for fact in [&integer, &bytes, &string] {
+            let encoded = postcard::to_allocvec(fact).unwrap();
+            let decoded: Fact = postcard::from_bytes(&encoded).unwrap();
+            assert_eq!(&decoded, fact);
+        }
 
         let rules = compile_rules("path(X,Y) :- edge(X,Y).").unwrap();
         let (mut engine, key) = signed_engine(68);
