@@ -251,7 +251,7 @@ mod tests {
         use crate::identity::{FrameBody, PeerKeyring, SignedFrame};
         let signing = SigningKey::from_bytes(&[7_u8; 32]);
         let mut keyring = PeerKeyring::default();
-        keyring.register_peer(9, 1, signing.verifying_key());
+        keyring.register_peer(9, 1, signing.verifying_key()).unwrap();
         let payload = postcard::to_allocvec(&SyncFrame {
             protocol: crate::PROTOCOL_ID, snapshot_root: [3; 32],
             known_digests: vec![], event_frames: vec![],
