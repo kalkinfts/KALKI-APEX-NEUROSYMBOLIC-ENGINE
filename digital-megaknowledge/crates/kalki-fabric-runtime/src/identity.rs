@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 pub const PROTOCOL_DOMAIN: &[u8] = b"KALKI-01101983-AUTH-FRAME-V1\0";
 pub const ROTATION_CONTROL_PREFIX: &[u8] = b"KALKI-01101983-ROTATION-CONTROL-V1\0";
 pub const MAX_NONCE_ADVANCE: u64 = 65_536;
+pub const MAX_REGISTERED_PEERS: usize = 4_096;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FrameBody {
@@ -93,7 +94,7 @@ pub fn decode_rotation_control(payload: &[u8]) -> Result<Option<SignedKeyRotatio
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IdentityError {
     UnknownPeer, WrongProtocol, WrongEpoch, BadSignature, Replay, InvalidRotation,
-    PayloadTooLarge, Encoding, NonceWindowExceeded, ChainMismatch,
+    PayloadTooLarge, Encoding, NonceWindowExceeded, ChainMismatch, PeerLimitExceeded,
 }
 impl std::fmt::Display for IdentityError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "{self:?}") }
@@ -112,10 +113,14 @@ struct PeerKeys {
 pub struct PeerKeyring { peers: BTreeMap<u64, PeerKeys> }
 
 impl PeerKeyring {
-    pub fn register_peer(&mut self, peer_id: u64, epoch: u64, key: VerifyingKey) {
+    pub fn register_peer(&mut self, peer_id: u64, epoch: u64, key: VerifyingKey) -> Result<(), IdentityError> {
+        if !self.peers.contains_key(&peer_id) && self.peers.len() >= MAX_REGISTERED_PEERS {
+            return Err(IdentityError::PeerLimitExceeded);
+        }
         self.peers.insert(peer_id, PeerKeys {
             active_epoch: epoch, keys: BTreeMap::from([(epoch, key)]), last_nonce: 0, last_digest: [0; 32],
         });
+        Ok(())
     }
 
     /// Authenticate, authorize by registered peer key, then atomically advance
@@ -167,6 +172,7 @@ impl PeerKeyring {
         let b = &rotation.body;
         let peer = self.peers.get_mut(&b.peer_id).ok_or(IdentityError::UnknownPeer)?;
         let new_key = VerifyingKey::from_bytes(&b.new_public_key).map_err(|_| IdentityError::InvalidRotation)?;
+        peer.keys.clear();
         peer.keys.insert(b.new_epoch, new_key);
         peer.active_epoch = b.new_epoch;
         peer.last_nonce = peer.last_nonce.max(b.activation_nonce);
@@ -212,7 +218,7 @@ mod tests {
     fn authenticates_frame_and_rejects_replay() {
         let signing=key(1);
         let mut ring=PeerKeyring::default();
-        ring.register_peer(42,1,signing.verifying_key());
+        ring.register_peer(42,1,signing.verifying_key()).unwrap();
         let frame=SignedFrame::sign(body(1,1),&signing).unwrap();
         assert!(ring.authenticate_frame(&frame).is_ok());
         assert_eq!(ring.authenticate_frame(&frame),Err(IdentityError::Replay));
@@ -222,7 +228,7 @@ mod tests {
     fn rotates_epoch_only_with_old_key_authorization() {
         let old=key(1); let new=key(2);
         let mut ring=PeerKeyring::default();
-        ring.register_peer(42,1,old.verifying_key());
+        ring.register_peer(42,1,old.verifying_key()).unwrap();
         let rotation=SignedKeyRotation::sign(KeyRotationBody {
             protocol:crate::PROTOCOL_ID, peer_id:42, old_epoch:1, new_epoch:2,
             activation_nonce:5, new_public_key:new.verifying_key().to_bytes(),
@@ -239,7 +245,7 @@ mod tests {
     fn rejects_valid_signature_with_wrong_predecessor_digest() {
         let signing = key(10);
         let mut ring = PeerKeyring::default();
-        ring.register_peer(42, 1, signing.verifying_key());
+        ring.register_peer(42, 1, signing.verifying_key()).unwrap();
         let first = SignedFrame::sign(body(1, 1), &signing).unwrap();
         ring.authenticate_frame(&first).unwrap();
         let second = SignedFrame::sign(body(1, 2), &signing).unwrap();
