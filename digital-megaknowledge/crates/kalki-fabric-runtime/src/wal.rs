@@ -1,6 +1,6 @@
 //! File-backed authenticated append-only WAL with CRC32C framing.
 //! Incomplete final frames are truncated; complete CRC/signature failures fail closed.
-use crate::identity::{decode_rotation_control, PeerKeyring, SignedFrame};
+use crate::identity::{decode_rotation_control, peer_node_id, HlcTimestamp, PeerKeyring, SignedFrame};
 use crate::transport::{authenticate_signed_frame, AuthenticatedFrame, MAX_SIGNED_FRAME_BYTES};
 use crate::snapshot::{read_verified_snapshot, write_snapshot_atomic, SignedSnapshot};
 use std::{
@@ -384,6 +384,7 @@ mod tests {
     fn signed_with_previous(key: &SigningKey, nonce: u64, payload: &[u8], previous_digest: [u8; 32]) -> Vec<u8> {
         let frame = SignedFrame::sign(FrameBody {
             protocol: crate::PROTOCOL_ID, peer_id: 77, key_epoch: 1, nonce,
+            timestamp: HlcTimestamp { wall_time_ms: nonce, logical_counter: 0, node_id: peer_node_id(77) },
             previous_digest, payload: payload.to_vec(),
         }, key).unwrap();
         encode_signed_frame(&frame).unwrap()
@@ -456,6 +457,7 @@ mod tests {
         let control = encode_rotation_control(&rotation).unwrap();
         let control_frame = SignedFrame::sign(FrameBody {
             protocol: crate::PROTOCOL_ID, peer_id: 77, key_epoch: 1, nonce: 1,
+            timestamp: HlcTimestamp { wall_time_ms: 1, logical_counter: 0, node_id: peer_node_id(77) },
             previous_digest: [0; 32], payload: control,
         }, &old).unwrap();
         let control_bytes = encode_signed_frame(&control_frame).unwrap();
@@ -463,6 +465,7 @@ mod tests {
         assert_eq!(ring.peer_epoch(77), Some(2));
         let next = SignedFrame::sign(FrameBody {
             protocol: crate::PROTOCOL_ID, peer_id: 77, key_epoch: 2, nonce: 2,
+            timestamp: HlcTimestamp { wall_time_ms: 2, logical_counter: 0, node_id: peer_node_id(77) },
             previous_digest: digest(&control_bytes), payload: b"new epoch".to_vec(),
         }, &new).unwrap();
         wal.append_signed(&encode_signed_frame(&next).unwrap(), &mut ring).unwrap();
