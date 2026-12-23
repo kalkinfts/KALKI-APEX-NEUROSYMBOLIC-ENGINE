@@ -1,0 +1,254 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kalki.dev/schemas/utopia3000-observation-v1.schema.json",
+  "title": "UTOPIA3000 Observation Envelope",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "record_id",
+    "world_id",
+    "world_epoch",
+    "entity_id",
+    "field_path",
+    "value",
+    "unit",
+    "data_class",
+    "source_id",
+    "observed_at",
+    "received_at",
+    "sequence",
+    "prev_root",
+    "event_id",
+    "nonce",
+    "actor_key_id",
+    "signature",
+    "content_hash",
+    "schema_version",
+    "confidence",
+    "freshness",
+    "privacy_class",
+    "retention_policy",
+    "ingest_status",
+    "verification_status"
+  ],
+  "properties": {
+    "record_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "world_id": {
+      "const": "utopia3000"
+    },
+    "world_epoch": {
+      "const": "01101983"
+    },
+    "entity_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "field_path": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "value": {
+      "type": [
+        "string",
+        "number",
+        "integer",
+        "boolean",
+        "object",
+        "array",
+        "null"
+      ]
+    },
+    "unit": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 64
+    },
+    "data_class": {
+      "enum": [
+        "observed",
+        "derived",
+        "simulated",
+        "forecast",
+        "unknown"
+      ]
+    },
+    "source_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "source_uri": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uri"
+    },
+    "observed_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "received_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "valid_from": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "valid_to": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "sequence": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "prev_root": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "event_id": {
+      "type": "string",
+      "minLength": 16,
+      "maxLength": 128
+    },
+    "nonce": {
+      "type": "string",
+      "minLength": 16,
+      "maxLength": 128
+    },
+    "actor_key_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "signature": {
+      "type": "string",
+      "minLength": 1
+    },
+    "content_hash": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "schema_version": {
+      "const": "1.0.0"
+    },
+    "encoding_profile": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 128
+    },
+    "confidence": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "uncertainty": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "quality_flags": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 128
+      },
+      "maxItems": 128,
+      "uniqueItems": true
+    },
+    "freshness": {
+      "enum": [
+        "fresh",
+        "aging",
+        "stale",
+        "unavailable",
+        "unknown"
+      ]
+    },
+    "privacy_class": {
+      "enum": [
+        "public",
+        "internal",
+        "confidential",
+        "restricted"
+      ]
+    },
+    "retention_policy": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "authorization_policy": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 256
+    },
+    "transform_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 256
+    },
+    "transform_version": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 128
+    },
+    "derivation_proof_ref": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 512
+    },
+    "ingest_status": {
+      "enum": [
+        "received",
+        "validated",
+        "rejected",
+        "persisted"
+      ]
+    },
+    "verification_status": {
+      "enum": [
+        "verified",
+        "unverified",
+        "failed",
+        "pending"
+      ]
+    },
+    "replication_status": {
+      "enum": [
+        "local_only",
+        "pending",
+        "replicated",
+        "quarantined"
+      ]
+    }
+  }
+}

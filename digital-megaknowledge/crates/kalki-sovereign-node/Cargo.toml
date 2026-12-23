@@ -6,7 +6,12 @@ license.workspace = true
 
 [dependencies]
 kalki-mesh = { path = "../kalki-mesh" }
+kalki-pcas-runtime = { path = "../kalki-pcas-runtime" }
+kalki-observer = { path = "../kalki-observer" }
 hex.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+tempfile = "3.14"

@@ -1,0 +1,412 @@
+{
+  "world_id": "utopia3000",
+  "world_epoch": "01101983",
+  "schema_version": "1.0.0",
+  "status": "seeded_not_live",
+  "mode": "hybrid",
+  "simulation": {
+    "scale_factor_linear": 1.2,
+    "area_factor": 1.44,
+    "volume_factor": 1.728,
+    "geometry_transform": "uniform_scale_about_declared_origin",
+    "reference_model": "Earth geography; source geometry must be imported and versioned",
+    "physical_measurements_policy": "preserve original observed values and units; do not scale"
+  },
+  "governance": {
+    "project_attribution": "Kalki / Amélio D. Fidèle",
+    "attribution_type": "user_configured_display_label",
+    "authority_scope": "software project configuration only",
+    "laws_version": "utopia3000-laws-v1"
+  },
+  "laws": [
+    {
+      "id": "L01",
+      "name": "Evidence before assertion",
+      "enforcement": "require provenance, source, timestamps, confidence and digest"
+    },
+    {
+      "id": "L02",
+      "name": "Canonical bytes before cryptography",
+      "enforcement": "pin encoding profile and conformance vectors"
+    },
+    {
+      "id": "L03",
+      "name": "Authenticate every mutation",
+      "enforcement": "verify signer, key epoch, scope and policy"
+    },
+    {
+      "id": "L04",
+      "name": "Replay-safe commits",
+      "enforcement": "durable sequence, nonce, event ID and previous root"
+    },
+    {
+      "id": "L05",
+      "name": "Append-only evidence",
+      "enforcement": "persist before acknowledgement and verify recovery"
+    },
+    {
+      "id": "L06",
+      "name": "Deterministic derivation",
+      "enforcement": "bounded versioned rules with recorded proofs and budgets"
+    },
+    {
+      "id": "L07",
+      "name": "Convergent replication, explicit finality",
+      "enforcement": "test CRDT laws; require separate BFT protocol for finality"
+    },
+    {
+      "id": "L08",
+      "name": "Least privilege and human control",
+      "enforcement": "scoped revocable capabilities and approval for critical actions"
+    },
+    {
+      "id": "L09",
+      "name": "Bounded resources",
+      "enforcement": "byte, count, time and rate limits; fail closed"
+    },
+    {
+      "id": "L10",
+      "name": "Independent recovery",
+      "enforcement": "tested backup, restore, key recovery and audit"
+    }
+  ],
+  "entities": [
+    {
+      "id": "world:utopia3000",
+      "type": "World",
+      "name": "UTOPIA3000",
+      "description": "Digital world model with separate observed, derived, simulated and forecast data.",
+      "parent_ids": [],
+      "geometry": null,
+      "crs": "EPSG:4326",
+      "attributes": {
+        "simulation_scale_factor": 1.2,
+        "world_mode": "hybrid"
+      },
+      "source_refs": [],
+      "provenance": {
+        "status": "project_seed",
+        "source": "project_contract",
+        "content_hash": null
+      },
+      "created_at": "2026-12-23T00:00:00Z",
+      "updated_at": "2026-12-23T00:00:00Z",
+      "valid_from": null,
+      "valid_to": null,
+      "observed_at": null,
+      "recorded_at": "2026-12-23T00:00:00Z",
+      "confidence": 1,
+      "status": "seeded_not_live",
+      "classification": "internal",
+      "schema_version": "1.0.0",
+      "content_hash": null
+    },
+    {
+      "id": "planet:earth-reference",
+      "type": "Planet",
+      "name": "Earth reference model",
+      "description": "Reference geography for the simulation; imported geometry and authoritative measurements are not populated by this seed.",
+      "parent_ids": [
+        "world:utopia3000"
+      ],
+      "geometry": null,
+      "crs": "EPSG:4326",
+      "attributes": {
+        "model_role": "reference",
+        "geometry_scale": 1.2
+      },
+      "source_refs": [],
+      "provenance": {
+        "status": "taxonomy_seed",
+        "source": "project_contract",
+        "content_hash": null
+      },
+      "created_at": "2026-12-23T00:00:00Z",
+      "updated_at": "2026-12-23T00:00:00Z",
+      "valid_from": null,
+      "valid_to": null,
+      "observed_at": null,
+      "recorded_at": "2026-12-23T00:00:00Z",
+      "confidence": 1,
+      "status": "seeded_not_live",
+      "classification": "internal",
+      "schema_version": "1.0.0",
+      "content_hash": null
+    },
+    {
+      "id": "continent:africa",
+      "type": "Continent",
+      "name": "Africa",
+      "description": "Continent taxonomy node; detailed boundaries and child administrative entities await sourced geometry import.",
+      "parent_ids": [
+        "planet:earth-reference"
+      ],
+      "geometry": null,
+      "crs": "EPSG:4326",
+      "attributes": {
+        "population": null,
+        "area_km2": null,
+        "capital": null,
+        "climate_zones": [],
+        "coverage_status": "not_populated"
+      },
+      "source_refs": [],
+      "provenance": {
+        "status": "taxonomy_seed",
+        "source": "project_contract",
+        "content_hash": null
+      },
+      "created_at": "2026-12-23T00:00:00Z",
+      "updated_at": "2026-12-23T00:00:00Z",
+      "valid_from": null,
+      "valid_to": null,
+      "observed_at": null,
+      "recorded_at": "2026-12-23T00:00:00Z",
+      "confidence": 1,
+      "status": "seeded_not_live",
+      "classification": "internal",
+      "schema_version": "1.0.0",
+      "content_hash": null
+    },
+    {
+      "id": "continent:antarctica",
+      "type": "Continent",
+      "name": "Antarctica",
+      "description": "Continent taxonomy node; detailed boundaries and child administrative entities await sourced geometry import.",
+      "parent_ids": [
+        "planet:earth-reference"
+      ],
+      "geometry": null,
+      "crs": "EPSG:4326",
+      "attributes": {
+        "population": null,
+        "area_km2": null,
+        "capital": null,
+        "climate_zones": [],
+        "coverage_status": "not_populated"
+      },
+      "source_refs": [],
+      "provenance": {
+        "status": "taxonomy_seed",
+        "source": "project_contract",
+        "content_hash": null
+      },
+      "created_at": "2026-12-23T00:00:00Z",
+      "updated_at": "2026-12-23T00:00:00Z",
+      "valid_from": null,
+      "valid_to": null,
+      "observed_at": null,
+      "recorded_at": "2026-12-23T00:00:00Z",
+      "confidence": 1,
+      "status": "seeded_not_live",
+      "classification": "internal",
+      "schema_version": "1.0.0",
+      "content_hash": null
+    },
+    {
+      "id": "continent:asia",
+      "type": "Continent",
+      "name": "Asia",
+      "description": "Continent taxonomy node; detailed boundaries and child administrative entities await sourced geometry import.",
+      "parent_ids": [
+        "planet:earth-reference"
+      ],
+      "geometry": null,
+      "crs": "EPSG:4326",
+      "attributes": {
+        "population": null,
+        "area_km2": null,
+        "capital": null,
+        "climate_zones": [],
+        "coverage_status": "not_populated"
+      },
+      "source_refs": [],
+      "provenance": {
+        "status": "taxonomy_seed",
+        "source": "project_contract",
+        "content_hash": null
+      },
+      "created_at": "2026-12-23T00:00:00Z",
+      "updated_at": "2026-12-23T00:00:00Z",
+      "valid_from": null,
+      "valid_to": null,
+      "observed_at": null,
+      "recorded_at": "2026-12-23T00:00:00Z",
+      "confidence": 1,
+      "status": "seeded_not_live",
+      "classification": "internal",
+      "schema_version": "1.0.0",
+      "content_hash": null
+    },
+    {
+      "id": "continent:europe",
+      "type": "Continent",
+      "name": "Europe",
+      "description": "Continent taxonomy node; detailed boundaries and child administrative entities await sourced geometry import.",
+      "parent_ids": [
+        "planet:earth-reference"
+      ],
+      "geometry": null,
+      "crs": "EPSG:4326",
+      "attributes": {
+        "population": null,
+        "area_km2": null,
+        "capital": null,
+        "climate_zones": [],
+        "coverage_status": "not_populated"
+      },
+      "source_refs": [],
+      "provenance": {
+        "status": "taxonomy_seed",
+        "source": "project_contract",
+        "content_hash": null
+      },
+      "created_at": "2026-12-23T00:00:00Z",
+      "updated_at": "2026-12-23T00:00:00Z",
+      "valid_from": null,
+      "valid_to": null,
+      "observed_at": null,
+      "recorded_at": "2026-12-23T00:00:00Z",
+      "confidence": 1,
+      "status": "seeded_not_live",
+      "classification": "internal",
+      "schema_version": "1.0.0",
+      "content_hash": null
+    },
+    {
+      "id": "continent:north-america",
+      "type": "Continent",
+      "name": "North America",
+      "description": "Continent taxonomy node; detailed boundaries and child administrative entities await sourced geometry import.",
+      "parent_ids": [
+        "planet:earth-reference"
+      ],
+      "geometry": null,
+      "crs": "EPSG:4326",
+      "attributes": {
+        "population": null,
+        "area_km2": null,
+        "capital": null,
+        "climate_zones": [],
+        "coverage_status": "not_populated"
+      },
+      "source_refs": [],
+      "provenance": {
+        "status": "taxonomy_seed",
+        "source": "project_contract",
+        "content_hash": null
+      },
+      "created_at": "2026-12-23T00:00:00Z",
+      "updated_at": "2026-12-23T00:00:00Z",
+      "valid_from": null,
+      "valid_to": null,
+      "observed_at": null,
+      "recorded_at": "2026-12-23T00:00:00Z",
+      "confidence": 1,
+      "status": "seeded_not_live",
+      "classification": "internal",
+      "schema_version": "1.0.0",
+      "content_hash": null
+    },
+    {
+      "id": "continent:oceania",
+      "type": "Continent",
+      "name": "Oceania",
+      "description": "Continent taxonomy node; detailed boundaries and child administrative entities await sourced geometry import.",
+      "parent_ids": [
+        "planet:earth-reference"
+      ],
+      "geometry": null,
+      "crs": "EPSG:4326",
+      "attributes": {
+        "population": null,
+        "area_km2": null,
+        "capital": null,
+        "climate_zones": [],
+        "coverage_status": "not_populated"
+      },
+      "source_refs": [],
+      "provenance": {
+        "status": "taxonomy_seed",
+        "source": "project_contract",
+        "content_hash": null
+      },
+      "created_at": "2026-12-23T00:00:00Z",
+      "updated_at": "2026-12-23T00:00:00Z",
+      "valid_from": null,
+      "valid_to": null,
+      "observed_at": null,
+      "recorded_at": "2026-12-23T00:00:00Z",
+      "confidence": 1,
+      "status": "seeded_not_live",
+      "classification": "internal",
+      "schema_version": "1.0.0",
+      "content_hash": null
+    },
+    {
+      "id": "continent:south-america",
+      "type": "Continent",
+      "name": "South America",
+      "description": "Continent taxonomy node; detailed boundaries and child administrative entities await sourced geometry import.",
+      "parent_ids": [
+        "planet:earth-reference"
+      ],
+      "geometry": null,
+      "crs": "EPSG:4326",
+      "attributes": {
+        "population": null,
+        "area_km2": null,
+        "capital": null,
+        "climate_zones": [],
+        "coverage_status": "not_populated"
+      },
+      "source_refs": [],
+      "provenance": {
+        "status": "taxonomy_seed",
+        "source": "project_contract",
+        "content_hash": null
+      },
+      "created_at": "2026-12-23T00:00:00Z",
+      "updated_at": "2026-12-23T00:00:00Z",
+      "valid_from": null,
+      "valid_to": null,
+      "observed_at": null,
+      "recorded_at": "2026-12-23T00:00:00Z",
+      "confidence": 1,
+      "status": "seeded_not_live",
+      "classification": "internal",
+      "schema_version": "1.0.0",
+      "content_hash": null
+    }
+  ],
+  "data_domains": [
+    "geography",
+    "weather",
+    "water",
+    "earth_systems",
+    "environment",
+    "energy",
+    "mobility",
+    "connectivity",
+    "infrastructure",
+    "economy",
+    "public_services",
+    "kalki_runtime",
+    "knowledge_quality"
+  ],
+  "feed_registry": [],
+  "population_status": {
+    "entity_count": 9,
+    "live_feeds_connected": 0,
+    "observed_values": 0,
+    "derived_values": 0,
+    "simulated_values": 0,
+    "unknown_fields": "all measurements and detailed geometry pending sourced ingestion"
+  },
+  "safety": {
+    "no_credentials": true,
+    "no_private_keys": true,
+    "physical_actions_disabled": true,
+    "human_approval_required_for_external_effects": true
+  }
+}
