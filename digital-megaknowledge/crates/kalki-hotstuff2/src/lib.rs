@@ -182,6 +182,7 @@ pub struct StateTransitionProposal {
     pub timestamp_ms: u64,
     pub transition_version: u32,
     pub justify_qc: QuorumCertificate,
+    pub signature: Vec<u8>,
 }
 
 impl StateTransitionProposal {
@@ -207,6 +208,18 @@ impl StateTransitionProposal {
         Ok(*h.finalize().as_bytes())
     }
 
+    pub fn sign(&mut self, key: &SigningKey) -> Result<(), ConsensusError> {
+        let hash = self.block_hash()?;
+        let qc_digest = self.justify_qc.digest()?;
+        let mut message = b"KALKI-HOTSTUFF2-PROPOSAL-V1\\0".to_vec();
+        message.extend_from_slice(&self.proposer_id.to_be_bytes());
+        message.extend_from_slice(&self.view.to_be_bytes());
+        message.extend_from_slice(&hash);
+        message.extend_from_slice(&qc_digest);
+        self.signature = key.sign(&message).to_bytes().to_vec();
+        Ok(())
+    }
+
     /// Caller-supplied canonical decoder and proof verifier are mandatory.
     /// This prevents a syntactically valid envelope from being mistaken for
     /// proof that its payload is canonical CBOR or its zkVM receipt is valid.
@@ -227,6 +240,16 @@ impl StateTransitionProposal {
             return Err(ConsensusError::InvalidProposal);
         }
         let hash = self.block_hash()?;
+        let proposer_key_bytes = validators.members.get(&self.proposer_id).ok_or(ConsensusError::UnknownValidator)?;
+        let proposer_key = VerifyingKey::from_bytes(proposer_key_bytes).map_err(|_| ConsensusError::InvalidValidatorSet)?;
+        let signature = Signature::from_slice(&self.signature).map_err(|_| ConsensusError::InvalidSignature)?;
+        let qc_digest = self.justify_qc.digest()?;
+        let mut message = b"KALKI-HOTSTUFF2-PROPOSAL-V1\\0".to_vec();
+        message.extend_from_slice(&self.proposer_id.to_be_bytes());
+        message.extend_from_slice(&self.view.to_be_bytes());
+        message.extend_from_slice(&hash);
+        message.extend_from_slice(&qc_digest);
+        proposer_key.verify(&message, &signature).map_err(|_| ConsensusError::InvalidSignature)?;
         if !zk_receipt_check(&self.zk_proof_receipt, &self.public_inputs_hash, &hash) {
             return Err(ConsensusError::InvalidProposal);
         }
