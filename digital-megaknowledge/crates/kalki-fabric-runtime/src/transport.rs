@@ -5,7 +5,7 @@ use anyhow::{ensure, Context, Result};
 use quinn::{ClientConfig, Endpoint, ServerConfig, TransportConfig};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use crate::identity::{IdentityError, PeerKeyring, SignedFrame};
+use crate::identity::{CertificateBinding, IdentityError, PeerKeyring, SignedFrame};
 use crate::wal::FileWal;
 use std::{collections::BTreeSet, net::SocketAddr, sync::Arc};
 
@@ -16,6 +16,93 @@ pub const MAX_SYNC_FRAME_BYTES: usize = 1_048_576;
 #[allow(deprecated)]
 fn portable_crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
+}
+
+pub const MAX_CERT_BINDING_BYTES: usize = 1_024;
+
+/// Extract the TLS-authenticated peer's leaf certificate DER. Quinn's default
+/// rustls session exposes the chain as Vec<CertificateDer<'static>>.
+pub fn peer_leaf_certificate_der(connection: &quinn::Connection) -> Result<Vec<u8>> {
+    let identity = connection.peer_identity().ok_or_else(|| anyhow::anyhow!("peer certificate identity unavailable"))?;
+    let certificates = identity.downcast::<Vec<rustls::pki_types::CertificateDer<'static>>>()
+        .map_err(|_| anyhow::anyhow!("unexpected QUIC peer identity type"))?;
+    ensure!(!certificates.is_empty() && certificates.len() <= 8, "invalid peer certificate chain length");
+    let leaf = certificates.first().ok_or_else(|| anyhow::anyhow!("peer leaf certificate missing"))?;
+    ensure!(leaf.as_ref().len() <= 64 * 1024, "peer leaf certificate exceeds size limit");
+    Ok(leaf.as_ref().to_vec())
+}
+
+pub async fn send_certificate_binding(
+    connection: &quinn::Connection,
+    binding: &CertificateBinding,
+) -> Result<()> {
+    let bytes = postcard::to_allocvec(binding).context("encode certificate binding")?;
+    ensure!(bytes.len() <= MAX_CERT_BINDING_BYTES, "certificate binding exceeds size limit");
+    let mut stream = connection.open_uni().await.context("open certificate-binding stream")?;
+    stream.write_all(&bytes).await.context("send certificate binding")?;
+    stream.finish().context("finish certificate-binding stream")?;
+    Ok(())
+}
+
+pub async fn receive_certificate_binding(connection: &quinn::Connection) -> Result<CertificateBinding> {
+    let mut stream = connection.accept_uni().await.context("accept certificate-binding stream")?;
+    let bytes = stream.read_to_end(MAX_CERT_BINDING_BYTES).await.context("read certificate binding")?;
+    let binding: CertificateBinding = postcard::from_bytes(&bytes).context("decode certificate binding")?;
+    let canonical = postcard::to_allocvec(&binding).context("re-encode certificate binding")?;
+    ensure!(canonical.as_slice() == bytes.as_slice(), "non-canonical certificate binding");
+    Ok(binding)
+}
+
+/// Both peers call this after the TLS 1.3 mutual-certificate handshake and
+/// before application streams. Each proves that its allowlisted Ed25519 key
+/// controls the exact leaf certificate presented by TLS.
+pub async fn authenticate_quic_peer(
+    connection: &quinn::Connection,
+    local_binding: &CertificateBinding,
+    expected_peer_id: u64,
+    expected_epoch: u64,
+    keyring: &PeerKeyring,
+) -> Result<()> {
+    let exchange = async {
+        let ((), remote_binding) = tokio::try_join!(
+            send_certificate_binding(connection, local_binding),
+            receive_certificate_binding(connection)
+        )?;
+        let leaf = peer_leaf_certificate_der(connection)?;
+        remote_binding.verify(expected_peer_id, expected_epoch, &leaf, keyring)
+            .map_err(|e: IdentityError| anyhow::anyhow!("Ed25519 certificate binding rejected: {e}"))?;
+        Ok::<(), anyhow::Error>(())
+    }.await;
+    if exchange.is_err() {
+        connection.close(0_u32.into(), b"peer certificate binding rejected");
+    }
+    exchange
+}
+
+pub async fn connect_authenticated_peer(
+    endpoint: &quinn::Endpoint,
+    address: std::net::SocketAddr,
+    server_name: &str,
+    local_binding: &CertificateBinding,
+    expected_peer_id: u64,
+    expected_epoch: u64,
+    keyring: &PeerKeyring,
+) -> Result<quinn::Connection> {
+    let connection = connect_peer(endpoint, address, server_name).await?;
+    authenticate_quic_peer(&connection, local_binding, expected_peer_id, expected_epoch, keyring).await?;
+    Ok(connection)
+}
+
+pub async fn accept_authenticated_peer(
+    endpoint: &quinn::Endpoint,
+    local_binding: &CertificateBinding,
+    expected_peer_id: u64,
+    expected_epoch: u64,
+    keyring: &PeerKeyring,
+) -> Result<quinn::Connection> {
+    let connection = accept_peer(endpoint).await?;
+    authenticate_quic_peer(&connection, local_binding, expected_peer_id, expected_epoch, keyring).await?;
+    Ok(connection)
 }
 
 pub const MAX_SIGNED_FRAME_BYTES: usize = 262_144 + 2_048;
