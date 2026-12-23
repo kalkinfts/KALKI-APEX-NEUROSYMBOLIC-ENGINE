@@ -212,3 +212,101 @@ pub fn aggregate_signature(
         .map_err(|_| FrostProtocolError::InvalidSignature)?;
     signature.serialize().map_err(|e| FrostProtocolError::Serialization(e.to_string()))
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Exercises the upstream cryptographic DKG and 3-of-4 signing protocol.
+    /// Package delivery is in-process here; this is conformance coverage, not
+    /// evidence of authenticated distributed networking.
+    #[test]
+    fn four_party_dkg_and_three_of_four_signature_round_trip() {
+        let ids = [1_u16, 2, 3, 4];
+        let mut r1 = BTreeMap::new();
+        let mut r1_wire = BTreeMap::new();
+        for id in ids {
+            let (state, package) = DkgRound1::begin(id, &ids, 3).unwrap();
+            r1.insert(id, state);
+            r1_wire.insert(id, package);
+        }
+        for id in ids {
+            for sender in ids {
+                if sender != id {
+                    r1.get_mut(&id).unwrap()
+                        .accept_broadcast(sender, &r1_wire[&sender]).unwrap();
+                }
+            }
+        }
+
+        let mut r2 = BTreeMap::new();
+        for id in ids {
+            r2.insert(id, r1.remove(&id).unwrap().into_round2().unwrap());
+        }
+        for id in ids {
+            for sender in ids {
+                if sender != id {
+                    let package = r2[&sender].package_for(id).unwrap().to_vec();
+                    r2.get_mut(&id).unwrap()
+                        .accept_private_package(sender, &package).unwrap();
+                }
+            }
+        }
+
+        let mut key_packages = BTreeMap::new();
+        let mut group_public = None;
+        for id in ids {
+            let (key, public) = r2.remove(&id).unwrap().finish().unwrap();
+            if let Some(expected) = &group_public {
+                assert_eq!(expected, &public);
+            } else {
+                group_public = Some(public.clone());
+            }
+            key_packages.insert(id, key);
+        }
+        let group_public: PublicKeyPackage = group_public.unwrap();
+
+        let message = b"KALKI 01101983 threshold authorization";
+        let mut nonces = BTreeMap::new();
+        let mut commitments = BTreeMap::new();
+        for id in [1_u16, 2, 4] {
+            let participant = identifier(id).unwrap();
+            let (nonce, encoded) = begin_signing(&key_packages[&id]).unwrap();
+            nonces.insert(id, nonce);
+            commitments.insert(participant, decode_signing_commitment(&encoded).unwrap());
+        }
+        let signing_package = frost::SigningPackage::new(commitments.clone(), message);
+        let mut shares = BTreeMap::new();
+        for id in [1_u16, 2, 4] {
+            let participant = identifier(id).unwrap();
+            let share = sign_once(nonces.remove(&id).unwrap(), &signing_package, &key_packages[&id]).unwrap();
+            shares.insert(participant, share);
+        }
+        let signature = aggregate_signature(message, commitments, shares, &group_public).unwrap();
+        let signature = frost::Signature::deserialize(&signature).unwrap();
+        group_public.verifying_key().verify(message, &signature).unwrap();
+    }
+
+    #[test]
+    fn dkg_rejects_duplicate_round_one_sender() {
+        let ids = [1_u16, 2, 3];
+        let (mut participant, _) = DkgRound1::begin(1, &ids, 2).unwrap();
+        let (_, package) = DkgRound1::begin(2, &ids, 2).unwrap();
+        participant.accept_broadcast(2, &package).unwrap();
+        assert!(matches!(
+            participant.accept_broadcast(2, &package),
+            Err(FrostProtocolError::DuplicateMessage)
+        ));
+    }
+
+    #[test]
+    fn dkg_refuses_to_advance_without_all_round_one_packages() {
+        let ids = [1_u16, 2, 3];
+        let (participant, _) = DkgRound1::begin(1, &ids, 2).unwrap();
+        assert!(matches!(
+            participant.into_round2(),
+            Err(FrostProtocolError::IncompleteRound { expected: 2, received: 0 })
+        ));
+    }
+}
