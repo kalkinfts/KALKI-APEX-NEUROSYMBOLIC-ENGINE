@@ -10,7 +10,7 @@ Isolated workspace so heavyweight RISC Zero guest/prover dependencies do not aff
 
 ## Build prerequisites
 
-Install the RISC Zero Rust and C++ toolchains using the official `rzup` setup instructions. Groth16 proving also requires the RISC Zero Groth16 proving assets/runtime. The isolated workspace is intentionally excluded from the main CI workspace because normal CI runners may not have those toolchains or proving assets.
+Install the RISC Zero Rust and C++ toolchains using the official `rzup` setup instructions. For local Groth16 compression, install the required component with `rzup install risc0-groth16` (RISC Zero documents this component as a prerequisite). The STARK-to-SNARK proving path may require an x86-64 host; use a dedicated prover host if the deployment target is ARM/mobile. The isolated workspace is intentionally excluded from the main CI workspace because normal CI runners may not have those toolchains or proving assets.
 
 From this directory:
 
@@ -23,6 +23,6 @@ Real proof generation is invoked through `kalki_zkvm_host::prove_batch`. Do not 
 
 ## Security boundary
 
-The guest proves deterministic batch processing for the exact guest image. The host must compare the verified journal with the proposal's epoch, previous root, input digest and transition version. Consensus independently decides ordering/finality. A zkVM receipt proves execution of the guest; it does not prove that the input data was truthful, that the proposer was authorized, or that BFT committed the batch.
+The guest proves deterministic batch processing for the exact guest image. The guest journal also binds chain ID, validator-set hash, block height and proposal nonce. The host computes SHA3-256 over the exact journal bytes as `public_inputs_hash`. The host must compare the verified journal with the proposal's chain/epoch/set, height/nonce, previous root, input digest and transition version. Consensus independently decides ordering/finality. A zkVM receipt proves execution of the guest; it does not prove that the input data was truthful, that the proposer was authorized, or that BFT committed the batch.
 
 This is a first host/guest integration draft. The generated method constants, toolchain compatibility and real Groth16 proving path must be confirmed by the isolated build before claiming the pipeline passes.
