@@ -351,7 +351,7 @@ fn merkle_root(hashes: Vec<[u8;32]>) -> [u8;32] {
     }
     let mut level: Vec<[u8;32]> = hashes.into_iter().map(merkle_leaf).collect();
     while level.len() > 1 {
-        let mut next = Vec::with_capacity((level.len()+1)/2);
+        let mut next = Vec::with_capacity(level.len().div_ceil(2));
         for pair in level.chunks(2) {
             let right = pair.get(1).copied().unwrap_or(pair[0]);
             next.push(merkle_parent(pair[0], right));
@@ -367,7 +367,7 @@ fn build_merkle_proof(hashes: &[[u8;32]], index: usize) -> ProvenanceMerkleProof
     while level.len() > 1 {
         let sibling_index = if cursor.is_multiple_of(2) { cursor + 1 } else { cursor - 1 };
         siblings.push(level.get(sibling_index).copied().unwrap_or(level[cursor]));
-        let mut next = Vec::with_capacity((level.len()+1)/2);
+        let mut next = Vec::with_capacity(level.len().div_ceil(2));
         for pair in level.chunks(2) {
             next.push(merkle_parent(pair[0], pair.get(1).copied().unwrap_or(pair[0])));
         }
