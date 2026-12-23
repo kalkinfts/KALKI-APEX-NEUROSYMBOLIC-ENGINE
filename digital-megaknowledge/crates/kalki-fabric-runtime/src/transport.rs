@@ -6,6 +6,7 @@ use quinn::{ClientConfig, Endpoint, ServerConfig, TransportConfig};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use crate::identity::{CertificateBinding, IdentityError, PeerKeyring, SignedFrame};
+use crate::rules::{PcasEngine, Proof, Rule};
 use crate::wal::FileWal;
 use std::{collections::BTreeSet, net::SocketAddr, sync::Arc};
 
@@ -208,7 +209,7 @@ pub fn verify_signed_frame(bytes: &[u8], keyring: &PeerKeyring) -> Result<Verifi
 
 /// Advance replay state only after a durable WAL record has been recovered or
 /// committed. Recovery uses this path after CRC32C validation.
-pub fn authenticate_signed_frame(bytes: &[u8], keyring: &mut PeerKeyring) -> Result<AuthenticatedFrame> {
+pub(crate) fn authenticate_signed_frame(bytes: &[u8], keyring: &mut PeerKeyring) -> Result<AuthenticatedFrame> {
     let frame = decode_signed_envelope(bytes)?;
     let digest = keyring.authenticate_frame(&frame)
         .map_err(|e: IdentityError| anyhow::anyhow!("application peer authentication failed: {e}"))?;
@@ -373,6 +374,50 @@ pub fn decode_authenticated_sync_frame(authenticated: &AuthenticatedFrame) -> Re
     Ok(frame)
 }
 
+/// Bounded, canonical proof-DAG payload carried inside a signed application frame.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProvenanceBatch {
+    pub protocol: u64,
+    pub proofs: Vec<Proof>,
+}
+
+impl ProvenanceBatch {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(self.protocol == crate::PROTOCOL_ID, "provenance protocol namespace mismatch");
+        ensure!(self.proofs.len() <= 4_096, "provenance proof count exceeds batch limit");
+        Ok(())
+    }
+}
+
+/// Import only from a frame returned by durable WAL commit/recovery. The
+/// Datalog engine independently verifies every signed EDB root and re-derives
+/// every positive IDB rule application before atomically mutating its state.
+pub fn apply_committed_provenance(
+    committed: &AuthenticatedFrame,
+    engine: &mut PcasEngine,
+    rules: &[Rule],
+) -> Result<usize> {
+    let batch: ProvenanceBatch = committed.decode_payload()?;
+    batch.validate()?;
+    engine.import_peer_proofs(batch.proofs, rules).map_err(|error|
+        anyhow::anyhow!("independent provenance verification rejected peer batch: {error}"))
+}
+
+/// End-to-end ingress: authenticated QUIC frame -> bounded receive -> durable
+/// WAL commit -> independent Datalog verification -> state transition.
+pub async fn receive_commit_and_apply_provenance(
+    connection: &quinn::Connection,
+    keyring: &mut PeerKeyring,
+    budget: &mut ReplicationBudget,
+    wal: &mut FileWal,
+    engine: &mut PcasEngine,
+    rules: &[Rule],
+) -> Result<(u64, usize)> {
+    let (offset, committed) = receive_and_commit(connection, keyring, budget, wal).await?;
+    let imported = apply_committed_provenance(&committed, engine, rules)?;
+    Ok((offset, imported))
+}
+
 /// Bounded deterministic inventory delta. This is a sorted digest-set protocol,
 /// not a Merkle Search Tree; it can be replaced by an authenticated MST later.
 pub fn missing_digests(
@@ -395,6 +440,40 @@ pub fn inventory_root(digests: &BTreeSet<[u8; 32]>) -> [u8; 32] {
 mod tests {
     use super::*;
     use crate::identity::{peer_node_id, HlcTimestamp};
+    #[test]
+    fn committed_provenance_batch_requires_signature_and_independent_rule_proof() {
+        use crate::identity::{FrameBody, PeerKeyring, SignedFrame, HlcTimestamp};
+        use crate::rules::{compile_rules, Fact, SignedBaseFact};
+        use ed25519_dalek::SigningKey;
+
+        let source_key = SigningKey::from_bytes(&[91; 32]);
+        let rules = compile_rules("path(X,Y) :- edge(X,Y).").unwrap();
+        let mut source = PcasEngine::default();
+        source.register_source_authority(source_key.verifying_key().to_bytes());
+        let base = SignedBaseFact::sign(Fact { predicate: "edge".into(), terms: vec!["a".into(), "b".into()] }, 1, &source_key);
+        source.insert_signed_base(base).unwrap();
+        source.evaluate(&rules, 8).unwrap();
+
+        let payload = postcard::to_allocvec(&ProvenanceBatch {
+            protocol: crate::PROTOCOL_ID, proofs: source.export_proofs(),
+        }).unwrap();
+        let peer_key = SigningKey::from_bytes(&[92; 32]);
+        let frame = SignedFrame::sign(FrameBody {
+            protocol: crate::PROTOCOL_ID, peer_id: 92, key_epoch: 1, nonce: 1,
+            timestamp: HlcTimestamp { wall_time_ms: 1, logical_counter: 0, node_id: crate::identity::peer_node_id(92) },
+            previous_digest: [0; 32], payload,
+        }, &peer_key).unwrap();
+        let bytes = encode_signed_frame(&frame).unwrap();
+        let mut keyring = PeerKeyring::default();
+        keyring.register_peer(92, 1, peer_key.verifying_key()).unwrap();
+        let committed = authenticate_signed_frame(&bytes, &mut keyring).unwrap();
+
+        let mut receiver = PcasEngine::default();
+        receiver.register_source_authority(source_key.verifying_key().to_bytes());
+        assert_eq!(apply_committed_provenance(&committed, &mut receiver, &rules).unwrap(), 2);
+        assert!(receiver.facts().iter().any(|fact| fact.predicate == "path"));
+    }
+
     #[test]
     fn sorted_inventory_delta_is_bounded_and_deterministic() {
         let a = [1_u8; 32]; let b = [2_u8; 32]; let c = [3_u8; 32];
