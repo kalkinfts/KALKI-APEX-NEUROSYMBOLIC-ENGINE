@@ -27,6 +27,7 @@ This document is the integration contract for the KALKI / INFINITY knowledge and
 ## State and proof rules
 
 - EDB facts require a trusted authority signature. IDB conclusions require locally verifiable rule derivations.
+- The public runtime API uses `rules::PcasEngine`; the older unsigned, unbounded demonstration evaluator was removed from the public crate and repository so callers cannot mistake it for the authenticated engine.
 - A peer signature authenticates an assertion; it does not prove that the assertion is true.
 - Semi-naive evaluation enforces a 100,000 join-match budget per evaluation, a 1,000,000 proof-record cap, bounded proof batches/depth and a caller-specified fixpoint-round budget. Evaluation runs against a private working copy and publishes state only after the complete bounded fixpoint succeeds. Wall-clock cancellation remains the caller/supervisor's responsibility.
 - Stratified negation requires authenticated non-membership evidence before exporting negative conclusions.
