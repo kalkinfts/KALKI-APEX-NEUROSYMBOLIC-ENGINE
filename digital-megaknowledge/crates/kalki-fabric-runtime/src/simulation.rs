@@ -76,10 +76,10 @@ pub fn run_fault_simulation(seed: u64, node_count: usize, tick_count: u64) -> Si
     for _ in 0..nodes {
         for source in 0..nodes {
             let snapshot = states[source].clone();
-            for target in 0..nodes {
+            for (target, target_state) in states.iter_mut().enumerate() {
                 if source == target { continue; }
                 for (actor, events) in &snapshot {
-                    let target_stream = states[target].entry(*actor).or_default();
+                    let target_stream = target_state.entry(*actor).or_default();
                     for (seq, digest) in events {
                         if *seq == target_stream.len() as u64 + 1 {
                             target_stream.insert(*seq, *digest);
