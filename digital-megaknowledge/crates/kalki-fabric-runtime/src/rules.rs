@@ -279,7 +279,8 @@ impl PcasEngine {
         let mut derived = 0;
         for stratum in 0..=max_stratum {
             let selected: Vec<&Rule> = rules.iter().filter(|r| r.stratum == stratum).collect();
-            let barrier = self.state_digest_below(stratum);
+            let has_negation = selected.iter().any(|rule| rule.body.iter().any(|literal| literal.negated));
+            let barrier = if has_negation { self.state_digest_below(stratum, rules) } else { [0; 32] };
             let mut delta: BTreeSet<Fact> = self.facts.keys().cloned().collect();
             // A per-stratum delta starts with all facts available to positive joins.
             let mut round = 0;
@@ -312,22 +313,35 @@ impl PcasEngine {
         Ok(derived)
     }
 
-    fn state_digest_below(&self, stratum: usize) -> [u8;32] {
+    fn state_digest_below(&self, stratum: usize, rules: &[Rule]) -> [u8;32] {
+        let predicate_strata: BTreeMap<&str, usize> = rules.iter()
+            .map(|rule| (rule.head.predicate.as_str(), rule.stratum)).collect();
         let mut h = blake3::Hasher::new();
-        h.update(b"KALKI-01101983-NEGATION-BARRIER-V1\0");
+        h.update(b"KALKI-01101983-NEGATION-BARRIER-V2\0");
+        h.update(&(stratum as u64).to_be_bytes());
         for (fact, hashes) in &self.facts {
+            // Predicates with no defining rule are extensional (stratum zero).
+            if predicate_strata.get(fact.predicate.as_str()).copied().unwrap_or(0) >= stratum {
+                continue;
+            }
             for hash in hashes {
                 if self.proofs.contains_key(hash) {
-                    h.update(&fact_digest(fact)); h.update(hash);
+                    h.update(&fact_digest(fact));
+                    h.update(hash);
                 }
             }
         }
-        h.update(&(stratum as u64).to_be_bytes());
         *h.finalize().as_bytes()
     }
     /// Verify a proof's content hash, parent chain and positive rule application.
     /// Rules with negation are deliberately rejected until authenticated
     /// non-membership witnesses are part of the proof format.
+    /// Compatibility alias for integrity-only verification; does not establish
+    /// that a Datalog rule was logically satisfied.
+    pub fn verify_proof(&self, hash: &[u8;32]) -> bool {
+        self.verify_integrity_chain(hash)
+    }
+
     pub fn verify_proof_with_rules(&self, hash: &[u8;32], rules: &[Rule]) -> bool {
         verify_semantic_proof(*hash, &self.proofs, rules, &self.trusted_authorities, &mut BTreeSet::new())
     }
@@ -352,7 +366,9 @@ impl PcasEngine {
 
     pub fn facts(&self) -> Vec<Fact> { self.facts.keys().cloned().collect() }
     pub fn proofs(&self) -> Vec<Proof> { self.proofs.values().cloned().collect() }
-    pub fn verify_proof(&self, hash: &[u8;32]) -> bool {
+    /// Verify only the stored hash/parent integrity chain. For logical validity,
+    /// callers must use verify_proof_with_rules with the authoritative rule set.
+    pub fn verify_integrity_chain(&self, hash: &[u8;32]) -> bool {
         self.verify_proof_inner(hash, &mut BTreeSet::new())
     }
     fn verify_proof_inner(&self, hash: &[u8;32], visiting: &mut BTreeSet<[u8;32]>) -> bool {
@@ -698,7 +714,8 @@ mod tests {
         assert!(e.facts().contains(&target));
         let proofs=e.proofs();
         let derived=proofs.iter().find(|p|p.fact==target).unwrap();
-        assert!(e.verify_proof(&derived.hash));
+        assert!(e.verify_integrity_chain(&derived.hash));
+        assert!(!e.verify_proof_with_rules(&derived.hash, &rules), "negation is not portable without a non-membership witness");
         let (mut e2, key2) = signed_engine(2);
         add_base(&mut e2, &key2, "connected", &["node-a","node-b"]);
         add_base(&mut e2, &key2, "infected", &["node-b"]);
