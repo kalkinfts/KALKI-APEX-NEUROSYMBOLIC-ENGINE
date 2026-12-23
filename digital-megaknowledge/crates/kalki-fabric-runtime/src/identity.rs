@@ -236,6 +236,17 @@ mod tests {
     }
 
     #[test]
+    fn rejects_valid_signature_with_wrong_predecessor_digest() {
+        let signing = key(10);
+        let mut ring = PeerKeyring::default();
+        ring.register_peer(42, 1, signing.verifying_key());
+        let first = SignedFrame::sign(body(1, 1), &signing).unwrap();
+        ring.authenticate_frame(&first).unwrap();
+        let second = SignedFrame::sign(body(1, 2), &signing).unwrap();
+        assert_eq!(ring.authenticate_frame(&second), Err(IdentityError::ChainMismatch));
+    }
+
+    #[test]
     fn rejects_unbounded_nonce_jump() {
         let signing = key(9);
         let mut ring = PeerKeyring::default();
