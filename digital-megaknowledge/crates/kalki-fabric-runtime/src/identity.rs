@@ -158,7 +158,7 @@ impl PeerKeyring {
             return Err(IdentityError::NonceWindowExceeded);
         }
         let old_key = peer.keys.get(&peer.active_epoch).ok_or(IdentityError::WrongEpoch)?;
-        let mut bytes = b"KALKI-01101983-KEY-ROTATION-V1\\0".to_vec();
+        let mut bytes = b"KALKI-01101983-KEY-ROTATION-V1\0".to_vec();
         bytes.extend_from_slice(&postcard::to_allocvec(b).map_err(|_| IdentityError::Encoding)?);
         let signature = Signature::from_slice(&rotation.signature).map_err(|_| IdentityError::BadSignature)?;
         old_key.verify(&bytes, &signature).map_err(|_| IdentityError::BadSignature)?;
