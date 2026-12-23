@@ -616,7 +616,6 @@ mod tests {
         use crate::identity::{CertificateBinding, PeerKeyring, SignedFrame};
         use ed25519_dalek::SigningKey;
         use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-        use rustls::RootCertStore;
         use std::time::Duration;
 
         let server_cert = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
@@ -625,11 +624,6 @@ mod tests {
         let client_der: CertificateDer<'static> = client_cert.cert.der().clone();
         let server_key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(server_cert.key_pair.serialize_der()));
         let client_key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(client_cert.key_pair.serialize_der()));
-
-        let mut server_roots = RootCertStore::empty();
-        server_roots.add(client_der.clone()).unwrap();
-        let mut client_roots = RootCertStore::empty();
-        client_roots.add(server_der.clone()).unwrap();
 
         let server_ep = server_endpoint(
             "127.0.0.1:0".parse().unwrap(), vec![server_der.clone()], server_key, client_der.clone(),
