@@ -2,9 +2,12 @@ use anyhow::{ensure, Context, Result};
 use kalki_risc0_methods::{KALKI_ZKVM_GUEST_ELF, KALKI_ZKVM_GUEST_ID};
 use kalki_zkvm_core::{BatchInput, BatchOutput, EPOCH_DST, MAX_FRAMES, TRANSITION_VERSION};
 use risc0_zkvm::{default_prover, ExecutorEnv, ProverOpts, Receipt, VerifierContext};
+use sha3::{Digest, Sha3_256};
 
 pub struct ProvedBatch {
     pub output: BatchOutput,
+    /// SHA3-256 of the exact public journal bytes; bind this into the proposal.
+    pub public_inputs_hash: [u8; 32],
     pub receipt: Receipt,
 }
 
@@ -41,5 +44,9 @@ pub fn prove_batch(input: &BatchInput) -> Result<ProvedBatch> {
     ensure!(output.proposal_nonce == input.proposal_nonce, "journal proposal nonce mismatch");
     ensure!(output.previous_state_root == input.previous_state_root, "journal predecessor root mismatch");
     ensure!(output.frame_count as usize == input.frames.len(), "journal frame count mismatch");
-    Ok(ProvedBatch { output, receipt })
+    let mut journal_hasher = Sha3_256::new();
+    journal_hasher.update(b\"KALKI-ZKVM-PUBLIC-JOURNAL-V1\\0\");
+    journal_hasher.update(&receipt.journal.bytes);
+    let public_inputs_hash: [u8; 32] = journal_hasher.finalize().into();
+    Ok(ProvedBatch { output, public_inputs_hash, receipt })
 }
