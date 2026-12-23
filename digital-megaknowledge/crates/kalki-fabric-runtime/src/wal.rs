@@ -283,8 +283,8 @@ impl FileWal {
         self.sync_all()?;
         let mut retained = Vec::new();
         for bytes in &self.live_frames {
-            let signed: SignedFrame = postcard::from_bytes(bytes).map_err(|e|
-                io::Error::new(io::ErrorKind::InvalidData, format!("invalid in-memory WAL envelope: {e}")))?;
+            let signed = decode_signed_envelope(bytes).map_err(|e|
+                io::Error::new(io::ErrorKind::InvalidData, format!("invalid or non-canonical in-memory WAL envelope: {e}")))?;
             let covered = snapshot.body.nonce_watermarks.get(&signed.body.peer_id).copied().unwrap_or(0);
             if signed.body.nonce > covered { retained.push(bytes.clone()); }
         }
