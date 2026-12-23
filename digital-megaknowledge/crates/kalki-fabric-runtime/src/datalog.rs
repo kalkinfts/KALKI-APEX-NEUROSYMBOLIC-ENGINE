@@ -110,7 +110,7 @@ fn join_body(
     }
 }
 
-impl PcasEngine {
+impl DatalogEngine {
     pub fn facts(&self) -> Vec<Atom> { self.facts.keys().cloned().collect() }
 
     pub fn proofs_for(&self, atom: &Atom) -> Vec<ProvenancedFact> {
