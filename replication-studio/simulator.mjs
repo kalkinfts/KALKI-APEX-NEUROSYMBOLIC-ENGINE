@@ -104,10 +104,11 @@ export function createSimulation({
       const previous = winners.get(event.key);
       if (!previous || compareEvents(previous, event) < 0) winners.set(event.key, event);
     }
-    const state = {};
-    for (const [key, event] of [...winners.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-      if (!event.tombstone) state[key] = { value: event.value, actorId: event.actorId, hlc: event.hlc };
-    }
+    const stateEntries = [...winners.entries()]
+      .filter(([, event]) => !event.tombstone)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([key, event]) => [key, { value: event.value, actorId: event.actorId, hlc: event.hlc }]);
+    const state = Object.fromEntries(stateEntries);
     node.state = state;
     node.stateRoot = simulationChecksum(stable(state));
   }
@@ -124,6 +125,12 @@ export function createSimulation({
     }
     const node = nodeById(nodeId);
     if (!node.online) throw new Error("Cannot write while node is offline");
+    let encodedValue;
+    try { encodedValue = JSON.stringify(value); }
+    catch { throw new TypeError("value must be JSON-serializable"); }
+    if (encodedValue === undefined || encodedValue.length > 12_000) {
+      throw new RangeError("value must serialize to at most 12000 characters");
+    }
     node.nextSequence += 1;
     logicalClock += 1;
     eventCounter += 1;
@@ -145,10 +152,18 @@ export function createSimulation({
 
   function setPartitions(groups) {
     if (!Array.isArray(groups)) throw new TypeError("groups must be an array");
+    const assigned = new Set();
     for (const node of nodes) node.partition = `isolated:${node.id}`;
     groups.forEach((group, groupIndex) => {
-      if (!Array.isArray(group)) throw new TypeError("each partition group must be an array");
-      for (const id of group) nodeById(id).partition = `partition:${groupIndex}`;
+      if (!Array.isArray(group) || group.length === 0) {
+        throw new TypeError("each partition group must be a non-empty array");
+      }
+      for (const id of group) {
+        nodeById(id);
+        if (assigned.has(id)) throw new TypeError(`Node assigned to multiple partitions: ${id}`);
+        assigned.add(id);
+        nodeById(id).partition = `partition:${groupIndex}`;
+      }
     });
   }
 
