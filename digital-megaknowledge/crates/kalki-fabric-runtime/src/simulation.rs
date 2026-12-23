@@ -40,7 +40,7 @@ pub fn run_datalog_partition_simulation(
     for index in 0..nodes {
         let mut engine = PcasEngine::default();
         for key in &keys { engine.register_source_authority(key.verifying_key().to_bytes()); }
-        let next = (index + 1) % nodes;
+        let next = index + 1;
         let base = Fact {
             predicate: "edge".into(),
             terms: vec![format!("n{index}"), format!("n{next}")],
