@@ -366,3 +366,6 @@ mod tests {
         assert_eq!(ledger.head().unwrap().sequence, 0);
     }
 }
+
+
+pub mod segmented_wal;
