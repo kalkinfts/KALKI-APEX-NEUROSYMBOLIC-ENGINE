@@ -390,7 +390,7 @@ pub fn verify_provenance_inclusion(
     let mut cursor = proof.leaf_index;
     let mut current = merkle_leaf(hash);
     for sibling in &proof.siblings {
-        current = if cursor % 2 == 0 { merkle_parent(current, *sibling) }
+        current = if cursor.is_multiple_of(2) { merkle_parent(current, *sibling) }
             else { merkle_parent(*sibling, current) };
         cursor /= 2;
     }
