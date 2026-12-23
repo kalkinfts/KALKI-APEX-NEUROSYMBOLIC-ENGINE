@@ -17,6 +17,65 @@ pub struct HlcTimestamp {
     pub node_id: [u8; 32],
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CertificateBinding {
+    pub peer_id: u64,
+    pub key_epoch: u64,
+    pub certificate_digest: [u8; 32],
+    pub signature: Vec<u8>,
+}
+
+impl CertificateBinding {
+    pub fn sign(
+        peer_id: u64,
+        key_epoch: u64,
+        leaf_certificate_der: &[u8],
+        signing_key: &SigningKey,
+    ) -> Self {
+        let certificate_digest = certificate_digest(leaf_certificate_der);
+        let message = certificate_binding_message(peer_id, key_epoch, certificate_digest);
+        Self {
+            peer_id,
+            key_epoch,
+            certificate_digest,
+            signature: signing_key.sign(&message).to_bytes().to_vec(),
+        }
+    }
+
+    pub fn verify(
+        &self,
+        expected_peer_id: u64,
+        expected_epoch: u64,
+        leaf_certificate_der: &[u8],
+        keyring: &PeerKeyring,
+    ) -> Result<(), IdentityError> {
+        if self.peer_id != expected_peer_id || self.key_epoch != expected_epoch
+            || self.certificate_digest != certificate_digest(leaf_certificate_der) {
+            return Err(IdentityError::CertificateMismatch);
+        }
+        let message = certificate_binding_message(
+            self.peer_id, self.key_epoch, self.certificate_digest,
+        );
+        keyring.verify_peer_signature(self.peer_id, self.key_epoch, &message, &self.signature)
+    }
+}
+
+fn certificate_digest(leaf_certificate_der: &[u8]) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"KALKI-01101983-X509-LEAF-DER-V1\0");
+    hasher.update(&(leaf_certificate_der.len() as u64).to_be_bytes());
+    hasher.update(leaf_certificate_der);
+    *hasher.finalize().as_bytes()
+}
+
+fn certificate_binding_message(peer_id: u64, epoch: u64, digest: [u8; 32]) -> Vec<u8> {
+    let mut message = b"KALKI-01101983-X509-ED25519-BINDING-V1\0".to_vec();
+    message.extend_from_slice(&peer_id.to_be_bytes());
+    message.extend_from_slice(&epoch.to_be_bytes());
+    message.extend_from_slice(&digest);
+    message
+}
+
 pub fn peer_node_id(peer_id: u64) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"KALKI-01101983-PEER-NODE-ID-V1\0");
@@ -154,7 +213,7 @@ pub fn decode_rotation_control(payload: &[u8]) -> Result<Option<SignedKeyRotatio
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IdentityError {
     UnknownPeer, WrongProtocol, WrongEpoch, BadSignature, Replay, InvalidRotation,
-    PayloadTooLarge, Encoding, NonceWindowExceeded, ChainMismatch, PeerLimitExceeded, PeerAlreadyRegistered, ClockRegression, ClockSkew, WrongNodeId,
+    PayloadTooLarge, Encoding, NonceWindowExceeded, ChainMismatch, PeerLimitExceeded, PeerAlreadyRegistered, ClockRegression, ClockSkew, WrongNodeId, CertificateMismatch,
 }
 impl std::fmt::Display for IdentityError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "{self:?}") }
@@ -282,6 +341,20 @@ impl PeerKeyring {
         Ok(())
     }
 
+    pub fn verify_peer_signature(
+        &self,
+        peer_id: u64,
+        epoch: u64,
+        message: &[u8],
+        signature_bytes: &[u8],
+    ) -> Result<(), IdentityError> {
+        let peer = self.peers.get(&peer_id).ok_or(IdentityError::UnknownPeer)?;
+        if peer.active_epoch != epoch { return Err(IdentityError::WrongEpoch); }
+        let key = peer.keys.get(&epoch).ok_or(IdentityError::WrongEpoch)?;
+        let signature = Signature::from_slice(signature_bytes).map_err(|_| IdentityError::BadSignature)?;
+        key.verify(message, &signature).map_err(|_| IdentityError::BadSignature)
+    }
+
     pub fn peer_epoch(&self, peer_id: u64) -> Option<u64> {
         self.peers.get(&peer_id).map(|p| p.active_epoch)
     }
@@ -322,6 +395,19 @@ mod tests {
         assert!(ring.authenticate_frame(&fresh).is_ok());
         let stale=SignedFrame::sign(body(1,7),&old).unwrap();
         assert_eq!(ring.authenticate_frame(&stale),Err(IdentityError::WrongEpoch));
+    }
+
+    #[test]
+    fn certificate_binding_pins_leaf_der_to_active_ed25519_peer_key() {
+        let signing = key(31);
+        let mut ring = PeerKeyring::default();
+        ring.register_peer(42, 1, signing.verifying_key()).unwrap();
+        let leaf_der = b"test-x509-leaf-certificate-der";
+        let binding = CertificateBinding::sign(42, 1, leaf_der, &signing);
+        assert!(binding.verify(42, 1, leaf_der, &ring).is_ok());
+        assert_eq!(binding.verify(42, 1, b"different-leaf", &ring), Err(IdentityError::CertificateMismatch));
+        assert_eq!(binding.verify(99, 1, leaf_der, &ring), Err(IdentityError::CertificateMismatch));
+        assert_eq!(binding.verify(42, 2, leaf_der, &ring), Err(IdentityError::CertificateMismatch));
     }
 
     #[test]
