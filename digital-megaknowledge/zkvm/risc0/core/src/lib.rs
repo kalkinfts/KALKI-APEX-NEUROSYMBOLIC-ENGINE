@@ -17,6 +17,10 @@ pub struct ObservationFrame {
 pub struct BatchInput {
     pub epoch_dst: u64,
     pub transition_version: u32,
+    pub chain_id: [u8; 32],
+    pub validator_set_hash: [u8; 32],
+    pub block_height: u64,
+    pub proposal_nonce: u64,
     pub previous_state_root: [u8; 32],
     pub frames: Vec<ObservationFrame>,
 }
@@ -25,6 +29,10 @@ pub struct BatchInput {
 pub struct BatchOutput {
     pub epoch_dst: u64,
     pub transition_version: u32,
+    pub chain_id: [u8; 32],
+    pub validator_set_hash: [u8; 32],
+    pub block_height: u64,
+    pub proposal_nonce: u64,
     pub previous_state_root: [u8; 32],
     pub input_digest: [u8; 32],
     pub new_state_root: [u8; 32],
