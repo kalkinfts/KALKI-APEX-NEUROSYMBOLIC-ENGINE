@@ -24,12 +24,15 @@ The new `kalki-hotstuff2` crate is an initial compilable protocol-kernel target.
 - distinct PREPARE and VOTE2 vote domains;
 - quorum-certificate verification with distinct signer counting;
 - a two-phase certificate binding VOTE2 to the PREPARE-QC digest;
-- timeout-certificate signature/quorum verification;
+- timeout-certificate signature/quorum verification restricted to epoch-view boundaries;
+- signed epoch-wish messages and an `EpochSyncCertificate` requiring 2f+1 distinct validator wishes at views divisible by f+1;
+- durable epoch-sync certificate WAL records, replay verification during recovery, and a pacemaker API that fsyncs the certificate before advancing;
+- protobuf messages and RPC declarations for epoch-wish submission and epoch-sync broadcast;
 - a bounded exponential timeout primitive;
 - append-only CRC-framed consensus WAL with fsync and partial-tail recovery;
 - tests for quorum arithmetic, duplicate signer rejection, tamper/domain rejection, two-phase certificate binding, and WAL recovery.
 
-This is not yet a complete HotStuff-2 implementation. In particular, the full HotStuff-2 status-certificate protocol, the f+1-view epoch pacemaker and timeout-wish coordination, complete view transition rules, a network reactor, validator-set reconfiguration, and independent multi-process fault testing remain open gates. The current generic timeout-certificate primitive is not a claim that the paper's complete pacemaker is implemented.
+This is not yet a complete HotStuff-2 implementation. The epoch-boundary wish quorum and durable certificate transition are implemented as a protocol primitive, but distributed wish fan-out/collection, leader relay among the t+1 epoch leaders, status-certificate collection and highest-lock reconciliation, responsive double-certificate fast-path integration, complete view transition rules, a network reactor, validator-set reconfiguration, and independent multi-process fault testing remain open gates. The implementation must not be represented as the complete paper pacemaker.
 
 ## Authentication and certificate representation
 
