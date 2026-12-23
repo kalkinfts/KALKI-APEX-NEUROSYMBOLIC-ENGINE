@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#090d16">
+  <meta name="description" content="UTOPIA3000 Replication Studio — deterministic multi-node replication and fault simulation.">
+  <title>UTOPIA3000 · Replication Studio</title>
+  <style>
+    :root{color-scheme:dark;--bg:#090d16;--panel:#111a29;--panel2:#172338;--line:#26364d;--ink:#eaf2ff;--muted:#93a5bf;--cyan:#4de3dc;--gold:#e9c36a;--red:#ff7777;--green:#72e0a2}
+    *{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 80% -20%,#18364b 0,transparent 42%),var(--bg);color:var(--ink);font:15px/1.5 Inter,ui-sans-serif,system-ui,sans-serif}
+    .shell{max-width:1240px;margin:auto;padding:26px 20px 56px}.top{display:flex;justify-content:space-between;align-items:center;gap:18px;flex-wrap:wrap;border-bottom:1px solid var(--line);padding-bottom:20px}
+    .eyebrow{font-size:11px;letter-spacing:.18em;color:var(--cyan);font-weight:800}.top h1{font-size:clamp(25px,4vw,40px);line-height:1.1;margin:7px 0}.sub{color:var(--muted);max-width:700px}
+    .pill{border:1px solid #3b6b70;color:var(--cyan);border-radius:99px;padding:7px 12px;font-size:12px;white-space:nowrap}
+    .notice{margin:18px 0;padding:12px 15px;border:1px solid #735e2f;background:#2b2414;color:#f0dca6;border-radius:12px;font-size:13px}
+    .layout{display:grid;grid-template-columns:330px minmax(0,1fr);gap:18px;margin-top:18px}.panel{background:linear-gradient(160deg,#142033,#0e1725);border:1px solid var(--line);border-radius:16px;padding:18px;box-shadow:0 16px 50px #0003}
+    h2{font-size:16px;margin:0 0 14px}label{display:block;font-size:12px;color:var(--muted);margin:12px 0 5px}input,select{width:100%;background:#0a1220;border:1px solid var(--line);border-radius:9px;padding:10px;color:var(--ink);font:inherit}
+    .grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}.buttons{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:14px}
+    button{border:1px solid #31515c;background:#17323d;color:var(--ink);border-radius:9px;padding:10px 12px;font:600 13px inherit;cursor:pointer;min-height:40px}
+    button:hover{border-color:var(--cyan);filter:brightness(1.12)}button.primary{background:linear-gradient(110deg,#176b70,#174b67);border-color:#3aa8a5}button.warn{background:#382426;border-color:#744248}button:focus-visible,input:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+    .metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}.metric{background:#0b1422;border:1px solid var(--line);border-radius:12px;padding:12px}.metric b{display:block;font-size:23px;line-height:1.2}.metric span{color:var(--muted);font-size:11px}
+    .section{margin-top:18px}.nodes{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px}.node{border:1px solid var(--line);border-radius:12px;padding:12px;background:#0b1422}.node-head{display:flex;justify-content:space-between;align-items:center}.node small{display:block;color:var(--muted);margin-top:5px}.dot{width:8px;height:8px;border-radius:50%;display:inline-block;background:var(--green);margin-right:6px}.dot.off{background:var(--red)}
+    .state{font:11px/1.5 ui-monospace,monospace;color:#b7c8df;overflow-wrap:anywhere;margin-top:9px}.log{height:180px;overflow:auto;background:#080f1a;border:1px solid var(--line);border-radius:10px;padding:12px;color:#b9cbe1;font:12px/1.7 ui-monospace,monospace;white-space:pre-wrap}
+    .foot{color:var(--muted);font-size:12px;margin-top:20px}.status{font-size:13px;color:var(--cyan);min-height:22px;margin-top:10px}
+    @media(max-width:850px){.layout{grid-template-columns:1fr}.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.shell{padding:18px 13px 40px}}
+  </style>
+</head>
+<body>
+<main class="shell">
+  <header class="top">
+    <div><div class="eyebrow">KALKI APEX · UTOPIA3000</div><h1>Replication Studio</h1><div class="sub">Explore bounded anti-entropy, replica convergence, partitions, crash recovery and adversarial events in a repeatable multi-node laboratory.</div></div>
+    <div class="pill">LOCAL BROWSER SIMULATION · NO SERVER REQUIRED</div>
+  </header>
+  <div class="notice"><strong>Simulation boundary:</strong> this app models replication behavior. Its checksum is not cryptographic, its signatures are not real, and it does not connect to the APEX QUIC transport or certify BFT security.</div>
+  <div class="layout">
+    <aside class="panel">
+      <h2>Experiment controls</h2>
+      <div class="grid2">
+        <div><label for="nodeCount">Nodes (2–16)</label><input id="nodeCount" type="number" min="2" max="16" value="5"></div>
+        <div><label for="seed">Deterministic seed</label><input id="seed" type="number" value="1983"></div>
+      </div>
+      <div class="grid2">
+        <div><label for="budget">Messages / peer / round</label><input id="budget" type="number" min="1" max="64" value="4"></div>
+        <div><label for="drop">Packet drop (%)</label><input id="drop" type="number" min="0" max="100" value="0"></div>
+      </div>
+      <label for="rounds">Rounds per run</label><input id="rounds" type="number" min="1" max="1000" value="8">
+      <div class="buttons">
+        <button id="create" class="primary">Create network</button>
+        <button id="run" class="primary">Run replication</button>
+        <button id="partition">Partition network</button>
+        <button id="heal">Heal partitions</button>
+        <button id="write">Write event</button>
+        <button id="crash">Crash / restart</button>
+        <button id="tamper" class="warn">Tamper last event</button>
+        <button id="equivocate" class="warn">Inject equivocation</button>
+        <button id="export">Export report</button>
+        <button id="reset">Reset experiment</button>
+      </div>
+      <div class="status" id="status" role="status" aria-live="polite">Ready. Create a network or run the default experiment.</div>
+    </aside>
+    <section>
+      <div class="panel">
+        <h2>Replication telemetry</h2>
+        <div class="metrics">
+          <div class="metric"><b id="mNodes">5</b><span>Configured nodes</span></div>
+          <div class="metric"><b id="mMessages">0</b><span>Messages delivered</span></div>
+          <div class="metric"><b id="mBytes">0 B</b><span>Payload bytes</span></div>
+          <div class="metric"><b id="mRounds">0</b><span>Simulation rounds</span></div>
+          <div class="metric"><b id="mDropped">0</b><span>Dropped messages</span></div>
+          <div class="metric"><b id="mRejected">0</b><span>Tamper / equivocation rejects</span></div>
+          <div class="metric"><b id="mBudget">0</b><span>Max messages / peer / round</span></div>
+          <div class="metric"><b id="mConverged">NO</b><span>Replica convergence</span></div>
+        </div>
+      </div>
+      <div class="panel section">
+        <h2>Node state</h2>
+        <div class="nodes" id="nodes"></div>
+      </div>
+      <div class="panel section">
+        <h2>Event log</h2>
+        <div class="log" id="log" aria-live="polite">[studio] deterministic simulation initialized</div>
+      </div>
+    </section>
+  </div>
+  <p class="foot">Reproducibility: identical inputs and actions with the same seed produce the same report. Convergence is checked over accepted event sets and derived state roots of online replicas. This is a protocol model, not a substitute for real multi-process QUIC integration, cryptographic verification, or hardware fault testing.</p>
+</main>
+<script type="module">
+import { createSimulation } from "./simulator.mjs";
+
+let sim;
+let lastEventId = null;
+let crashTarget = 1;
+const $ = (id) => document.getElementById(id);
+const logLines = [];
+function log(message) {
+  logLines.unshift(`[${new Date().toISOString().slice(11,19)}] ${message}`);
+  $("log").textContent = logLines.slice(0,80).join("\\n");
+}
+function announce(message) { $("status").textContent = message; log(message); }
+function create() {
+  sim = createSimulation({
+    nodeCount: Number($("nodeCount").value),
+    seed: Number($("seed").value),
+    maxMessagesPerPeerPerRound: Number($("budget").value),
+    dropRate: Number($("drop").value) / 100
+  });
+  lastEventId = null;
+  crashTarget = 1;
+  logLines.length = 0;
+  announce("Network created. All replicas begin from the same genesis state.");
+  render();
+}
+function render() {
+  if (!sim) return;
+  const report = sim.report();
+  const metrics = report.metrics;
+  $("mNodes").textContent = report.nodes.length;
+  $("mMessages").textContent = metrics.messages;
+  $("mBytes").textContent = metrics.bytes < 1024 ? `${metrics.bytes} B` : `${(metrics.bytes/1024).toFixed(1)} KB`;
+  $("mRounds").textContent = metrics.rounds;
+  $("mDropped").textContent = metrics.dropped;
+  $("mRejected").textContent = metrics.rejectedTampered + metrics.rejectedEquivocations;
+  $("mBudget").textContent = metrics.maxMessagesInAnyPeerRound;
+  $("mConverged").textContent = metrics.convergence ? "YES" : "NO";
+  $("mConverged").style.color = metrics.convergence ? "var(--green)" : "var(--gold)";
+  $("nodes").innerHTML = report.nodes.map((node) => {
+    const state = JSON.stringify(node.state);
+    return `<article class="node"><div class="node-head"><strong>${node.id}</strong><span><i class="dot ${node.online ? "" : "off"}"></i>${node.online ? "online" : "offline"}</span></div><small>Partition: ${node.partition}</small><small>Accepted events: ${node.acceptedEvents} · Quarantined: ${node.quarantinedEvents}</small><div class="state">Root: ${node.stateRoot}<br>State: ${escapeHtml(state)}</div></article>`;
+  }).join("");
+}
+function escapeHtml(value) { return value.replace(/[&<>"']/g, (char) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[char])); }
+function safe(action) { try { action(); render(); } catch (error) { announce(error.message); } }
+
+$("create").addEventListener("click", () => safe(create));
+$("reset").addEventListener("click", () => safe(create));
+$("run").addEventListener("click", () => safe(() => { const report = sim.run(Number($("rounds").value)); announce(`Completed ${report.rounds} total rounds. Converged: ${report.converged}.`); }));
+$("partition").addEventListener("click", () => safe(() => { const ids = sim.nodes().map((node) => node.id); const split = Math.ceil(ids.length/2); sim.setPartitions([ids.slice(0,split),ids.slice(split)]); announce("Network divided into two isolated partitions."); }));
+$("heal").addEventListener("click", () => safe(() => { sim.healPartitions(); announce("Partitions healed. Run replication to exchange missing events."); }));
+$("write").addEventListener("click", () => safe(() => { const node = sim.nodes().find((item) => item.online); if (!node) throw new Error("No online node available."); const event = sim.write(node.id, `demo.key.${sim.metrics().rounds}-${sim.metrics().messages}`, { sample: "signed-event-model", value: sim.metrics().messages + 1 }); lastEventId = event.eventId; announce(`Created event ${event.eventId} on ${node.id}.`); }));
+$("crash").addEventListener("click", () => safe(() => { const nodes = sim.nodes(); const target = nodes[crashTarget % nodes.length]; sim.setOnline(target.id, !target.online); announce(`${target.id} is now ${target.online ? "online" : "offline"}.`); crashTarget += 1; }));
+$("tamper").addEventListener("click", () => safe(() => { if (!lastEventId) throw new Error("Create a write event first."); sim.tamper(lastEventId); announce(`Event ${lastEventId} marked tampered and quarantined.`); }));
+$("equivocate").addEventListener("click", () => safe(() => { const event = lastEventId; if (!event) throw new Error("Create a write event first."); const split = event.lastIndexOf(":"); sim.injectEquivocation(event.slice(0,split), Number(event.slice(split+1)), "forged.key", "conflicting-value"); announce("Injected conflicting content for an existing actor sequence."); }));
+$("export").addEventListener("click", () => safe(() => { const data = JSON.stringify(sim.report(), null, 2); const url = URL.createObjectURL(new Blob([data], {type:"application/json"})); const link = document.createElement("a"); link.href=url; link.download="utopia3000-replication-report.json"; link.click(); URL.revokeObjectURL(url); announce("Reproducible simulation report exported."); }));
+create();
+</script>
+</body>
+</html>
