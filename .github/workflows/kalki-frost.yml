@@ -1,0 +1,37 @@
+name: KALKI FROST cryptographic conformance
+
+on:
+  pull_request:
+    paths:
+      - "digital-megaknowledge/Cargo.toml"
+      - "digital-megaknowledge/crates/kalki-frost/**"
+      - ".github/workflows/kalki-frost.yml"
+  push:
+    branches:
+      - "feat/kalki-hotstuff2-consensus-core"
+    paths:
+      - "digital-megaknowledge/Cargo.toml"
+      - "digital-megaknowledge/crates/kalki-frost/**"
+      - ".github/workflows/kalki-frost.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kalki-frost-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frost:
+    name: format and cryptographic conformance
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Check formatting
+        run: cargo fmt --manifest-path digital-megaknowledge/crates/kalki-frost/Cargo.toml -- --check
+      - name: Compile and run FROST conformance tests
+        run: cargo test --manifest-path digital-megaknowledge/crates/kalki-frost/Cargo.toml
