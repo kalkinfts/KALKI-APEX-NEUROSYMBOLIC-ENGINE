@@ -185,7 +185,7 @@ macro_rules! frame_payload_accessors {
 frame_payload_accessors!(VerifiedFrame);
 frame_payload_accessors!(AuthenticatedFrame);
 
-fn decode_signed_envelope(bytes: &[u8]) -> Result<SignedFrame> {
+pub(crate) fn decode_signed_envelope(bytes: &[u8]) -> Result<SignedFrame> {
     ensure!(bytes.len() <= MAX_SIGNED_FRAME_BYTES, "signed frame exceeds byte budget");
     let frame: SignedFrame = postcard::from_bytes(bytes).context("decode signed frame envelope")?;
     let canonical = postcard::to_allocvec(&frame).context("re-encode signed frame")?;
