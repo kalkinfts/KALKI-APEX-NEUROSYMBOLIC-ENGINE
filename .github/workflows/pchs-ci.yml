@@ -42,6 +42,9 @@ jobs:
         run: python zero_stub_gate.py
       - name: Workspace tests
         run: cargo test --workspace --all-targets
+      - name: Release causal runtime tests
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo test --release -p kalki-event-ledger -p kalki-datalog -p kalki-transport -p kalki-simulation
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Release CLI builds
