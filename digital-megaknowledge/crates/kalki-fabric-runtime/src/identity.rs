@@ -147,7 +147,7 @@ pub fn decode_rotation_control(payload: &[u8]) -> Result<Option<SignedKeyRotatio
     let encoded = &payload[ROTATION_CONTROL_PREFIX.len()..];
     let rotation: SignedKeyRotation = postcard::from_bytes(encoded).map_err(|_| IdentityError::Encoding)?;
     let canonical = postcard::to_allocvec(&rotation).map_err(|_| IdentityError::Encoding)?;
-    if canonical != encoded { return Err(IdentityError::Encoding); }
+    if canonical.as_slice() != encoded { return Err(IdentityError::Encoding); }
     Ok(Some(rotation))
 }
 
