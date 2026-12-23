@@ -446,16 +446,37 @@ impl HotStuff2Core {
                     let proof = proposal.high_double_certificate.as_ref().ok_or(ConsensusError::InvalidCertificate)?;
                     proof.verify(&core.validators)?;
                     let height = proof.prepare_qc.height;
+                    if height <= core.state.committed_height {
+                        if height == core.state.committed_height
+                            && proof.prepare_qc.block_hash == core.state.committed_hash {
+                            continue;
+                        }
+                        return Err(ConsensusError::InvalidCertificate);
+                    }
                     if height != core.state.committed_height + 1
                         || proof.prepare_qc.block_hash != proposal.parent_hash {
                         return Err(ConsensusError::InvalidCertificate);
                     }
                     core.state.committed_height = height;
                     core.state.committed_hash = proof.prepare_qc.block_hash;
+                    core.state.current_view = core.state.current_view.max(proposal.view);
                 }
             }
         }
         Ok(core)
+    }
+
+    pub fn advance_view(
+        &mut self,
+        certificate: &TimeoutCertificate,
+        wal: &mut ConsensusWal,
+    ) -> Result<(), ConsensusError> {
+        certificate.verify(&self.validators)?;
+        if certificate.target_view <= self.state.current_view { return Ok(()); }
+        wal.append(&WalRecord::ViewAdvanced(certificate.clone()))
+            .map_err(|e| ConsensusError::Wal(e.to_string()))?;
+        self.state.current_view = certificate.target_view;
+        Ok(())
     }
 
     pub fn vote_prepare(
@@ -564,6 +585,7 @@ impl HotStuff2Core {
             .map_err(|e| ConsensusError::Wal(e.to_string()))?;
         self.state.committed_height = height;
         self.state.committed_hash = proof.prepare_qc.block_hash;
+        self.state.current_view = self.state.current_view.max(proposal.view);
         Ok(())
     }
 }
