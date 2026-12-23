@@ -286,8 +286,9 @@ impl PcasEngine {
 
     fn rebuild_after_authority_change(&mut self) -> usize {
         let before = self.proofs.len();
+        let authorities = &self.trusted_authorities;
         self.proofs.retain(|_, proof| {
-            proof.base_record.as_ref().is_some_and(|record| record.verify(&self.trusted_authorities))
+            proof.base_record.as_ref().is_some_and(|record| record.verify(authorities))
         });
         self.facts.clear();
         for (hash, proof) in &self.proofs {
