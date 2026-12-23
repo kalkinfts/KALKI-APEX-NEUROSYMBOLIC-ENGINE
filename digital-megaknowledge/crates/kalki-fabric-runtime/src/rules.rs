@@ -17,6 +17,8 @@ const MAX_FACT_CANONICAL_BYTES: usize = 256 * 1024;
 const MAX_PEER_PROOFS: usize = 4_096;
 const MAX_PROOF_PARENTS: usize = 128;
 const MAX_PROOF_DEPTH: usize = 1_024;
+const MAX_STORED_PROOFS: usize = 1_000_000;
+const MAX_JOIN_MATCHES_PER_EVALUATION: usize = 100_000;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Term { Var(String), Const(String) }
@@ -304,6 +306,9 @@ impl PcasEngine {
         if !record.verify(&self.trusted_authorities) {
             return Err(CompileError::InvalidProof("base fact signature or source authority rejected".into()));
         }
+        if self.proofs.len() >= MAX_STORED_PROOFS {
+            return Err(CompileError::InvalidProof("stored proof capacity exhausted".into()));
+        }
         let hash = source_hash(&record);
         let fact = record.fact.clone();
         let proof = Proof { fact: fact.clone(), rule_id: None, parents: vec![], negation_barrier: None, base_record: Some(record), hash };
@@ -337,6 +342,9 @@ impl PcasEngine {
             if let Some(existing) = combined.get(&proof.hash) {
                 if existing != &proof { return Err(CompileError::InvalidProof("proof hash collision with differing content".into())); }
             } else { combined.insert(proof.hash, proof); }
+        }
+        if combined.len() > MAX_STORED_PROOFS {
+            return Err(CompileError::InvalidProof("stored proof capacity exceeded".into()));
         }
         let candidates: Vec<[u8; 32]> = combined.keys().copied()
             .filter(|hash| !self.proofs.contains_key(hash)).collect();
@@ -391,6 +399,7 @@ impl PcasEngine {
 
         let max_stratum = rules.iter().map(|rule| rule.stratum).max().unwrap_or(0);
         let mut derived = 0;
+        let mut remaining_matches = MAX_JOIN_MATCHES_PER_EVALUATION;
         for stratum in 0..=max_stratum {
             let selected: Vec<&Rule> = rules.iter().filter(|rule| rule.stratum == stratum).collect();
             if selected.is_empty() { continue; }
@@ -417,7 +426,13 @@ impl PcasEngine {
                     for delta_pos in positives {
                         let mut matches = JoinMatches::new();
                         let context = RuleJoinContext { rule, delta_pos, snapshot: &snapshot, delta: &delta };
-                        join(&context, 0, &mut BTreeMap::new(), &mut Vec::new(), &mut matches);
+                        if let Err(error) = join(
+                            &context, 0, &mut BTreeMap::new(), &mut Vec::new(),
+                            &mut matches, &mut remaining_matches,
+                        ) {
+                            self.pending_delta.extend(self.facts.keys().cloned());
+                            return Err(error);
+                        }
                         for (bindings, parents) in matches {
                             let Some(fact) = ground(&rule.head, &bindings) else { continue };
                             if !fact_within_bounds(&fact) {
@@ -425,6 +440,10 @@ impl PcasEngine {
                                 return Err(CompileError::InvalidRule(rule.id.clone()));
                             }
                             let hash = derived_hash(&rule.id, &fact, &parents, &rule_barrier);
+                            if !self.proofs.contains_key(&hash) && self.proofs.len() >= MAX_STORED_PROOFS {
+                                self.pending_delta.extend(self.facts.keys().cloned());
+                                return Err(CompileError::InvalidRule("stored proof capacity exhausted".into()));
+                            }
                             if self.facts.entry(fact.clone()).or_default().insert(hash) {
                                 self.proofs.insert(hash, Proof { fact: fact.clone(), rule_id: Some(rule.id.clone()),
                                     parents, negation_barrier: stored_barrier, base_record: None, hash });
@@ -605,16 +624,23 @@ fn join(
     env: &mut RuleBindings,
     parents: &mut RuleParents,
     output: &mut JoinMatches,
-) {
+    remaining_matches: &mut usize,
+) -> Result<(), CompileError> {
     if position == context.rule.body.len() {
+        if *remaining_matches == 0 {
+            return Err(CompileError::InvalidRule("join match budget exhausted".into()));
+        }
+        *remaining_matches -= 1;
         output.push((env.clone(), parents.clone()));
-        return;
+        return Ok(());
     }
     let literal = &context.rule.body[position];
     if literal.negated {
         let found = context.snapshot.keys().any(|fact| unify(&literal.atom, fact, env).is_some());
-        if !found { join(context, position + 1, env, parents, output); }
-        return;
+        if !found {
+            join(context, position + 1, env, parents, output, remaining_matches)?;
+        }
+        return Ok(());
     }
     for (fact, proofs) in context.snapshot {
         if position == context.delta_pos && !context.delta.contains(fact) { continue; }
@@ -622,11 +648,13 @@ fn join(
             for proof in proofs {
                 parents.push(*proof);
                 let mut branch_env = next_env.clone();
-                join(context, position + 1, &mut branch_env, parents, output);
+                let result = join(context, position + 1, &mut branch_env, parents, output, remaining_matches);
                 parents.pop();
+                result?;
             }
         }
     }
+    Ok(())
 }
 
 fn verify_semantic_proof(
