@@ -128,7 +128,7 @@ mod tests {
         drop(wal);
         let original = std::fs::metadata(&path).unwrap().len();
         OpenOptions::new().append(true).open(&path).unwrap().write_all(&[0, 0, 0]).unwrap();
-        let mut wal = ConsensusWal::open(&path).unwrap();
+        let wal = ConsensusWal::open(&path).unwrap();
         assert_eq!(wal.offset(), original);
         drop(wal);
         let mut bytes = std::fs::read(&path).unwrap();
