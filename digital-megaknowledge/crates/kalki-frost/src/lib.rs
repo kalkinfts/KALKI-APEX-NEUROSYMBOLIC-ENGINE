@@ -167,7 +167,7 @@ pub struct OneShotSigningNonce(frost::round1::SigningNonces);
 pub fn begin_signing(key_package: &KeyPackage)
     -> Result<(OneShotSigningNonce, Vec<u8>), FrostProtocolError>
 {
-    let mut rng = rand::rngs::OsRng;
+    let mut rng = OsRng;
     let (nonces, commitments) = frost::round1::commit(key_package.signing_share(), &mut rng);
     let encoded = commitments.serialize()
         .map_err(|e| FrostProtocolError::Serialization(e.to_string()))?;
