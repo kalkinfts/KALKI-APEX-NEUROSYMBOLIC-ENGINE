@@ -84,13 +84,14 @@ impl std::fmt::Display for IdentityError {
 }
 impl std::error::Error for IdentityError {}
 
+#[derive(Clone)]
 struct PeerKeys {
     active_epoch: u64,
     keys: BTreeMap<u64, VerifyingKey>,
     last_nonce: u64,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct PeerKeyring { peers: BTreeMap<u64, PeerKeys> }
 
 impl PeerKeyring {
@@ -102,14 +103,19 @@ impl PeerKeyring {
 
     /// Authenticate, authorize by registered peer key, then atomically advance
     /// the peer's monotonic nonce watermark. Call before WAL deserialization/append.
-    pub fn authenticate_frame(&mut self, frame: &SignedFrame) -> Result<[u8; 32], IdentityError> {
-        let peer = self.peers.get_mut(&frame.body.peer_id).ok_or(IdentityError::UnknownPeer)?;
+    pub fn validate_frame(&self, frame: &SignedFrame) -> Result<(), IdentityError> {
+        let peer = self.peers.get(&frame.body.peer_id).ok_or(IdentityError::UnknownPeer)?;
         if frame.body.protocol != crate::PROTOCOL_ID { return Err(IdentityError::WrongProtocol); }
         if frame.body.key_epoch != peer.active_epoch { return Err(IdentityError::WrongEpoch); }
         if frame.body.nonce <= peer.last_nonce { return Err(IdentityError::Replay); }
         let key = peer.keys.get(&peer.active_epoch).ok_or(IdentityError::WrongEpoch)?;
-        frame.verify_signature(key)?;
+        frame.verify_signature(key)
+    }
+
+    pub fn authenticate_frame(&mut self, frame: &SignedFrame) -> Result<[u8; 32], IdentityError> {
+        self.validate_frame(frame)?;
         let digest = frame.digest()?;
+        let peer = self.peers.get_mut(&frame.body.peer_id).ok_or(IdentityError::UnknownPeer)?;
         peer.last_nonce = frame.body.nonce;
         Ok(digest)
     }
