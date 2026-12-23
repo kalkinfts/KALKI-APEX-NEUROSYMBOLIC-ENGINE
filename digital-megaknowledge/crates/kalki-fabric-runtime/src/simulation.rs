@@ -216,6 +216,8 @@ fn state_root(state: &BTreeMap<u32, BTreeMap<u64, [u8; 32]>>) -> [u8; 32] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::identity::{peer_node_id, FrameBody, HlcTimestamp, PeerKeyring, SignedFrame};
+    use rand::seq::SliceRandom;
     #[test]
     fn signed_datalog_partition_simulation_converges_after_heal() {
         let first = run_datalog_partition_simulation(1983, 5, 120).unwrap();
@@ -226,6 +228,77 @@ mod tests {
         assert!(first.duplicated_batches > 0);
         assert!(first.replay_batches > 0);
         assert!(first.proof_count > 5);
+    }
+
+    #[test]
+    fn seeded_signed_frame_replay_and_reorder_burst_recovers_without_fork() {
+        let signing = SigningKey::from_bytes(&[55; 32]);
+        let mut previous_digest = [0; 32];
+        let mut frames = Vec::new();
+        for nonce in 1..=64_u64 {
+            let frame = SignedFrame::sign(FrameBody {
+                protocol: crate::PROTOCOL_ID,
+                peer_id: 7,
+                key_epoch: 1,
+                nonce,
+                timestamp: HlcTimestamp {
+                    wall_time_ms: nonce,
+                    logical_counter: 0,
+                    node_id: peer_node_id(7),
+                },
+                previous_digest,
+                payload: nonce.to_be_bytes().to_vec(),
+            }, &signing).unwrap();
+            previous_digest = frame.digest().unwrap();
+            frames.push(frame);
+        }
+
+        let mut rng = ChaCha8Rng::seed_from_u64(0x0110_1983);
+        let mut delivery_order = frames.clone();
+        delivery_order.shuffle(&mut rng);
+        let mut keyring = PeerKeyring::default();
+        keyring.register_peer(7, 1, signing.verifying_key()).unwrap();
+        let mut accepted_before_heal = 0;
+        let mut dropped = 0;
+        let mut rejected_out_of_order = 0;
+        let mut duplicate_rejections = 0;
+
+        for frame in &delivery_order {
+            if rng.gen_ratio(1, 5) {
+                dropped += 1;
+                continue;
+            }
+            if keyring.authenticate_frame(frame).is_ok() {
+                accepted_before_heal += 1;
+            } else {
+                rejected_out_of_order += 1;
+            }
+            if rng.gen_ratio(1, 4) && keyring.authenticate_frame(frame).is_err() {
+                duplicate_rejections += 1;
+            }
+        }
+
+        // Anti-entropy repair replays the authenticated sequence in order.
+        let mut accepted_during_heal = 0;
+        for frame in &frames {
+            if keyring.authenticate_frame(frame).is_ok() {
+                accepted_during_heal += 1;
+            }
+        }
+        assert_eq!(accepted_before_heal + accepted_during_heal, frames.len());
+        assert!(dropped > 0);
+        assert!(rejected_out_of_order > 0);
+        assert!(duplicate_rejections > 0);
+
+        // Every old frame is now rejected as a replay; the final digest chain
+        // remains at the last sequentially committed frame.
+        let mut replay_rejections = 0;
+        for frame in &frames {
+            if keyring.authenticate_frame(frame).is_err() {
+                replay_rejections += 1;
+            }
+        }
+        assert_eq!(replay_rejections, frames.len());
     }
 
     #[test]
