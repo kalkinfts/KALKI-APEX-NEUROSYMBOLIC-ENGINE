@@ -89,7 +89,7 @@ pub async fn connect_authenticated_peer(
     expected_epoch: u64,
     keyring: &PeerKeyring,
 ) -> Result<quinn::Connection> {
-    let connection = connect_peer(endpoint, address, server_name).await?;
+    let connection = connect_peer(endpoint, address, server_name, expected_peer_id, keyring).await?;
     authenticate_quic_peer(&connection, local_binding, expected_peer_id, expected_epoch, keyring).await?;
     Ok(connection)
 }
