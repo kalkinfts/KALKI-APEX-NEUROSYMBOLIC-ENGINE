@@ -489,8 +489,11 @@ pub fn apply_committed_provenance(
 ) -> Result<usize> {
     let batch: ProvenanceBatch = committed.decode_payload()?;
     batch.validate()?;
-    engine.import_peer_proofs(batch.proofs, rules).map_err(|error|
-        anyhow::anyhow!("independent provenance verification rejected peer batch: {error}"))
+    let imported = engine.import_peer_proofs(batch.proofs, rules).map_err(|error|
+        anyhow::anyhow!("independent provenance verification rejected peer batch: {error}"))?;
+    let derived = engine.evaluate(rules, 1_024)
+        .map_err(|error| anyhow::anyhow!("local Datalog transition failed after proof import: {error}"))?;
+    Ok(imported + derived)
 }
 
 /// Validate the complete proof DAG first, persist the accepted records to the
