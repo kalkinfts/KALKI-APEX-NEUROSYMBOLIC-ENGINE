@@ -43,7 +43,7 @@ pub fn run_datalog_partition_simulation(
         let next = index + 1;
         let base = Fact {
             predicate: "edge".into(),
-            terms: vec![format!("n{index}"), format!("n{next}")],
+            terms: vec![format!("n{index}").into(), format!("n{next}").into()],
         };
         engine.insert_signed_base(SignedBaseFact::sign(base, 1, &keys[index]))?;
         engine.evaluate(&rules, 64)?;
