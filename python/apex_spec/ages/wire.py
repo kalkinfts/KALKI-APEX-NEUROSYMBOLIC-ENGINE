@@ -136,6 +136,20 @@ def encode_air_packet(packet: AirPacket, key: bytes) -> bytes:
         index_bytes.extend(_encode_uvarint(index if position == 0 else index - previous))
         previous = index
 
+    # Do not expand incompressible index streams: v1's fixed-width form remains
+    # the canonical fallback when varints are not strictly smaller.
+    if len(index_bytes) >= indices.size * 4:
+        legacy_header = _HEADER.pack(
+            _MAGIC, _LEGACY_VERSION, packet.step, packet.dimension,
+            indices.size, float(packet.residual_norm),
+        )
+        legacy_body = (
+            legacy_header
+            + np.asarray(indices, dtype="<u4").tobytes()
+            + encoded_values.tobytes()
+        )
+        return legacy_body + hmac.new(key, legacy_body, hashlib.sha256).digest()
+
     header = _HEADER.pack(_MAGIC, _VERSION, packet.step, packet.dimension, indices.size, float(packet.residual_norm))
     body = header + bytes(index_bytes) + sorted_values.tobytes()
     return body + hmac.new(key, body, hashlib.sha256).digest()
