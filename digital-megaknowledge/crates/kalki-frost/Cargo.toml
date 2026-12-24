@@ -8,6 +8,10 @@ license.workspace = true
 frost-ristretto255 = "3.0.0"
 rand_core = { version = "0.6.4", features = ["getrandom"] }
 thiserror = "2"
+redb.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
 
 [lints]
 workspace = true
