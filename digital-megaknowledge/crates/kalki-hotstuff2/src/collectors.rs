@@ -1,4 +1,140 @@
-//! Test-first quorum collectors for HotStuff-2 pacemaker messages.
+//! Bounded, deterministic quorum collectors for the HotStuff-2 pacemaker.
+use crate::{
+    ConsensusError, EpochSyncCertificate, EpochWish, TimeoutCertificate, TimeoutVote, ValidatorSet,
+};
+use std::collections::BTreeMap;
+
+fn validate_target(validators: &ValidatorSet, target_view: u64) -> Result<(), ConsensusError> {
+    if target_view == 0 || !target_view.is_multiple_of((validators.f() + 1) as u64) {
+        return Err(ConsensusError::InvalidCertificate);
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug)]
+pub struct EpochSyncCollector {
+    chain_id: [u8; 32],
+    validator_set_hash: [u8; 32],
+    epoch: u64,
+    target_view: u64,
+    quorum: usize,
+    wishes: BTreeMap<u32, EpochWish>,
+}
+
+impl EpochSyncCollector {
+    pub fn new(validators: &ValidatorSet, target_view: u64) -> Result<Self, ConsensusError> {
+        validate_target(validators, target_view)?;
+        Ok(Self {
+            chain_id: validators.chain_id,
+            validator_set_hash: validators.validator_set_hash(),
+            epoch: validators.epoch,
+            target_view,
+            quorum: validators.quorum(),
+            wishes: BTreeMap::new(),
+        })
+    }
+
+    pub fn add_wish(
+        &mut self,
+        wish: EpochWish,
+        validators: &ValidatorSet,
+    ) -> Result<Option<EpochSyncCertificate>, ConsensusError> {
+        if self.chain_id != validators.chain_id
+            || self.validator_set_hash != validators.validator_set_hash()
+            || self.epoch != validators.epoch
+            || wish.target_view != self.target_view
+        {
+            return Err(ConsensusError::WrongDomain);
+        }
+        wish.verify(validators)?;
+        if self.wishes.contains_key(&wish.validator_id) {
+            return Err(ConsensusError::InvalidCertificate);
+        }
+        if self.wishes.len() >= self.quorum {
+            return Ok(None);
+        }
+        self.wishes.insert(wish.validator_id, wish);
+        if self.wishes.len() != self.quorum {
+            return Ok(None);
+        }
+        let certificate = EpochSyncCertificate {
+            chain_id: self.chain_id,
+            validator_set_hash: self.validator_set_hash,
+            epoch: self.epoch,
+            target_view: self.target_view,
+            wishes: self.wishes.values().cloned().collect(),
+        };
+        certificate.verify(validators)?;
+        Ok(Some(certificate))
+    }
+
+    pub fn collected(&self) -> usize {
+        self.wishes.len()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct TimeoutCollector {
+    chain_id: [u8; 32],
+    validator_set_hash: [u8; 32],
+    epoch: u64,
+    target_view: u64,
+    quorum: usize,
+    votes: BTreeMap<u32, TimeoutVote>,
+}
+
+impl TimeoutCollector {
+    pub fn new(validators: &ValidatorSet, target_view: u64) -> Result<Self, ConsensusError> {
+        validate_target(validators, target_view)?;
+        Ok(Self {
+            chain_id: validators.chain_id,
+            validator_set_hash: validators.validator_set_hash(),
+            epoch: validators.epoch,
+            target_view,
+            quorum: validators.quorum(),
+            votes: BTreeMap::new(),
+        })
+    }
+
+    pub fn add_vote(
+        &mut self,
+        vote: TimeoutVote,
+        validators: &ValidatorSet,
+    ) -> Result<Option<TimeoutCertificate>, ConsensusError> {
+        if self.chain_id != validators.chain_id
+            || self.validator_set_hash != validators.validator_set_hash()
+            || self.epoch != validators.epoch
+            || vote.target_view != self.target_view
+        {
+            return Err(ConsensusError::WrongDomain);
+        }
+        vote.verify(validators)?;
+        if self.votes.contains_key(&vote.validator_id) {
+            return Err(ConsensusError::InvalidCertificate);
+        }
+        if self.votes.len() >= self.quorum {
+            return Ok(None);
+        }
+        self.votes.insert(vote.validator_id, vote);
+        if self.votes.len() != self.quorum {
+            return Ok(None);
+        }
+        let certificate = TimeoutCertificate {
+            chain_id: self.chain_id,
+            validator_set_hash: self.validator_set_hash,
+            epoch: self.epoch,
+            target_view: self.target_view,
+            votes: self.votes.values().cloned().collect(),
+        };
+        certificate.verify(validators)?;
+        Ok(Some(certificate))
+    }
+
+    pub fn collected(&self) -> usize {
+        self.votes.len()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::{
