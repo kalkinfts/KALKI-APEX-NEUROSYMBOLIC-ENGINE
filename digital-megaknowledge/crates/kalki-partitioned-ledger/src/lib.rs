@@ -21,8 +21,8 @@ const ROOT_DOMAIN: &[u8] = b"KALKI-01101983-PARTITIONED-ROOT-V1\0";
 const MAX_ACTOR_BYTES: usize = 256;
 const MAX_PAYLOAD_BYTES: usize = 1024 * 1024;
 const MAX_REPLAY_EVENTS: u64 = 100_000;
-const KNOWLEDGE_EVENT_VERSION: u16 = 1;
-const KNOWLEDGE_STATE_DOMAIN: &[u8] = b"KALKI-01101983-DATALOG-PARTITION-STATE-V1\0";
+const KNOWLEDGE_EVENT_VERSION: u16 = 2;
+const KNOWLEDGE_STATE_DOMAIN: &[u8] = b"KALKI-01101983-DATALOG-PARTITION-STATE-V2\0";
 
 const EVENTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("actor_events_v1");
 const HEADS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("actor_heads_v1");
@@ -496,6 +496,7 @@ mod knowledge_partition_tests {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 struct KnowledgeEvent {
     version: u16,
+    rules_digest: [u8; 32],
     fact: Fact,
 }
 
@@ -537,7 +538,7 @@ impl KnowledgePartition {
         let head = ledger.head(&actor)?;
         if head.sequence > 0 {
             for event in ledger.read_range(&actor, 1, head.sequence)? {
-                let fact = decode_knowledge_event(&event.payload)?;
+                let fact = decode_knowledge_event(&event.payload, &rules_digest)?;
                 engine.insert_base_fact(fact);
                 engine.run_fixpoint(max_rounds)
                     .map_err(|error| anyhow!("Datalog replay failed: {error:?}"))?;
@@ -552,7 +553,7 @@ impl KnowledgePartition {
         candidate.insert_base_fact(fact.clone());
         candidate.run_fixpoint(self.max_rounds)
             .map_err(|error| anyhow!("Datalog evaluation rejected event: {error:?}"))?;
-        let event = KnowledgeEvent { version: KNOWLEDGE_EVENT_VERSION, fact };
+        let event = KnowledgeEvent { version: KNOWLEDGE_EVENT_VERSION, rules_digest: self.rules_digest, fact };
         let payload_size = bincode::serialized_size(&event)?;
         ensure!(payload_size <= MAX_PAYLOAD_BYTES as u64, "serialized knowledge event exceeds payload limit");
         let payload = bincode::serialize(&event)?;
@@ -571,7 +572,7 @@ impl KnowledgePartition {
         }
         let expected_sequence = current.sequence.checked_add(1).context("actor sequence exhausted")?;
         event.verify(self.ledger.epoch, expected_sequence, &current.digest)?;
-        let fact = decode_knowledge_event(&event.payload)?;
+        let fact = decode_knowledge_event(&event.payload, &self.rules_digest)?;
         let mut candidate = self.engine.clone();
         candidate.insert_base_fact(fact);
         candidate.run_fixpoint(self.max_rounds)
@@ -609,10 +610,11 @@ impl KnowledgePartition {
     }
 }
 
-fn decode_knowledge_event(payload: &[u8]) -> Result<Fact> {
+fn decode_knowledge_event(payload: &[u8], expected_rules_digest: &[u8; 32]) -> Result<Fact> {
     let event: KnowledgeEvent = bincode::deserialize(payload)
         .context("decode durable Datalog knowledge event")?;
     ensure!(event.version == KNOWLEDGE_EVENT_VERSION, "unsupported knowledge event version");
+    ensure!(&event.rules_digest == expected_rules_digest, "knowledge event ruleset digest mismatch");
     Ok(event.fact)
 }
 
