@@ -144,7 +144,7 @@ impl Pacemaker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{EpochWish, HotStuff2Core, LockState, TimeoutVote, WalRecord};
+    use crate::{EpochWish, HotStuff2Core, LockState, TimeoutVote, ValidatorSet, WalRecord};
     use ed25519_dalek::SigningKey;
     use std::{collections::BTreeMap, fs};
     use tempfile::tempdir;
