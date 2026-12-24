@@ -8,6 +8,8 @@ license.workspace = true
 kalki-datalog = { path = "../kalki-datalog" }
 kalki-event-ledger = { path = "../kalki-event-ledger" }
 kalki-transport = { path = "../kalki-transport" }
+kalki-partitioned-ledger = { path = "../kalki-partitioned-ledger" }
+bincode.workspace = true
 ed25519-dalek.workspace = true
 rand = "0.8"
 rand_chacha = "0.3"
