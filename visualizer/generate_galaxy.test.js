@@ -22,3 +22,16 @@ test("deduplicates refs and produces stable output", () => {
   assert.equal(renderGalaxy([a, b]), renderGalaxy([b, a]));
   assert.equal((renderGalaxy([a, a]).match(/class="branch-node"/g) || []).length, 1);
 });
+
+test("keeps all eighteen branch labels inside a separate readable legend", () => {
+  const branches = Array.from({ length: 18 }, (_, index) => ({
+    name: "feature/branch-" + String(index).padStart(2, "0"),
+    hash: String(index).padStart(40, "a")
+  }));
+  const svg = renderGalaxy(branches);
+  assert.match(svg, /viewBox="0 0 1280 760"/);
+  assert.equal((svg.match(/class="branch-node"/g) || []).length, 18);
+  assert.equal((svg.match(/class="branch-legend-item"/g) || []).length, 18);
+  assert.match(svg, /feature\/branch-17/);
+  assert.match(svg, /non-overlapping legend/);
+});

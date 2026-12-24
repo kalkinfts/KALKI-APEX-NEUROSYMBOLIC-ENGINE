@@ -8,6 +8,7 @@ license.workspace = true
 anyhow.workspace = true
 bincode.workspace = true
 blake3.workspace = true
+crc32c = "0.6"
 redb.workspace = true
 serde = { workspace = true, features = ["derive"] }
 

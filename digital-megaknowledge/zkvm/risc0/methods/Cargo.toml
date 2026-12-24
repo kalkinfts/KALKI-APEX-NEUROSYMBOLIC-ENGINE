@@ -1,0 +1,12 @@
+[package]
+name = "kalki-risc0-methods"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "build.rs"
+
+[build-dependencies]
+risc0-build = "3.0.8"
+
+[package.metadata.risc0]
+methods = ["guest"]

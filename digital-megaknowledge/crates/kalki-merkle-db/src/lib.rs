@@ -1,3 +1,6 @@
+pub mod mmr;
+pub mod sparse;
+
 use anyhow::{Context, Result};
 use redb::{Database, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};

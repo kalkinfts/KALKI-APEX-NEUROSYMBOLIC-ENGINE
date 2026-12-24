@@ -16,8 +16,10 @@ def test_wire_round_trip_preserves_packet():
     decoded = decode_air_packet(encoded, b"0123456789abcdef-secret")
     assert decoded.step == packet.step
     assert decoded.dimension == packet.dimension
-    np.testing.assert_array_equal(decoded.indices, packet.indices)
-    np.testing.assert_array_equal(decoded.values, packet.values)
+    np.testing.assert_array_equal(decoded.indices, np.sort(packet.indices))
+    np.testing.assert_array_equal(
+        decoded.values, packet.values[np.argsort(packet.indices, kind="stable")]
+    )
 
 
 def test_wire_rejects_wrong_authentication_key():
@@ -68,3 +70,70 @@ def test_wire_rejects_values_not_representable_as_float16():
     invalid = replace(packet, values=np.full(packet.values.shape, 1e10, dtype=np.float64))
     with pytest.raises(ValueError, match="float16"):
         encode_air_packet(invalid, b"0123456789abcdef-secret")
+
+
+def test_compact_wire_delta_codes_indices_and_reorders_values_together():
+    engine = AirFountainEngine(1_000_000, density=0.000006)
+    gradient = np.zeros(1_000_000, dtype=np.float32)
+    gradient[[3, 4, 5, 1000, 1001, 900000]] = [1, -2, 3, 4, -5, 6]
+    packet = engine.compress(gradient, 99)
+    key = b"0123456789abcdef-secret"
+    encoded = encode_air_packet(packet, key)
+    decoded = decode_air_packet(encoded, key)
+    np.testing.assert_array_equal(engine.decompress(decoded), engine.decompress(packet))
+    # Six delta-coded indices plus six float16 values are materially smaller
+    # than six uint32 indices plus six float16 values.
+    assert len(encoded) < 24 + packet.indices.size * 6 + 32
+
+
+def test_compact_wire_rejects_noncanonical_varint():
+    import hashlib
+    import hmac
+    from apex_spec.ages.wire import _HEADER
+
+    key = b"0123456789abcdef-secret"
+    encoded = encode_air_packet(make_packet(), key)
+    body = bytearray(encoded[:-32])
+    body[_HEADER.size:_HEADER.size + 1] = bytes([body[_HEADER.size] | 0x80, 0])
+    malformed = bytes(body) + hmac.new(key, body, hashlib.sha256).digest()
+    with pytest.raises(ValueError, match="canonical"):
+        decode_air_packet(malformed, key)
+
+
+def test_legacy_v1_wire_frames_remain_decodable():
+    import hashlib
+    import hmac
+    from apex_spec.ages.wire import _HEADER
+
+    key = b"0123456789abcdef-secret"
+    packet = make_packet()
+    body = _HEADER.pack(
+        b"AGES", 1, packet.step, packet.dimension,
+        packet.indices.size, float(packet.residual_norm),
+    )
+    body += np.asarray(packet.indices, dtype="<u4").tobytes()
+    body += np.asarray(packet.values, dtype="<f2").tobytes()
+    encoded = body + hmac.new(key, body, hashlib.sha256).digest()
+    decoded = decode_air_packet(encoded, key)
+    np.testing.assert_array_equal(decoded.indices, packet.indices)
+    np.testing.assert_array_equal(decoded.values, packet.values)
+
+
+def test_encoder_falls_back_when_delta_varints_expand_indices():
+    from dataclasses import replace
+    from apex_spec.ages.wire import _HEADER
+
+    packet = make_packet()
+    packet = replace(
+        packet,
+        dimension=4_000_000_000,
+        indices=np.array([0, 1_000_000_000, 2_000_000_000, 3_000_000_000], dtype=np.int64),
+        values=np.array([1.0, -1.0, 0.5, -0.5], dtype=np.float16),
+    )
+    encoded = encode_air_packet(packet, b"0123456789abcdef-secret")
+    assert _HEADER.unpack_from(encoded)[1] == 1
+    decoded = decode_air_packet(
+        encoded, b"0123456789abcdef-secret", max_dimension=4_000_000_000
+    )
+    np.testing.assert_array_equal(decoded.indices, packet.indices)
+    np.testing.assert_array_equal(decoded.values, packet.values)

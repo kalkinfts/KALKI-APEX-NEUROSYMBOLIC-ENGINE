@@ -1,0 +1,9 @@
+[package]
+name = "kalki-zkvm-guest"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+risc0-zkvm = { version = "3.2.0", default-features = false, features = ["std"] }
+kalki-zkvm-core = { path = "../../core" }
+sha3 = "0.10"

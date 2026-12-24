@@ -1,0 +1,24 @@
+[package]
+name = "kalki-transport"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+blake3.workspace = true
+ed25519-dalek.workspace = true
+postcard = { version = "1.0", features = ["alloc", "use-std"] }
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
+redb.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["std", "aws_lc_rs"] }
+rustls-pemfile = "2"
+serde.workspace = true
+tokio = { workspace = true, features = ["net", "io-util"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile = "3.14"
+rcgen = "0.13.2"

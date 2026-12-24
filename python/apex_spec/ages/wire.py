@@ -15,7 +15,8 @@ from .air import AirPacket
 
 _HEADER = struct.Struct("<4sBQIId")
 _MAGIC = b"AGES"
-_VERSION = 1
+_VERSION = 2
+_LEGACY_VERSION = 1
 _TAG_BYTES = hashlib.sha256().digest_size
 _MIN_KEY_BYTES = 16
 _DEFAULT_MAX_BYTES = 64 * 1024 * 1024
@@ -57,13 +58,50 @@ class ReplayGuard:
         return True
 
 
+
+def _encode_uvarint(value: int) -> bytes:
+    """Encode a non-negative integer using canonical unsigned LEB128."""
+    if value < 0:
+        raise ValueError("varint value must be non-negative")
+    out = bytearray()
+    while value >= 0x80:
+        out.append((value & 0x7F) | 0x80)
+        value >>= 7
+    out.append(value)
+    return bytes(out)
+
+
+def _decode_uvarint(data: bytes, offset: int, *, maximum: int) -> tuple[int, int]:
+    """Decode one canonical, bounded unsigned LEB128 integer."""
+    value = 0
+    shift = 0
+    start = offset
+    while offset < len(data) and shift <= 63:
+        byte = data[offset]
+        offset += 1
+        value |= (byte & 0x7F) << shift
+        if not byte & 0x80:
+            if value > maximum:
+                raise ValueError("compressed index exceeds configured range")
+            if data[start:offset] != _encode_uvarint(value):
+                raise ValueError("non-canonical compressed index")
+            return value, offset
+        shift += 7
+    raise ValueError("truncated or overflowing compressed index")
+
+
 def _validate_key(key: bytes) -> None:
     if not isinstance(key, bytes) or len(key) < _MIN_KEY_BYTES:
         raise ValueError("authentication key must be bytes with at least 16 bytes")
 
 
+
 def encode_air_packet(packet: AirPacket, key: bytes) -> bytes:
-    """Serialize a packet as header + uint32 indices + float16 values + HMAC tag."""
+    """Encode canonical v2 sparse data with sorted, delta-coded indices.
+
+    Sparse index order is semantically irrelevant. Indices are sorted and values
+    are permuted together, then index deltas use canonical unsigned LEB128.
+    """
     _validate_key(key)
     if packet.step < 0 or packet.step > 0xFFFFFFFFFFFFFFFF:
         raise ValueError("step is outside the uint64 range")
@@ -89,20 +127,40 @@ def encode_air_packet(packet: AirPacket, key: bytes) -> bytes:
         raise ValueError(
             "values and residual norm must be finite; residual norm must be non-negative"
         )
-    if packet.step < 0:
-        raise ValueError("step must be non-negative")
-
     with np.errstate(over="ignore", invalid="ignore"):
         encoded_values = np.asarray(values, dtype="<f2")
     if not np.isfinite(encoded_values).all():
         raise ValueError("values must be representable as finite float16 numbers")
+
+    order = np.argsort(indices, kind="stable")
+    sorted_indices = indices[order].astype(np.uint64, copy=False)
+    sorted_values = encoded_values[order]
+    index_bytes = bytearray()
+    previous = 0
+    for position, raw_index in enumerate(sorted_indices):
+        index = int(raw_index)
+        index_bytes.extend(_encode_uvarint(index if position == 0 else index - previous))
+        previous = index
+
+    # Do not expand incompressible index streams: v1's fixed-width form remains
+    # the canonical fallback when varints are not strictly smaller.
+    if len(index_bytes) >= indices.size * 4:
+        legacy_header = _HEADER.pack(
+            _MAGIC, _LEGACY_VERSION, packet.step, packet.dimension,
+            indices.size, float(packet.residual_norm),
+        )
+        legacy_body = (
+            legacy_header
+            + np.asarray(indices, dtype="<u4").tobytes()
+            + encoded_values.tobytes()
+        )
+        return legacy_body + hmac.new(key, legacy_body, hashlib.sha256).digest()
+
     header = _HEADER.pack(
         _MAGIC, _VERSION, packet.step, packet.dimension,
         indices.size, float(packet.residual_norm),
     )
-    index_bytes = np.asarray(indices, dtype="<u4").tobytes()
-    value_bytes = encoded_values.tobytes()
-    body = header + index_bytes + value_bytes
+    body = header + bytes(index_bytes) + sorted_values.tobytes()
     return body + hmac.new(key, body, hashlib.sha256).digest()
 
 
@@ -133,23 +191,40 @@ def decode_air_packet(
         raise ValueError("packet authentication failed")
 
     magic, version, step, dimension, count, residual_norm = _HEADER.unpack_from(body)
-    if magic != _MAGIC or version != _VERSION:
+    if magic != _MAGIC or version not in (_LEGACY_VERSION, _VERSION):
         raise ValueError("unsupported packet magic or version")
     if dimension == 0 or dimension > max_dimension:
         raise ValueError("packet dimension exceeds configured limit")
     if count > dimension:
         raise ValueError("sparse element count exceeds dimension")
-    expected_length = _HEADER.size + count * (4 + 2)
-    if len(body) != expected_length:
-        raise ValueError("invalid packet length")
     if not np.isfinite(residual_norm) or residual_norm < 0:
         raise ValueError("invalid residual norm")
 
-    index_start = _HEADER.size
-    indices = np.frombuffer(
-        body, dtype="<u4", count=count, offset=index_start,
-    ).astype(np.int64, copy=True)
-    value_start = index_start + count * 4
+    if version == _LEGACY_VERSION:
+        expected_length = _HEADER.size + count * (4 + 2)
+        if len(body) != expected_length:
+            raise ValueError("invalid packet length")
+        index_start = _HEADER.size
+        indices = np.frombuffer(
+            body, dtype="<u4", count=count, offset=index_start,
+        ).astype(np.int64, copy=True)
+        value_start = index_start + count * 4
+    else:
+        decoded = []
+        offset = _HEADER.size
+        previous = 0
+        for position in range(count):
+            delta, offset = _decode_uvarint(body, offset, maximum=dimension - 1)
+            index = delta if position == 0 else previous + delta
+            if index >= dimension or (position > 0 and index <= previous):
+                raise ValueError("compressed indices are not strictly increasing")
+            decoded.append(index)
+            previous = index
+        if len(body) != offset + count * 2:
+            raise ValueError("invalid packet length")
+        indices = np.asarray(decoded, dtype=np.int64)
+        value_start = offset
+
     values = np.frombuffer(
         body, dtype="<f2", count=count, offset=value_start,
     ).astype(np.float16, copy=True)

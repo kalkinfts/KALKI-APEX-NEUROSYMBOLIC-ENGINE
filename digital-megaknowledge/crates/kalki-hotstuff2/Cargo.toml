@@ -1,0 +1,19 @@
+[package]
+name = "kalki-hotstuff2"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+blake3.workspace = true
+ed25519-dalek.workspace = true
+serde.workspace = true
+postcard = { version = "1.0", features = ["alloc"] }
+thiserror = "2"
+crc32c = "0.6"
+
+[dev-dependencies]
+tempfile = "3.14"
+
+[lints]
+workspace = true
