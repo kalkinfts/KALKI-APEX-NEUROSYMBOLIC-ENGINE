@@ -16,7 +16,7 @@ const REPLAY_TABLE:TableDefinition<&str,&[u8]>=TableDefinition::new("kalki_trans
 const REPLAY_META_TABLE:TableDefinition<&str,&[u8]>=TableDefinition::new("kalki_transport_meta_v1");
 const ACTIVE_EPOCH_KEY:&str="active_epoch_v1";
 const TRUST_REGISTRY_KEY:&str="trust_registry_digest_v1";
-const TRUST_REGISTRY_DOMAIN:&[u8]=b"KALKI-TRANSPORT-TRUST-REGISTRY-V1\\0";
+const TRUST_REGISTRY_DOMAIN:&[u8]=b"KALKI-TRANSPORT-TRUST-REGISTRY-V1\0";
 const REPLAY_WINDOW_BITS:usize=256;
 
 #[derive(Debug,Clone)]
