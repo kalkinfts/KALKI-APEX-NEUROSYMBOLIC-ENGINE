@@ -561,6 +561,13 @@ impl HotStuff2Core {
                 return Err(ConsensusError::InvalidPhase);
             }
         }
+        if let (Some(high), Some(locked)) = (&state.high_qc, &state.locked_qc) {
+            if high.view < locked.view
+                || (high.view == locked.view && high.block_hash != locked.block_hash)
+            {
+                return Err(ConsensusError::InvalidCertificate);
+            }
+        }
         Ok(Self {
             validator_id,
             validators,
