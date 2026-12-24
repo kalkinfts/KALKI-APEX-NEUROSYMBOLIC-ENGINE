@@ -22,7 +22,7 @@ const MAX_ACTOR_BYTES: usize = 256;
 const MAX_PAYLOAD_BYTES: usize = 1024 * 1024;
 const MAX_REPLAY_EVENTS: u64 = 100_000;
 const KNOWLEDGE_EVENT_VERSION: u16 = 1;
-const KNOWLEDGE_STATE_DOMAIN: &[u8] = b"KALKI-01101983-DATALOG-PARTITION-STATE-V1\\0";
+const KNOWLEDGE_STATE_DOMAIN: &[u8] = b"KALKI-01101983-DATALOG-PARTITION-STATE-V1\0";
 
 const EVENTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("actor_events_v1");
 const HEADS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("actor_heads_v1");
@@ -467,9 +467,10 @@ mod knowledge_partition_tests {
         let mut target = KnowledgePartition::open(&target_path, 5, "edge-mu", edge_rules(), 128).unwrap();
         let invalid = source.append("edge-mu", b"not-a-knowledge-event").unwrap();
         let before = target.head().unwrap();
+        let before_root = target.state_root();
         assert!(target.apply_remote(&invalid).is_err());
         assert_eq!(target.head().unwrap(), before);
-        assert_eq!(target.state_root(), DatalogEngine::new().state_root());
+        assert_eq!(target.state_root(), before_root);
     }
 
     #[test]
@@ -524,7 +525,7 @@ impl KnowledgePartition {
         rules.sort_by_key(|rule| rule.id);
         let rules_bytes = bincode::serialize(&rules)?;
         let mut rules_hasher = blake3::Hasher::new();
-        rules_hasher.update(b"KALKI-01101983-DATALOG-RULESET-V1\\0");
+        rules_hasher.update(b"KALKI-01101983-DATALOG-RULESET-V1\0");
         rules_hasher.update(&rules_bytes);
         let rules_digest = *rules_hasher.finalize().as_bytes();
 
