@@ -1,12 +1,13 @@
 //! Deterministic stratified semi-naive Datalog evaluator.
 use blake3::Hasher;
 use std::collections::{BTreeMap, BTreeSet};
+use serde::{Deserialize, Serialize};
 const FACT_DOMAIN: &[u8] = b"KALKI-DATALOG-FACT-V1\0";
 const STATE_DOMAIN: &[u8] = b"KALKI-DATALOG-STATE-V1\0";
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Term { Int(i64), Bytes(Vec<u8>), Symbol(u64) }
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Fact { pub predicate: u64, pub terms: Vec<Term> }
 impl Fact {
     pub fn digest(&self) -> [u8; 32] {
@@ -20,13 +21,13 @@ impl Fact {
         *h.finalize().as_bytes()
     }
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum PatternTerm { Const(Term), Var(u32) }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Atom { pub predicate: u64, pub terms: Vec<PatternTerm> }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Literal { Positive(Atom), Negative(Atom) }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Rule { pub id: u32, pub head: Atom, pub body: Vec<Literal> }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DatalogError { DuplicateRule(u32), UnsafeRule(u32), UnstratifiableNegation, IterationLimit }
