@@ -5,7 +5,7 @@ use crate::{
 };
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 
-const STATUS_DOMAIN: &[u8] = b"KALKI-HOTSTUFF2-STATUS-V1\\0";
+const STATUS_DOMAIN: &[u8] = b"KALKI-HOTSTUFF2-STATUS-V1\0";
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct StatusReport {
