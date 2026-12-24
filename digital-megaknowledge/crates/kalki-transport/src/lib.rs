@@ -462,6 +462,7 @@ mod peer_binding_regression_tests {
 #[cfg(test)]
 mod durable_epoch_rotation_regression_tests {
     use super::*;
+    use tempfile::tempdir;
 
     fn signing(seed: u8) -> SigningKey {
         SigningKey::from_bytes(&[seed; 32])
