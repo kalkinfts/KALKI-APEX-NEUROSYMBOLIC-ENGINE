@@ -10,6 +10,7 @@
 mod wal;
 pub mod pacemaker;
 pub mod status;
+pub mod collectors;
 
 pub use wal::{ConsensusWal, WalRecord};
 
@@ -356,6 +357,22 @@ impl TimeoutVote {
             signature: key.sign(&message).to_bytes().to_vec()
         }
     }
+
+    pub fn verify(&self, validators: &ValidatorSet) -> Result<(), ConsensusError> {
+        if self.chain_id != validators.chain_id
+            || self.validator_set_hash != validators.validator_set_hash()
+            || self.epoch != validators.epoch
+            || self.target_view == 0
+            || !self.target_view.is_multiple_of((validators.f() + 1) as u64)
+        {
+            return Err(ConsensusError::WrongDomain);
+        }
+        let key_bytes = validators.members.get(&self.validator_id).ok_or(ConsensusError::UnknownValidator)?;
+        let key = VerifyingKey::from_bytes(key_bytes).map_err(|_| ConsensusError::InvalidValidatorSet)?;
+        let signature = Signature::from_slice(&self.signature).map_err(|_| ConsensusError::InvalidSignature)?;
+        key.verify(&timeout_message(self.chain_id, self.validator_set_hash, self.epoch, self.target_view), &signature)
+            .map_err(|_| ConsensusError::InvalidSignature)
+    }
 }
 
 fn timeout_message(chain_id: [u8; 32], validator_set_hash: [u8; 32], epoch: u64, view: u64) -> Vec<u8> {
@@ -380,30 +397,28 @@ pub struct TimeoutCertificate {
 impl TimeoutCertificate {
     pub fn verify(&self, validators: &ValidatorSet) -> Result<(), ConsensusError> {
         if self.epoch != validators.epoch || self.chain_id != validators.chain_id
-            || self.validator_set_hash != validators.validator_set_hash() || self.target_view == 0
+            || self.validator_set_hash != validators.validator_set_hash()
+            || self.target_view == 0
             || !self.target_view.is_multiple_of((validators.f() + 1) as u64)
-            || self.votes.len() > MAX_VOTES_PER_CERTIFICATE {
+            || self.votes.len() > MAX_VOTES_PER_CERTIFICATE
+        {
             return Err(ConsensusError::InvalidCertificate);
+        }
+        if self.votes.len() < validators.quorum() {
+            return Err(ConsensusError::InsufficientQuorum);
         }
         let mut seen = BTreeSet::new();
         let mut previous_id = None;
         for vote in &self.votes {
-            if vote.chain_id != self.chain_id || vote.validator_set_hash != self.validator_set_hash
-                || vote.epoch != self.epoch || vote.target_view != self.target_view
-                || !seen.insert(vote.validator_id) {
-                return Err(ConsensusError::InvalidCertificate);
-            }
-            if previous_id.is_some_and(|previous| previous >= vote.validator_id) {
+            if vote.target_view != self.target_view
+                || !seen.insert(vote.validator_id)
+                || previous_id.is_some_and(|previous| previous >= vote.validator_id)
+            {
                 return Err(ConsensusError::InvalidCertificate);
             }
             previous_id = Some(vote.validator_id);
-            let key_bytes = validators.members.get(&vote.validator_id).ok_or(ConsensusError::UnknownValidator)?;
-            let key = VerifyingKey::from_bytes(key_bytes).map_err(|_| ConsensusError::InvalidValidatorSet)?;
-            let sig = Signature::from_slice(&vote.signature).map_err(|_| ConsensusError::InvalidSignature)?;
-            key.verify(&timeout_message(self.chain_id, self.validator_set_hash, self.epoch, self.target_view), &sig)
-                .map_err(|_| ConsensusError::InvalidSignature)?;
+            vote.verify(validators)?;
         }
-        if seen.len() < validators.quorum() { return Err(ConsensusError::InsufficientQuorum); }
         Ok(())
     }
 }
@@ -439,6 +454,28 @@ impl EpochWish {
             signature: key.sign(&message).to_bytes().to_vec(),
         }
     }
+
+    pub fn verify(&self, validators: &ValidatorSet) -> Result<(), ConsensusError> {
+        if self.chain_id != validators.chain_id
+            || self.validator_set_hash != validators.validator_set_hash()
+            || self.epoch != validators.epoch
+            || self.target_view == 0
+            || !self.target_view.is_multiple_of((validators.f() + 1) as u64)
+        {
+            return Err(ConsensusError::WrongDomain);
+        }
+        let key_bytes = validators.members.get(&self.validator_id).ok_or(ConsensusError::UnknownValidator)?;
+        let key = VerifyingKey::from_bytes(key_bytes).map_err(|_| ConsensusError::InvalidValidatorSet)?;
+        let mut message = EPOCH_WISH_DOMAIN.to_vec();
+        message.extend_from_slice(&EPOCH_DST.to_be_bytes());
+        message.extend_from_slice(&self.chain_id);
+        message.extend_from_slice(&self.validator_set_hash);
+        message.extend_from_slice(&self.epoch.to_be_bytes());
+        message.extend_from_slice(&self.target_view.to_be_bytes());
+        message.extend_from_slice(&self.validator_id.to_be_bytes());
+        let signature = Signature::from_slice(&self.signature).map_err(|_| ConsensusError::InvalidSignature)?;
+        key.verify(&message, &signature).map_err(|_| ConsensusError::InvalidSignature)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -453,12 +490,11 @@ pub struct EpochSyncCertificate {
 impl EpochSyncCertificate {
     /// Verifies 2f+1 distinct signed wishes for an (f+1)-view epoch boundary.
     pub fn verify(&self, validators: &ValidatorSet) -> Result<(), ConsensusError> {
-        let epoch_len = validators.f() + 1;
         if self.chain_id != validators.chain_id
             || self.validator_set_hash != validators.validator_set_hash()
             || self.epoch != validators.epoch
             || self.target_view == 0
-            || !self.target_view.is_multiple_of(epoch_len as u64)
+            || !self.target_view.is_multiple_of((validators.f() + 1) as u64)
             || self.wishes.len() > MAX_VOTES_PER_CERTIFICATE
         {
             return Err(ConsensusError::InvalidCertificate);
@@ -469,34 +505,14 @@ impl EpochSyncCertificate {
         let mut seen = BTreeSet::new();
         let mut previous_id = None;
         for wish in &self.wishes {
-            if wish.chain_id != self.chain_id
-                || wish.validator_set_hash != self.validator_set_hash
-                || wish.epoch != self.epoch
-                || wish.target_view != self.target_view
+            if wish.target_view != self.target_view
                 || !seen.insert(wish.validator_id)
                 || previous_id.is_some_and(|previous| previous >= wish.validator_id)
             {
                 return Err(ConsensusError::InvalidCertificate);
             }
             previous_id = Some(wish.validator_id);
-            let key_bytes = validators.members.get(&wish.validator_id)
-                .ok_or(ConsensusError::UnknownValidator)?;
-            let key = VerifyingKey::from_bytes(key_bytes)
-                .map_err(|_| ConsensusError::InvalidValidatorSet)?;
-            let mut message = EPOCH_WISH_DOMAIN.to_vec();
-            message.extend_from_slice(&EPOCH_DST.to_be_bytes());
-            message.extend_from_slice(&self.chain_id);
-            message.extend_from_slice(&self.validator_set_hash);
-            message.extend_from_slice(&self.epoch.to_be_bytes());
-            message.extend_from_slice(&self.target_view.to_be_bytes());
-            message.extend_from_slice(&wish.validator_id.to_be_bytes());
-            let signature = Signature::from_slice(&wish.signature)
-                .map_err(|_| ConsensusError::InvalidSignature)?;
-            key.verify(&message, &signature)
-                .map_err(|_| ConsensusError::InvalidSignature)?;
-        }
-        if seen.len() < validators.quorum() {
-            return Err(ConsensusError::InsufficientQuorum);
+            wish.verify(validators)?;
         }
         Ok(())
     }
