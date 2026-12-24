@@ -64,7 +64,8 @@ impl Pacemaker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::TimeoutVote;
+    use crate::collectors::{EpochSyncCollector, TimeoutCollector};
+    use crate::{EpochWish, HotStuff2Core, LockState, TimeoutVote};
     use ed25519_dalek::SigningKey;
     use std::{collections::BTreeMap, fs};
     use tempfile::tempdir;
@@ -85,4 +86,65 @@ mod tests {
         drop(wal);
         assert!(!fs::read(path).unwrap().is_empty());
     }
+    #[test]
+    fn epoch_wish_collection_advances_core_and_pacemaker_after_wal() {
+        let keys: Vec<_> = (1..=4).map(|i| SigningKey::from_bytes(&[i; 32])).collect();
+        let members = keys.iter().enumerate().map(|(i, k)| (i as u32, k.verifying_key().to_bytes())).collect::<BTreeMap<_, _>>();
+        let validators = ValidatorSet::new([42; 32], 1, members).unwrap();
+        let mut core = HotStuff2Core::new(0, validators.clone(), LockState::default()).unwrap();
+        let mut pacemaker = Pacemaker::new(1, 100, 10_000).unwrap();
+        let mut collector = pacemaker.begin_epoch_sync(&core, 2).unwrap();
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("epoch-sync.wal");
+        let mut wal = ConsensusWal::open(&path).unwrap();
+
+        for id in 0..2 {
+            let wish = EpochWish::sign(&validators, 2, id, &keys[id as usize]);
+            assert!(pacemaker.collect_epoch_wish(&mut collector, wish, &mut core, &mut wal).unwrap().is_none());
+        }
+        let wish = EpochWish::sign(&validators, 2, 2, &keys[2]);
+        let certificate = pacemaker.collect_epoch_wish(&mut collector, wish, &mut core, &mut wal).unwrap().unwrap();
+        certificate.verify(&validators).unwrap();
+        assert_eq!(pacemaker.current_view(), 2);
+        assert_eq!(core.state.current_view, 2);
+        let records = ConsensusWal::recover_records(&path).unwrap();
+        assert!(matches!(records.as_slice(), [WalRecord::EpochSynchronized(_)]));
+    }
+
+    #[test]
+    fn timeout_vote_collection_advances_core_and_pacemaker_after_wal() {
+        let keys: Vec<_> = (1..=4).map(|i| SigningKey::from_bytes(&[i; 32])).collect();
+        let members = keys.iter().enumerate().map(|(i, k)| (i as u32, k.verifying_key().to_bytes())).collect::<BTreeMap<_, _>>();
+        let validators = ValidatorSet::new([42; 32], 1, members).unwrap();
+        let mut core = HotStuff2Core::new(0, validators.clone(), LockState::default()).unwrap();
+        let mut pacemaker = Pacemaker::new(1, 100, 10_000).unwrap();
+        let mut collector = pacemaker.begin_timeout_collection(&core, 2).unwrap();
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("timeout.wal");
+        let mut wal = ConsensusWal::open(&path).unwrap();
+
+        for id in 0..2 {
+            let vote = TimeoutVote::sign(&validators, 2, id, &keys[id as usize]);
+            assert!(pacemaker.collect_timeout_vote(&mut collector, vote, &mut core, &mut wal).unwrap().is_none());
+        }
+        let vote = TimeoutVote::sign(&validators, 2, 2, &keys[2]);
+        let certificate = pacemaker.collect_timeout_vote(&mut collector, vote, &mut core, &mut wal).unwrap().unwrap();
+        certificate.verify(&validators).unwrap();
+        assert_eq!(pacemaker.current_view(), 2);
+        assert_eq!(core.state.current_view, 2);
+        let records = ConsensusWal::recover_records(&path).unwrap();
+        assert!(matches!(records.as_slice(), [WalRecord::ViewAdvanced(_)]));
+    }
+
+    #[test]
+    fn pacemaker_refuses_to_collect_when_its_view_differs_from_core() {
+        let keys: Vec<_> = (1..=4).map(|i| SigningKey::from_bytes(&[i; 32])).collect();
+        let members = keys.iter().enumerate().map(|(i, k)| (i as u32, k.verifying_key().to_bytes())).collect::<BTreeMap<_, _>>();
+        let validators = ValidatorSet::new([42; 32], 1, members).unwrap();
+        let state = LockState { current_view: 2, ..LockState::default() };
+        let core = HotStuff2Core::new(0, validators, state).unwrap();
+        let pacemaker = Pacemaker::new(1, 100, 10_000).unwrap();
+        assert!(pacemaker.begin_epoch_sync(&core, 2).is_err());
+    }
+
 }
