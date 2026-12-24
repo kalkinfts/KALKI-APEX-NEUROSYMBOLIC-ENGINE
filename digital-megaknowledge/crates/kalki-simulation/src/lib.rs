@@ -194,3 +194,101 @@ mod tests {
         assert_eq!(harness.virtual_time_ms(),u64::MAX);
     }
 }
+
+
+#[cfg(test)]
+mod knowledge_partition_fault_tests {
+    use super::*;
+    use kalki_datalog::{Atom, Fact, Literal, PatternTerm, Rule, Term};
+    use kalki_partitioned_ledger::KnowledgePartition;
+
+    fn rules() -> Vec<Rule> {
+        let x = PatternTerm::Var(0);
+        let y = PatternTerm::Var(1);
+        let z = PatternTerm::Var(2);
+        vec![
+            Rule {
+                id: 1,
+                head: Atom { predicate: 2, terms: vec![x.clone(), y.clone()] },
+                body: vec![Literal::Positive(Atom { predicate: 1, terms: vec![x.clone(), y.clone()] })],
+            },
+            Rule {
+                id: 2,
+                head: Atom { predicate: 2, terms: vec![x.clone(), z.clone()] },
+                body: vec![
+                    Literal::Positive(Atom { predicate: 2, terms: vec![x.clone(), y.clone()] }),
+                    Literal::Positive(Atom { predicate: 1, terms: vec![y, z] }),
+                ],
+            },
+        ]
+    }
+
+    fn edge(from: u64, to: u64) -> Fact {
+        Fact { predicate: 1, terms: vec![Term::Symbol(from), Term::Symbol(to)] }
+    }
+
+    #[test]
+    fn seeded_loss_replay_and_partition_heal_converge_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let source_path = dir.path().join("source.redb");
+        let target_path = dir.path().join("target.redb");
+        let mut source = KnowledgePartition::open(&source_path, 41, "node-a", rules(), 128).unwrap();
+        for n in 1..=24 {
+            source.append_fact(edge(n, n + 1)).unwrap();
+        }
+        let source_head = source.head().unwrap();
+        let source_events = source.read_range(1, source_head.sequence).unwrap();
+
+        let mut target = KnowledgePartition::open(&target_path, 41, "node-a", rules(), 128).unwrap();
+        let mut network = DeterministicHarness::new(0x4b414c4b49);
+        let faults = FaultConfig { drop_rate: 0.35, replay_rate: 0.55 };
+        for event in &source_events {
+            let encoded = bincode::serialize(event).unwrap();
+            for delivered in network.intercept_outbound(encoded, faults).unwrap() {
+                if let Ok(remote) = bincode::deserialize(&delivered) {
+                    let _ = target.apply_remote(&remote);
+                }
+            }
+        }
+
+        // Simulate a process restart while the partition is still divergent.
+        drop(target);
+        let mut target = KnowledgePartition::open(&target_path, 41, "node-a", rules(), 128).unwrap();
+        let next = target.head().unwrap().sequence + 1;
+        if next <= source_head.sequence {
+            for event in source.read_range(next, source_head.sequence).unwrap() {
+                target.apply_remote(&event).unwrap();
+            }
+        }
+
+        assert_eq!(target.head().unwrap(), source_head);
+        assert_eq!(target.state_root(), source.state_root());
+        assert_eq!(target.verify_durable_history().unwrap(), source.verify_durable_history().unwrap());
+        assert!(target.contains(&Fact {
+            predicate: 2,
+            terms: vec![Term::Symbol(1), Term::Symbol(25)],
+        }));
+
+        // A full retransmission is idempotent after recovery.
+        for event in source_events {
+            assert!(target.apply_remote(&event).is_ok());
+        }
+        assert_eq!(target.state_root(), source.state_root());
+    }
+
+    #[test]
+    fn tampered_remote_event_cannot_advance_partition_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut source = KnowledgePartition::open(dir.path().join("source.redb"), 42, "node-a", rules(), 128).unwrap();
+        let mut target = KnowledgePartition::open(dir.path().join("target.redb"), 42, "node-a", rules(), 128).unwrap();
+        source.append_fact(edge(7, 8)).unwrap();
+        let mut event = source.read_range(1, 1).unwrap().remove(0);
+        event.payload[0] ^= 0x80;
+
+        let before_head = target.head().unwrap();
+        let before_root = target.state_root();
+        assert!(target.apply_remote(&event).is_err());
+        assert_eq!(target.head().unwrap(), before_head);
+        assert_eq!(target.state_root(), before_root);
+    }
+}
