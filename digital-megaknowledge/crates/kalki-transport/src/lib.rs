@@ -193,17 +193,94 @@ fn load_roots(path:&Path)->Result<rustls::RootCertStore> {
 }
 
 
-/// Bind a successfully TLS-authenticated certificate to the application peer ID.
-/// Call immediately after connect/accept and before admitting any frame.
-pub fn verify_peer_certificate(connection:&Connection,peer_id:u64,allowed_fingerprints:&BTreeMap<u64,[u8;32]>)->Result<[u8;32]> {
-    let identity=connection.peer_identity().context("QUIC peer did not present a certificate")?;
-    let certificates=identity.downcast::<Vec<rustls::pki_types::CertificateDer<'static>>>()
-        .map_err(|_|anyhow!("unexpected rustls peer identity type"))?;
-    let leaf=certificates.first().context("peer certificate chain is empty")?;
-    let fingerprint=*blake3::hash(leaf.as_ref()).as_bytes();
-    let expected=allowed_fingerprints.get(&peer_id).context("peer ID has no pinned certificate fingerprint")?;
-    anyhow::ensure!(&fingerprint==expected,"TLS certificate is not authorized for this peer ID");
+/// Resolve a certificate fingerprint to exactly one configured application peer.
+fn peer_id_for_fingerprint(
+    fingerprint: &[u8; 32],
+    allowed_fingerprints: &BTreeMap<u64, [u8; 32]>,
+) -> Result<u64> {
+    let mut matches = allowed_fingerprints
+        .iter()
+        .filter(|(_, expected)| *expected == fingerprint);
+    let (peer_id, _) = matches
+        .next()
+        .context("TLS certificate fingerprint is not authorized")?;
+    anyhow::ensure!(
+        matches.next().is_none(),
+        "TLS certificate fingerprint is ambiguously mapped to multiple peer IDs"
+    );
+    Ok(*peer_id)
+}
+
+fn peer_certificate_fingerprint(connection: &Connection) -> Result<[u8; 32]> {
+    let identity = connection
+        .peer_identity()
+        .context("QUIC peer did not present a certificate")?;
+    let certificates = identity
+        .downcast::<Vec<rustls::pki_types::CertificateDer<'static>>>()
+        .map_err(|_| anyhow!("unexpected rustls peer identity type"))?;
+    let leaf = certificates.first().context("peer certificate chain is empty")?;
+    Ok(*blake3::hash(leaf.as_ref()).as_bytes())
+}
+
+/// Return the application peer ID authenticated by the QUIC TLS certificate.
+pub fn authenticated_peer_id(
+    connection: &Connection,
+    allowed_fingerprints: &BTreeMap<u64, [u8; 32]>,
+) -> Result<u64> {
+    let fingerprint = peer_certificate_fingerprint(connection)?;
+    peer_id_for_fingerprint(&fingerprint, allowed_fingerprints)
+}
+
+/// Bind a TLS-authenticated certificate to the expected application peer ID.
+pub fn verify_peer_certificate(
+    connection: &Connection,
+    peer_id: u64,
+    allowed_fingerprints: &BTreeMap<u64, [u8; 32]>,
+) -> Result<[u8; 32]> {
+    let fingerprint = peer_certificate_fingerprint(connection)?;
+    let resolved_peer_id = peer_id_for_fingerprint(&fingerprint, allowed_fingerprints)?;
+    anyhow::ensure!(
+        resolved_peer_id == peer_id,
+        "TLS certificate is not authorized for the expected peer ID"
+    );
     Ok(fingerprint)
+}
+
+/// Production server admission: complete mTLS and resolve the certificate to one peer ID.
+pub async fn accept_authenticated(
+    endpoint: &Endpoint,
+    allowed_fingerprints: &BTreeMap<u64, [u8; 32]>,
+) -> Result<(Connection, u64)> {
+    let connection = accept(endpoint).await?;
+    let peer_id = authenticated_peer_id(&connection, allowed_fingerprints)?;
+    Ok((connection, peer_id))
+}
+
+/// Production client admission: complete mTLS and pin the remote server identity.
+pub async fn connect_authenticated(
+    endpoint: &Endpoint,
+    remote: SocketAddr,
+    server_name: &str,
+    expected_peer_id: u64,
+    allowed_fingerprints: &BTreeMap<u64, [u8; 32]>,
+) -> Result<Connection> {
+    let connection = connect(endpoint, remote, server_name).await?;
+    verify_peer_certificate(&connection, expected_peer_id, allowed_fingerprints)?;
+    Ok(connection)
+}
+
+/// Receive a frame only when its claimed peer ID matches the mTLS-authenticated identity.
+/// The caller must still pass the frame to DurableEpochReplay for signature and epoch checks.
+pub async fn receive_authenticated_frame(
+    connection: &Connection,
+    authenticated_peer_id: u64,
+) -> Result<SignedFrame> {
+    let frame = receive_frame(connection).await?;
+    anyhow::ensure!(
+        frame.peer_id() == authenticated_peer_id,
+        "signed frame peer ID differs from the mTLS-authenticated peer"
+    );
+    Ok(frame)
 }
 
 pub async fn connect(endpoint:&Endpoint,remote:SocketAddr,server_name:&str)->Result<Connection> {
@@ -353,4 +430,30 @@ mod quic_mtls_tests {
         Ok(())
     }
 
+}
+
+
+#[cfg(test)]
+mod peer_binding_regression_tests {
+    use super::*;
+
+    #[test]
+    fn certificate_fingerprint_resolves_to_exactly_one_peer() {
+        let fingerprint = [0xA5; 32];
+        let registry = BTreeMap::from([(7_u64, fingerprint), (8_u64, [0x5A; 32])]);
+        assert_eq!(peer_id_for_fingerprint(&fingerprint, &registry).unwrap(), 7);
+    }
+
+    #[test]
+    fn unknown_certificate_fingerprint_is_rejected() {
+        let registry = BTreeMap::from([(7_u64, [0xA5; 32])]);
+        assert!(peer_id_for_fingerprint(&[0x5A; 32], &registry).is_err());
+    }
+
+    #[test]
+    fn one_certificate_fingerprint_cannot_authorize_multiple_peer_ids() {
+        let fingerprint = [0xA5; 32];
+        let registry = BTreeMap::from([(7_u64, fingerprint), (8_u64, fingerprint)]);
+        assert!(peer_id_for_fingerprint(&fingerprint, &registry).is_err());
+    }
 }
