@@ -354,3 +354,29 @@ mod quic_mtls_tests {
     }
 
 }
+
+
+#[cfg(test)]
+mod peer_binding_regression_tests {
+    use super::*;
+
+    #[test]
+    fn certificate_fingerprint_resolves_to_exactly_one_peer() {
+        let fingerprint = [0xA5; 32];
+        let registry = BTreeMap::from([(7_u64, fingerprint), (8_u64, [0x5A; 32])]);
+        assert_eq!(peer_id_for_fingerprint(&fingerprint, &registry).unwrap(), 7);
+    }
+
+    #[test]
+    fn unknown_certificate_fingerprint_is_rejected() {
+        let registry = BTreeMap::from([(7_u64, [0xA5; 32])]);
+        assert!(peer_id_for_fingerprint(&[0x5A; 32], &registry).is_err());
+    }
+
+    #[test]
+    fn one_certificate_fingerprint_cannot_authorize_multiple_peer_ids() {
+        let fingerprint = [0xA5; 32];
+        let registry = BTreeMap::from([(7_u64, fingerprint), (8_u64, fingerprint)]);
+        assert!(peer_id_for_fingerprint(&fingerprint, &registry).is_err());
+    }
+}
