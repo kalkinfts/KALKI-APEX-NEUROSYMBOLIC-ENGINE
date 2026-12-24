@@ -457,3 +457,70 @@ mod peer_binding_regression_tests {
         assert!(peer_id_for_fingerprint(&fingerprint, &registry).is_err());
     }
 }
+
+
+#[cfg(test)]
+mod durable_epoch_rotation_regression_tests {
+    use super::*;
+
+    fn signing(seed: u8) -> SigningKey {
+        SigningKey::from_bytes(&[seed; 32])
+    }
+
+    #[test]
+    fn epoch_and_trust_registry_survive_restart_and_rotation() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("rotation.redb");
+        let old_key = signing(101);
+        let new_key = signing(102);
+        let old_trust = BTreeMap::from([(7_u64, old_key.verifying_key())]);
+        let new_trust = BTreeMap::from([(7_u64, new_key.verifying_key())]);
+
+        let mut replay = DurableEpochReplay::open(&path, 1, old_trust.clone()).unwrap();
+        let old_frame = SignedFrame::sign(7, 1, 1, b"old-epoch".to_vec(), &old_key).unwrap();
+        replay.accept(&old_frame).unwrap();
+
+        replay.rotate_epoch(2, new_trust.clone()).unwrap();
+        let new_frame = SignedFrame::sign(7, 2, 1, b"new-epoch".to_vec(), &new_key).unwrap();
+        replay.accept(&new_frame).unwrap();
+        assert!(replay.accept(&old_frame).is_err());
+        drop(replay);
+
+        let reopened = DurableEpochReplay::open(&path, 2, new_trust.clone()).unwrap();
+        assert!(reopened.accept(&old_frame).is_err());
+        assert!(DurableEpochReplay::open(&path, 1, old_trust.clone()).is_err());
+        assert!(DurableEpochReplay::open(&path, 2, old_trust).is_err());
+    }
+
+    #[test]
+    fn epoch_rotation_must_be_monotonic_and_use_a_nonempty_trust_set() {
+        let dir = tempdir().unwrap();
+        let key = signing(103);
+        let trust = BTreeMap::from([(9_u64, key.verifying_key())]);
+        let mut replay = DurableEpochReplay::open(dir.path().join("strict.redb"), 10, trust.clone()).unwrap();
+
+        assert!(replay.rotate_epoch(10, trust.clone()).is_err());
+        assert!(replay.rotate_epoch(12, trust.clone()).is_err());
+        assert!(replay.rotate_epoch(11, BTreeMap::new()).is_err());
+        assert_eq!(replay.current_epoch, 10);
+    }
+
+    #[test]
+    fn legacy_replay_database_without_epoch_identity_fails_closed() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("legacy.redb");
+        let db = Database::create(&path).unwrap();
+        let tx = db.begin_write().unwrap();
+        {
+            let mut table = tx.open_table(REPLAY_TABLE).unwrap();
+            let encoded = encode_replay_state((1, [1, 0, 0, 0]));
+            table.insert("0000000000000007:0000000000000001", encoded.as_slice()).unwrap();
+        }
+        tx.commit().unwrap();
+        drop(db);
+
+        let key = signing(104);
+        let trust = BTreeMap::from([(7_u64, key.verifying_key())]);
+        assert!(DurableEpochReplay::open(&path, 1, trust).is_err());
+    }
+}
