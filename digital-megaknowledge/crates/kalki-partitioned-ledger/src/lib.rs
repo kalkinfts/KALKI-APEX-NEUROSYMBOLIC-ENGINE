@@ -552,10 +552,10 @@ impl KnowledgePartition {
         candidate.insert_base_fact(fact.clone());
         candidate.run_fixpoint(self.max_rounds)
             .map_err(|error| anyhow!("Datalog evaluation rejected event: {error:?}"))?;
-        let payload = bincode::serialize(&KnowledgeEvent {
-            version: KNOWLEDGE_EVENT_VERSION,
-            fact,
-        })?;
+        let event = KnowledgeEvent { version: KNOWLEDGE_EVENT_VERSION, fact };
+        let payload_size = bincode::serialized_size(&event)?;
+        ensure!(payload_size <= MAX_PAYLOAD_BYTES as u64, "serialized knowledge event exceeds payload limit");
+        let payload = bincode::serialize(&event)?;
         self.ledger.append(&self.actor, &payload)?;
         self.engine = candidate;
         Ok(self.state_root())
@@ -609,4 +609,30 @@ fn decode_knowledge_event(payload: &[u8]) -> Result<Fact> {
         .context("decode durable Datalog knowledge event")?;
     ensure!(event.version == KNOWLEDGE_EVENT_VERSION, "unsupported knowledge event version");
     Ok(event.fact)
+}
+
+
+#[cfg(test)]
+mod knowledge_atomicity_tests {
+    use super::*;
+    use kalki_datalog::{Atom, Literal, PatternTerm, Term};
+    use tempfile::tempdir;
+
+    #[test]
+    fn failed_candidate_evaluation_does_not_advance_durable_head() {
+        let dir = tempdir().unwrap();
+        let rules = vec![Rule {
+            id: 1,
+            head: Atom { predicate: 2, terms: vec![PatternTerm::Var(0), PatternTerm::Var(1)] },
+            body: vec![Literal::Positive(Atom { predicate: 1, terms: vec![PatternTerm::Var(0), PatternTerm::Var(1)] })],
+        }];
+        let mut partition = KnowledgePartition::open(dir.path().join("bounded.redb"), 3, "edge-mu", rules, 1).unwrap();
+        let before_head = partition.head().unwrap();
+        let before_root = partition.state_root();
+        let fact = Fact { predicate: 1, terms: vec![Term::Symbol(1), Term::Symbol(2)] };
+        assert!(partition.append_fact(fact).is_err());
+        assert_eq!(partition.head().unwrap(), before_head);
+        assert_eq!(partition.state_root(), before_root);
+        partition.verify_durable_history().unwrap();
+    }
 }
