@@ -170,6 +170,25 @@ fn status_message(
 }
 
 impl HotStuff2Core {
+    /// Build a signed report from this validator's recovered in-memory lock state.
+    /// The caller cannot substitute an arbitrary lock certificate through this API.
+    pub fn create_status_report(
+        &self,
+        target_view: u64,
+        key: &SigningKey,
+    ) -> Result<StatusReport, ConsensusError> {
+        if target_view != self.state.current_view {
+            return Err(ConsensusError::InvalidProposal);
+        }
+        StatusReport::sign(
+            &self.validators,
+            target_view,
+            self.validator_id,
+            self.state.locked_qc.clone(),
+            key,
+        )
+    }
+
     /// Admit a view-change proposal only when it respects the highest lock
     /// proven by a 2f+1 status certificate for this exact target view.
     /// The ordinary local lock check and durable vote path remain mandatory.
@@ -284,6 +303,22 @@ mod tests {
         let mut tampered = status(&set, &keys, 2, Some(lock));
         tampered.reports[0].signature[0] ^= 1;
         assert_eq!(tampered.highest_lock(&set), Err(ConsensusError::InvalidSignature));
+    }
+
+    #[test]
+    fn validator_status_report_is_derived_from_local_lock_state() {
+        let (set, keys) = fixture();
+        let lock = qc(&set, &keys, 1, [7; 32]);
+        let state = LockState {
+            locked_qc: Some(lock.clone()),
+            current_view: 2,
+            ..LockState::default()
+        };
+        let core = HotStuff2Core::new(0, set, state).unwrap();
+        let report = core.create_status_report(2, &keys[0]).unwrap();
+        assert_eq!(report.locked_qc, Some(lock));
+        assert_eq!(core.create_status_report(3, &keys[0]), Err(ConsensusError::InvalidProposal));
+        assert_eq!(core.create_status_report(2, &keys[1]), Err(ConsensusError::InvalidProposal));
     }
 
     #[test]
