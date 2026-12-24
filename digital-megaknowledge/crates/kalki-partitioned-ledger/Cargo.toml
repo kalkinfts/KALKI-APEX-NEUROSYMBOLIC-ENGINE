@@ -11,6 +11,7 @@ bincode.workspace = true
 blake3.workspace = true
 redb.workspace = true
 serde.workspace = true
+kalki-datalog = { path = "../kalki-datalog" }
 
 [dev-dependencies]
 tempfile = "3.14"
