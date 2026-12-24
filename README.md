@@ -38,6 +38,10 @@ Requirements: Rust stable, Python 3.11+, Node.js 22+, and pip.
     ruff check --select E,F python tests
     node --test visualizer/generate_galaxy.test.js
 
+## 01101983 Autonomous Knowledge Fabric
+
+See the [01101983 Autonomous Knowledge Fabric design](docs/01101983_AUTONOMOUS_KNOWLEDGE_FABRIC_DESIGN.md) for the proposed observation-to-evidence-to-action architecture, canonical event identity, provenance graph, deterministic knowledge evaluation, bounded replication, policy-gated execution, recovery requirements and production acceptance gates. This is an architecture proposal, not a claim that all services are implemented.
+
 ## Critical soundness boundary
 
 An SMT result applies only to the exact formula and assumptions supplied. UNSAT does not prove source-level correctness unless source semantics are correctly connected to the encoded obligation. Unsupported syntax, solver UNKNOWN, missing assumptions, or incomplete models must never authorize a proof or patch. AI-generated patches are untrusted. No automatic patch application or merge is enabled.
