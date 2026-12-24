@@ -195,8 +195,8 @@ mod tests {
     fn epoch_collector_emits_sorted_certificate_only_at_quorum() {
         let (set, keys) = fixture();
         let mut collector = EpochSyncCollector::new(&set, 2).unwrap();
-        for id in 0..2 {
-            let wish = EpochWish::sign(&set, 2, id, &keys[id as usize]);
+        for (id, key) in keys.iter().take(2).enumerate() {
+            let wish = EpochWish::sign(&set, 2, id as u32, key);
             assert!(collector.add_wish(wish, &set).unwrap().is_none());
         }
         let wish = EpochWish::sign(&set, 2, 2, &keys[2]);
@@ -209,8 +209,8 @@ mod tests {
     fn timeout_collector_emits_sorted_certificate_only_at_quorum() {
         let (set, keys) = fixture();
         let mut collector = TimeoutCollector::new(&set, 2).unwrap();
-        for id in 0..2 {
-            let vote = TimeoutVote::sign(&set, 2, id, &keys[id as usize]);
+        for (id, key) in keys.iter().take(2).enumerate() {
+            let vote = TimeoutVote::sign(&set, 2, id as u32, key);
             assert!(collector.add_vote(vote, &set).unwrap().is_none());
         }
         let vote = TimeoutVote::sign(&set, 2, 2, &keys[2]);
