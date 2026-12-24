@@ -641,3 +641,37 @@ mod knowledge_atomicity_tests {
         partition.verify_durable_history().unwrap();
     }
 }
+
+
+#[cfg(test)]
+mod ruleset_identity_regression_tests {
+    use super::*;
+    use kalki_datalog::{Atom, Literal, PatternTerm, Term};
+    use tempfile::tempdir;
+
+    fn rules() -> Vec<Rule> {
+        vec![Rule {
+            id: 1,
+            head: Atom { predicate: 2, terms: vec![PatternTerm::Var(0), PatternTerm::Var(1)] },
+            body: vec![Literal::Positive(Atom { predicate: 1, terms: vec![PatternTerm::Var(0), PatternTerm::Var(1)] })],
+        }]
+    }
+
+    #[test]
+    fn reopening_with_a_different_ruleset_fails_closed() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("ruleset.redb");
+        {
+            let mut partition = KnowledgePartition::open(&path, 21, "edge-mu", rules(), 128).unwrap();
+            partition.append_fact(Fact {
+                predicate: 1,
+                terms: vec![Term::Symbol(1), Term::Symbol(2)],
+            }).unwrap();
+        }
+
+        let mut changed_rules = rules();
+        changed_rules[0].id = 2;
+        let reopened = KnowledgePartition::open(&path, 21, "edge-mu", changed_rules, 128);
+        assert!(reopened.is_err(), "replay must reject facts written under a different ruleset");
+    }
+}
