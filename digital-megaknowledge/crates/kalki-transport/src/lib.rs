@@ -82,7 +82,8 @@ impl DurableEpochReplay {
         {
             let has_legacy_entries={
                 let replay=tx.open_table(REPLAY_TABLE)?;
-                replay.iter()?.next().transpose()?.is_some()
+                let has_entries=replay.iter()?.next().transpose()?.is_some();
+                has_entries
             };
             let mut meta=tx.open_table(REPLAY_META_TABLE)?;
             let stored_epoch=meta.get(ACTIVE_EPOCH_KEY)?.map(|value|value.value().to_vec());
