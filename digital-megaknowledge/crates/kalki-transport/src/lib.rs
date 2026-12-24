@@ -13,6 +13,10 @@ pub const PROTOCOL_VERSION:u16=1;
 pub const MAX_FRAME_BYTES:usize=1024*1024;
 const FRAME_DOMAIN:&[u8]=b"KALKI-UTOPIA3000-QUIC-FRAME-V1\0";
 const REPLAY_TABLE:TableDefinition<&str,&[u8]>=TableDefinition::new("kalki_transport_replay_v1");
+const REPLAY_META_TABLE:TableDefinition<&str,&[u8]>=TableDefinition::new("kalki_transport_meta_v1");
+const ACTIVE_EPOCH_KEY:&str="active_epoch_v1";
+const TRUST_REGISTRY_KEY:&str="trust_registry_digest_v1";
+const TRUST_REGISTRY_DOMAIN:&[u8]=b"KALKI-TRANSPORT-TRUST-REGISTRY-V1\0";
 const REPLAY_WINDOW_BITS:usize=256;
 
 #[derive(Debug,Clone)]
@@ -72,10 +76,73 @@ pub struct DurableEpochReplay {
 }
 impl DurableEpochReplay {
     pub fn open(path:impl AsRef<Path>,current_epoch:u64,trusted_peers:BTreeMap<u64,VerifyingKey>)->Result<Self> {
-        anyhow::ensure!(!trusted_peers.is_empty(),"peer trust registry cannot be empty");
+        let trust_digest=trust_registry_digest(&trusted_peers)?;
         let db=Database::create(path).context("open durable replay database")?;
+        let tx=db.begin_write()?;
+        {
+            let has_legacy_entries={
+                let replay=tx.open_table(REPLAY_TABLE)?;
+                let has_entries=replay.iter()?.next().transpose()?.is_some();
+                has_entries
+            };
+            let mut meta=tx.open_table(REPLAY_META_TABLE)?;
+            let stored_epoch=meta.get(ACTIVE_EPOCH_KEY)?.map(|value|value.value().to_vec());
+            let stored_trust=meta.get(TRUST_REGISTRY_KEY)?.map(|value|value.value().to_vec());
+            match (stored_epoch,stored_trust) {
+                (None,None)=>{
+                    anyhow::ensure!(
+                        !has_legacy_entries,
+                        "legacy replay database has history but no persisted epoch/trust identity; explicit migration required"
+                    );
+                    meta.insert(ACTIVE_EPOCH_KEY,current_epoch.to_be_bytes().as_slice())?;
+                    meta.insert(TRUST_REGISTRY_KEY,trust_digest.as_slice())?;
+                }
+                (Some(epoch_bytes),Some(trust_bytes))=>{
+                    anyhow::ensure!(epoch_bytes.len()==8,"persisted active epoch has invalid encoding");
+                    let persisted_epoch=u64::from_be_bytes(epoch_bytes.as_slice().try_into()?);
+                    anyhow::ensure!(persisted_epoch==current_epoch,"configured epoch differs from persisted active epoch");
+                    anyhow::ensure!(
+                        trust_bytes.as_slice()==trust_digest.as_slice(),
+                        "configured peer trust registry differs from persisted registry"
+                    );
+                }
+                _=>anyhow::bail!("transport epoch metadata is incomplete; refusing replay admission"),
+            }
+        }
+        tx.commit()?;
         Ok(Self{db,current_epoch,trusted_peers})
     }
+
+    /// Atomically advance the active epoch and replace the peer trust registry.
+    ///
+    /// Requires exclusive mutable access, so callers must quiesce concurrent frame
+    /// admission before rotation. Epochs advance exactly one step; no grace epoch
+    /// is accepted by this protocol version.
+    pub fn rotate_epoch(
+        &mut self,
+        next_epoch:u64,
+        next_trusted_peers:BTreeMap<u64,VerifyingKey>,
+    )->Result<()> {
+        let expected_epoch=self.current_epoch.checked_add(1).context("transport epoch exhausted")?;
+        anyhow::ensure!(next_epoch==expected_epoch,"transport epoch must advance by exactly one");
+        let next_digest=trust_registry_digest(&next_trusted_peers)?;
+        let current_digest=trust_registry_digest(&self.trusted_peers)?;
+        let tx=self.db.begin_write()?;
+        {
+            let mut meta=tx.open_table(REPLAY_META_TABLE)?;
+            let stored_epoch=meta.get(ACTIVE_EPOCH_KEY)?.context("persisted active epoch missing")?.value().to_vec();
+            let stored_trust=meta.get(TRUST_REGISTRY_KEY)?.context("persisted trust registry missing")?.value().to_vec();
+            anyhow::ensure!(stored_epoch.as_slice()==self.current_epoch.to_be_bytes().as_slice(),"in-memory epoch differs from persisted epoch");
+            anyhow::ensure!(stored_trust.as_slice()==current_digest.as_slice(),"in-memory trust registry differs from persisted registry");
+            meta.insert(ACTIVE_EPOCH_KEY,next_epoch.to_be_bytes().as_slice())?;
+            meta.insert(TRUST_REGISTRY_KEY,next_digest.as_slice())?;
+        }
+        tx.commit()?;
+        self.current_epoch=next_epoch;
+        self.trusted_peers=next_trusted_peers;
+        Ok(())
+    }
+
     pub fn accept(&self,frame:&SignedFrame)->Result<()> {
         self.accept_with(frame, || Ok::<(), std::io::Error>(()))
     }
@@ -105,6 +172,19 @@ impl DurableEpochReplay {
     }
 }
 
+
+fn trust_registry_digest(trusted_peers:&BTreeMap<u64,VerifyingKey>)->Result<[u8;32]> {
+    anyhow::ensure!(!trusted_peers.is_empty(),"peer trust registry cannot be empty");
+    let count=u32::try_from(trusted_peers.len()).context("peer trust registry is too large")?;
+    let mut hasher=blake3::Hasher::new();
+    hasher.update(TRUST_REGISTRY_DOMAIN);
+    hasher.update(&count.to_be_bytes());
+    for (peer_id,key) in trusted_peers {
+        hasher.update(&peer_id.to_be_bytes());
+        hasher.update(&key.to_bytes());
+    }
+    Ok(*hasher.finalize().as_bytes())
+}
 
 fn decode_replay_state(bytes:&[u8])->Result<(u64,[u64;4])> {
     anyhow::ensure!(bytes.len()==40,"invalid replay-window state");
@@ -455,5 +535,73 @@ mod peer_binding_regression_tests {
         let fingerprint = [0xA5; 32];
         let registry = BTreeMap::from([(7_u64, fingerprint), (8_u64, fingerprint)]);
         assert!(peer_id_for_fingerprint(&fingerprint, &registry).is_err());
+    }
+}
+
+
+#[cfg(test)]
+mod durable_epoch_rotation_regression_tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    fn signing(seed: u8) -> SigningKey {
+        SigningKey::from_bytes(&[seed; 32])
+    }
+
+    #[test]
+    fn epoch_and_trust_registry_survive_restart_and_rotation() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("rotation.redb");
+        let old_key = signing(101);
+        let new_key = signing(102);
+        let old_trust = BTreeMap::from([(7_u64, old_key.verifying_key())]);
+        let new_trust = BTreeMap::from([(7_u64, new_key.verifying_key())]);
+
+        let mut replay = DurableEpochReplay::open(&path, 1, old_trust.clone()).unwrap();
+        let old_frame = SignedFrame::sign(7, 1, 1, b"old-epoch".to_vec(), &old_key).unwrap();
+        replay.accept(&old_frame).unwrap();
+
+        replay.rotate_epoch(2, new_trust.clone()).unwrap();
+        let new_frame = SignedFrame::sign(7, 2, 1, b"new-epoch".to_vec(), &new_key).unwrap();
+        replay.accept(&new_frame).unwrap();
+        assert!(replay.accept(&old_frame).is_err());
+        drop(replay);
+
+        let reopened = DurableEpochReplay::open(&path, 2, new_trust.clone()).unwrap();
+        assert!(reopened.accept(&old_frame).is_err());
+        assert!(DurableEpochReplay::open(&path, 1, old_trust.clone()).is_err());
+        assert!(DurableEpochReplay::open(&path, 2, old_trust).is_err());
+    }
+
+    #[test]
+    fn epoch_rotation_must_be_monotonic_and_use_a_nonempty_trust_set() {
+        let dir = tempdir().unwrap();
+        let key = signing(103);
+        let trust = BTreeMap::from([(9_u64, key.verifying_key())]);
+        let mut replay = DurableEpochReplay::open(dir.path().join("strict.redb"), 10, trust.clone()).unwrap();
+
+        assert!(replay.rotate_epoch(10, trust.clone()).is_err());
+        assert!(replay.rotate_epoch(12, trust.clone()).is_err());
+        assert!(replay.rotate_epoch(11, BTreeMap::new()).is_err());
+        assert_eq!(replay.current_epoch, 10);
+    }
+
+    #[test]
+    fn legacy_replay_database_without_epoch_identity_fails_closed() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("legacy.redb");
+        let db = Database::create(&path).unwrap();
+        let tx = db.begin_write().unwrap();
+        {
+            let mut table = tx.open_table(REPLAY_TABLE).unwrap();
+            let encoded = encode_replay_state((1, [1, 0, 0, 0]));
+            table.insert("0000000000000007:0000000000000001", encoded.as_slice()).unwrap();
+        }
+        tx.commit().unwrap();
+        drop(db);
+
+        let key = signing(104);
+        let trust = BTreeMap::from([(7_u64, key.verifying_key())]);
+        assert!(DurableEpochReplay::open(&path, 1, trust).is_err());
     }
 }
