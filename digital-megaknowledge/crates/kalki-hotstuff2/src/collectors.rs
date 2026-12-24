@@ -71,6 +71,27 @@ impl EpochSyncCollector {
     pub fn collected(&self) -> usize {
         self.wishes.len()
     }
+
+    pub fn target_view(&self) -> u64 {
+        self.target_view
+    }
+
+    /// Rebuild the quorum certificate after a transient WAL failure without
+    /// requiring the same validator messages to be submitted again.
+    pub fn certificate(&self, validators: &ValidatorSet) -> Result<Option<EpochSyncCertificate>, ConsensusError> {
+        if self.wishes.len() < self.quorum {
+            return Ok(None);
+        }
+        let certificate = EpochSyncCertificate {
+            chain_id: self.chain_id,
+            validator_set_hash: self.validator_set_hash,
+            epoch: self.epoch,
+            target_view: self.target_view,
+            wishes: self.wishes.values().cloned().collect(),
+        };
+        certificate.verify(validators)?;
+        Ok(Some(certificate))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -132,6 +153,26 @@ impl TimeoutCollector {
 
     pub fn collected(&self) -> usize {
         self.votes.len()
+    }
+
+    pub fn target_view(&self) -> u64 {
+        self.target_view
+    }
+
+    /// Rebuild the timeout certificate after a transient WAL failure.
+    pub fn certificate(&self, validators: &ValidatorSet) -> Result<Option<TimeoutCertificate>, ConsensusError> {
+        if self.votes.len() < self.quorum {
+            return Ok(None);
+        }
+        let certificate = TimeoutCertificate {
+            chain_id: self.chain_id,
+            validator_set_hash: self.validator_set_hash,
+            epoch: self.epoch,
+            target_view: self.target_view,
+            votes: self.votes.values().cloned().collect(),
+        };
+        certificate.verify(validators)?;
+        Ok(Some(certificate))
     }
 }
 
