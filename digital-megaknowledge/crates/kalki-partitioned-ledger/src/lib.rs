@@ -659,6 +659,30 @@ mod ruleset_identity_regression_tests {
         }]
     }
 
+
+    #[test]
+    fn remote_fact_from_a_different_ruleset_is_rejected_without_commit() {
+        let dir = tempdir().unwrap();
+        let source_path = dir.path().join("source.redb");
+        let target_path = dir.path().join("target.redb");
+        let mut source = KnowledgePartition::open(&source_path, 22, "edge-mu", rules(), 128).unwrap();
+        let mut changed_rules = rules();
+        changed_rules[0].id = 2;
+        let mut target = KnowledgePartition::open(&target_path, 22, "edge-mu", changed_rules, 128).unwrap();
+
+        source.append_fact(Fact {
+            predicate: 1,
+            terms: vec![Term::Symbol(10), Term::Symbol(20)],
+        }).unwrap();
+        let remote = source.read_range(1, 1).unwrap().remove(0);
+        let before_head = target.head().unwrap();
+        let before_root = target.state_root();
+
+        assert!(target.apply_remote(&remote).is_err());
+        assert_eq!(target.head().unwrap(), before_head);
+        assert_eq!(target.state_root(), before_root);
+    }
+
     #[test]
     fn reopening_with_a_different_ruleset_fails_closed() {
         let dir = tempdir().unwrap();
