@@ -332,6 +332,17 @@ mod tests {
             Err(ConsensusError::InvalidSignature)
         ));
 
+        let contradictory_state = LockState {
+            high_qc: Some(qc(&set, &keys, 1, [1; 32])),
+            locked_qc: Some(qc(&set, &keys, 1, [2; 32])),
+            current_view: 2,
+            ..LockState::default()
+        };
+        assert!(matches!(
+            HotStuff2Core::new(0, set.clone(), contradictory_state),
+            Err(ConsensusError::InvalidCertificate)
+        ));
+
         let invalid_view = LockState { current_view: 0, ..LockState::default() };
         assert!(matches!(
             HotStuff2Core::new(0, set, invalid_view),
