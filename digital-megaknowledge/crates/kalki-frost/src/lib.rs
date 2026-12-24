@@ -269,11 +269,14 @@ mod tests {
         let group_public: PublicKeyPackage = group_public.unwrap();
 
         let message = b"KALKI 01101983 threshold authorization";
+        let dir = tempfile::tempdir().unwrap();
+        let journal = NonceJournal::open(dir.path().join("frost-nonces.redb")).unwrap();
         let mut nonces = BTreeMap::new();
         let mut commitments = BTreeMap::new();
         for id in [1_u16, 2, 4] {
             let participant = identifier(id).unwrap();
-            let (nonce, encoded) = begin_signing(&key_packages[&id]).unwrap();
+            let session_id = [id as u8; 32];
+            let (nonce, encoded) = begin_signing_durable(&journal, session_id, &key_packages[&id]).unwrap();
             nonces.insert(id, nonce);
             commitments.insert(participant, decode_signing_commitment(&encoded).unwrap());
         }
@@ -281,12 +284,34 @@ mod tests {
         let mut shares = BTreeMap::new();
         for id in [1_u16, 2, 4] {
             let participant = identifier(id).unwrap();
-            let share = sign_once(nonces.remove(&id).unwrap(), &signing_package, &key_packages[&id]).unwrap();
+            let share = sign_once_durable(&journal, nonces.remove(&id).unwrap(), &signing_package, &key_packages[&id]).unwrap();
             shares.insert(participant, share);
         }
         let signature = aggregate_signature(message, commitments, shares, &group_public).unwrap();
         let signature = frost::Signature::deserialize(&signature).unwrap();
         group_public.verifying_key().verify(message, &signature).unwrap();
+    }
+
+
+    #[test]
+    fn nonce_session_is_burned_across_restart_and_cannot_be_reused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nonce-journal.redb");
+        let session_id = [0x42; 32];
+        let commitment_digest = [0xA7; 32];
+
+        let journal = NonceJournal::open(&path).unwrap();
+        journal.reserve(session_id, commitment_digest).unwrap();
+        assert_eq!(journal.state(session_id).unwrap(), Some(NonceSessionState::Issued));
+        drop(journal);
+
+        let journal = NonceJournal::open(&path).unwrap();
+        assert_eq!(journal.state(session_id).unwrap(), Some(NonceSessionState::Issued));
+        assert!(journal.reserve(session_id, commitment_digest).is_err());
+        journal.mark_consumed(session_id).unwrap();
+        assert_eq!(journal.state(session_id).unwrap(), Some(NonceSessionState::Consumed));
+        assert!(journal.mark_consumed(session_id).is_err());
+        assert!(journal.mark_aborted(session_id).is_err());
     }
 
     #[test]
