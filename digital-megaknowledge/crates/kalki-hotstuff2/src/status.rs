@@ -50,7 +50,7 @@ mod tests {
         let mut proposal = StateTransitionProposal {
             proposer_id: proposer, epoch_dst: EPOCH_DST, chain_id: set.chain_id,
             validator_set_hash: set.validator_set_hash(), epoch: set.epoch,
-            nonce: view, view, height: view + 1, parent_hash: parent,
+            nonce: view, view, height: justify.height + 1, parent_hash: parent,
             canonical_payload: vec![1], zk_proof_receipt: vec![2],
             public_inputs_hash: [3; 32], timestamp_ms: 4, transition_version: 1,
             justify_qc: justify, high_double_certificate: None, signature: Vec::new(),
