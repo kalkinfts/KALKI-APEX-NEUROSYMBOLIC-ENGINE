@@ -6,7 +6,7 @@
 use crate::collectors::{EpochSyncCollector, TimeoutCollector};
 use crate::{
     ConsensusError, ConsensusWal, EpochSyncCertificate, EpochWish, HotStuff2Core,
-    TimeoutCertificate, TimeoutVote, ValidatorSet, WalRecord,
+    TimeoutCertificate, TimeoutVote,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -139,37 +139,6 @@ impl Pacemaker {
         Ok(true)
     }
 
-    /// Advances only on an authenticated HotStuff-2 epoch synchronization
-    /// certificate. The certificate is fsynced before the local view changes.
-    pub fn advance_epoch(
-        &mut self,
-        certificate: &EpochSyncCertificate,
-        validators: &ValidatorSet,
-        wal: &mut ConsensusWal,
-    ) -> Result<(), ConsensusError> {
-        certificate.verify(validators)?;
-        if certificate.target_view <= self.current_view {
-            return Ok(());
-        }
-        wal.append(&WalRecord::EpochSynchronized(certificate.clone()))
-            .map_err(|e| ConsensusError::Wal(e.to_string()))?;
-        self.current_view = certificate.target_view;
-        Ok(())
-    }
-
-    pub fn advance(
-        &mut self,
-        certificate: &TimeoutCertificate,
-        validators: &ValidatorSet,
-        wal: &mut ConsensusWal,
-    ) -> Result<(), ConsensusError> {
-        certificate.verify(validators)?;
-        if certificate.target_view <= self.current_view { return Ok(()); }
-        wal.append(&WalRecord::ViewAdvanced(certificate.clone()))
-            .map_err(|e| ConsensusError::Wal(e.to_string()))?;
-        self.current_view = certificate.target_view;
-        Ok(())
-    }
 }
 
 #[cfg(test)]
@@ -186,15 +155,25 @@ mod tests {
         let keys: Vec<_> = (1..=4).map(|i| SigningKey::from_bytes(&[i; 32])).collect();
         let members = keys.iter().enumerate().map(|(i,k)| (i as u32,k.verifying_key().to_bytes())).collect::<BTreeMap<_,_>>();
         let validators = ValidatorSet::new([42;32],1,members).unwrap();
-        let tc = TimeoutCertificate { chain_id:validators.chain_id, validator_set_hash:validators.validator_set_hash(), epoch:1,target_view:2,votes:keys.iter().take(3).enumerate().map(|(i,k)| TimeoutVote::sign(&validators,2,i as u32,k)).collect() };
+        let mut core = HotStuff2Core::new(0, validators.clone(), LockState::default()).unwrap();
         let dir = tempdir().unwrap();
         let path = dir.path().join("pacemaker.wal");
         let mut wal = ConsensusWal::open(&path).unwrap();
         let mut pm = Pacemaker::new(1,100,10_000).unwrap();
-        pm.advance(&tc,&validators,&mut wal).unwrap();
+        let mut collector = pm.begin_timeout_collection(&core, 2).unwrap();
+        for id in 0..3 {
+            let vote = TimeoutVote::sign(&validators, 2, id, &keys[id as usize]);
+            let result = pm.collect_timeout_vote(&mut collector, vote, &mut core, &mut wal).unwrap();
+            if id < 2 { assert!(result.is_none()); } else { assert!(result.is_some()); }
+        }
         assert_eq!(pm.current_view(),2);
+        assert_eq!(core.state.current_view,2);
         assert_eq!(pm.timeout_for_view(2),200);
         drop(wal);
+        let records = ConsensusWal::recover_records(&path).unwrap();
+        assert!(matches!(records.as_slice(), [WalRecord::ViewAdvanced(_)]));
+        let recovered = HotStuff2Core::recover(0, validators.clone(), &records, |_| true, |_, _, _| true).unwrap();
+        assert_eq!(recovered.state.current_view, 2);
         assert!(!fs::read(path).unwrap().is_empty());
     }
     #[test]
@@ -220,6 +199,8 @@ mod tests {
         assert_eq!(core.state.current_view, 2);
         let records = ConsensusWal::recover_records(&path).unwrap();
         assert!(matches!(records.as_slice(), [WalRecord::EpochSynchronized(_)]));
+        let recovered = HotStuff2Core::recover(0, validators, &records, |_| true, |_, _, _| true).unwrap();
+        assert_eq!(recovered.state.current_view, 2);
     }
 
     #[test]
