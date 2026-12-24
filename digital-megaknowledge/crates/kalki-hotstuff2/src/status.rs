@@ -294,8 +294,10 @@ mod tests {
         let dir = tempdir().unwrap();
         let path = dir.path().join("validator.wal");
         let mut wal = crate::ConsensusWal::open(&path).unwrap();
-        let mut state = LockState::default();
-        state.current_view = 2;
+        let state = LockState {
+            current_view: 2,
+            ..LockState::default()
+        };
         let mut core = HotStuff2Core::new(0, set.clone(), state).unwrap();
 
         let unsafe_proposal = proposal(&set, &keys, 2, [8; 32], qc(&set, &keys, 1, [8; 32]));
