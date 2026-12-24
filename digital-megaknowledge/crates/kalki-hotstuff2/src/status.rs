@@ -1,9 +1,9 @@
 //! Authenticated HotStuff-2 status reports for safe view-change proposals.
 use crate::{
     ConsensusError, HotStuff2Core, QuorumCertificate, StateTransitionProposal,
-    ValidatorSet, Vote, WalRecord, ConsensusWal, SigningKey,
+    ValidatorSet, Vote, ConsensusWal,
 };
-use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 
 const STATUS_DOMAIN: &[u8] = b"KALKI-HOTSTUFF2-STATUS-V1\\0";
 
@@ -294,7 +294,9 @@ mod tests {
         let dir = tempdir().unwrap();
         let path = dir.path().join("validator.wal");
         let mut wal = crate::ConsensusWal::open(&path).unwrap();
-        let mut core = HotStuff2Core::new(0, set.clone(), LockState::default()).unwrap();
+        let mut state = LockState::default();
+        state.current_view = 2;
+        let mut core = HotStuff2Core::new(0, set.clone(), state).unwrap();
 
         let unsafe_proposal = proposal(&set, &keys, 2, [8; 32], qc(&set, &keys, 1, [8; 32]));
         assert_eq!(
