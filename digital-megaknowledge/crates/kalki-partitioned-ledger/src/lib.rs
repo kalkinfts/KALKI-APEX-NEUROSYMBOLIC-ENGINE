@@ -7,7 +7,8 @@
 //! Callers MUST authenticate an envelope before passing its payload to append
 //! or apply_remote.
 
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
+use kalki_datalog::{DatalogEngine, Fact, Rule};
 use redb::{Database, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -20,6 +21,8 @@ const ROOT_DOMAIN: &[u8] = b"KALKI-01101983-PARTITIONED-ROOT-V1\0";
 const MAX_ACTOR_BYTES: usize = 256;
 const MAX_PAYLOAD_BYTES: usize = 1024 * 1024;
 const MAX_REPLAY_EVENTS: u64 = 100_000;
+const KNOWLEDGE_EVENT_VERSION: u16 = 1;
+const KNOWLEDGE_STATE_DOMAIN: &[u8] = b"KALKI-01101983-DATALOG-PARTITION-STATE-V1\0";
 
 const EVENTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("actor_events_v1");
 const HEADS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("actor_heads_v1");
@@ -402,4 +405,239 @@ mod tests {
         assert_eq!(left.verify_all().unwrap(), right.verify_all().unwrap());
     }
 
+}
+
+
+#[cfg(test)]
+mod knowledge_partition_tests {
+    use super::*;
+    use kalki_datalog::{Atom, Fact, Literal, PatternTerm, Rule, Term};
+    use tempfile::tempdir;
+
+    fn var(id: u32) -> PatternTerm { PatternTerm::Var(id) }
+    fn edge_rules() -> Vec<Rule> {
+        vec![
+            Rule {
+                id: 1,
+                head: Atom { predicate: 2, terms: vec![var(0), var(1)] },
+                body: vec![Literal::Positive(Atom { predicate: 1, terms: vec![var(0), var(1)] })],
+            },
+            Rule {
+                id: 2,
+                head: Atom { predicate: 2, terms: vec![var(0), var(2)] },
+                body: vec![
+                    Literal::Positive(Atom { predicate: 2, terms: vec![var(0), var(1)] }),
+                    Literal::Positive(Atom { predicate: 1, terms: vec![var(1), var(2)] }),
+                ],
+            },
+        ]
+    }
+    fn edge(a: u64, b: u64) -> Fact {
+        Fact { predicate: 1, terms: vec![Term::Symbol(a), Term::Symbol(b)] }
+    }
+
+    #[test]
+    fn durable_fact_commit_replays_into_datalog_after_restart() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("knowledge.redb");
+        let first_root;
+        {
+            let mut partition = KnowledgePartition::open(&path, 11, "edge-mu", edge_rules(), 128).unwrap();
+            partition.append_fact(edge(1, 2)).unwrap();
+            partition.append_fact(edge(2, 3)).unwrap();
+            first_root = partition.state_root();
+            assert!(partition.contains(&Fact {
+                predicate: 2,
+                terms: vec![Term::Symbol(1), Term::Symbol(3)],
+            }));
+        }
+        let reopened = KnowledgePartition::open(&path, 11, "edge-mu", edge_rules(), 128).unwrap();
+        assert_eq!(reopened.state_root(), first_root);
+        assert!(reopened.contains(&Fact {
+            predicate: 2,
+            terms: vec![Term::Symbol(1), Term::Symbol(3)],
+        }));
+    }
+
+    #[test]
+    fn remote_fact_is_validated_before_durable_commit() {
+        let dir = tempdir().unwrap();
+        let source = PartitionedLedger::open(dir.path().join("source.redb"), 5).unwrap();
+        let target_path = dir.path().join("target.redb");
+        let mut target = KnowledgePartition::open(&target_path, 5, "edge-mu", edge_rules(), 128).unwrap();
+        let invalid = source.append("edge-mu", b"not-a-knowledge-event").unwrap();
+        let before = target.head().unwrap();
+        let before_root = target.state_root();
+        assert!(target.apply_remote(&invalid).is_err());
+        assert_eq!(target.head().unwrap(), before);
+        assert_eq!(target.state_root(), before_root);
+    }
+
+    #[test]
+    fn remote_fact_replay_is_idempotent_and_converges() {
+        let dir = tempdir().unwrap();
+        let source_path = dir.path().join("source.redb");
+        let target_path = dir.path().join("target.redb");
+        let mut source = KnowledgePartition::open(&source_path, 8, "edge-mu", edge_rules(), 128).unwrap();
+        let mut target = KnowledgePartition::open(&target_path, 8, "edge-mu", edge_rules(), 128).unwrap();
+        source.append_fact(edge(10, 11)).unwrap();
+        source.append_fact(edge(11, 12)).unwrap();
+        let events = source.read_range(1, 2).unwrap();
+        target.apply_remote(&events[0]).unwrap();
+        target.apply_remote(&events[1]).unwrap();
+        let duplicate_head = target.head().unwrap();
+        assert_eq!(target.apply_remote(&events[1]).unwrap(), ApplyOutcome::Duplicate(duplicate_head));
+        assert_eq!(source.state_root(), target.state_root());
+    }
+}
+
+
+/// Versioned durable event carrying a canonical Datalog base fact.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+struct KnowledgeEvent {
+    version: u16,
+    fact: Fact,
+}
+
+/// Couples the append-only actor log to deterministic Datalog evaluation.
+/// A candidate state is evaluated before persistence; the in-memory state is
+/// replaced only after the redb transaction commits. Restart reconstructs the
+/// state by replaying the authenticated actor stream in sequence order.
+pub struct KnowledgePartition {
+    ledger: PartitionedLedger,
+    actor: String,
+    engine: DatalogEngine,
+    rules_digest: [u8; 32],
+    max_rounds: usize,
+}
+
+impl KnowledgePartition {
+    pub fn open(
+        path: impl AsRef<Path>,
+        epoch: u32,
+        actor: impl Into<String>,
+        mut rules: Vec<Rule>,
+        max_rounds: usize,
+    ) -> Result<Self> {
+        ensure!(max_rounds > 0, "Datalog round limit must be nonzero");
+        let actor = actor.into();
+        validate_actor(&actor)?;
+        rules.sort_by_key(|rule| rule.id);
+        let rules_bytes = bincode::serialize(&rules)?;
+        let mut rules_hasher = blake3::Hasher::new();
+        rules_hasher.update(b"KALKI-01101983-DATALOG-RULESET-V1\0");
+        rules_hasher.update(&rules_bytes);
+        let rules_digest = *rules_hasher.finalize().as_bytes();
+
+        let mut engine = DatalogEngine::new();
+        for rule in rules {
+            engine.add_rule(rule).map_err(|error| anyhow!("invalid Datalog ruleset: {error:?}"))?;
+        }
+        let ledger = PartitionedLedger::open(path, epoch)?;
+        let head = ledger.head(&actor)?;
+        if head.sequence > 0 {
+            for event in ledger.read_range(&actor, 1, head.sequence)? {
+                let fact = decode_knowledge_event(&event.payload)?;
+                engine.insert_base_fact(fact);
+                engine.run_fixpoint(max_rounds)
+                    .map_err(|error| anyhow!("Datalog replay failed: {error:?}"))?;
+            }
+        }
+        Ok(Self { ledger, actor, engine, rules_digest, max_rounds })
+    }
+
+    /// Persist a base fact and publish its derived state only after commit.
+    pub fn append_fact(&mut self, fact: Fact) -> Result<[u8; 32]> {
+        let mut candidate = self.engine.clone();
+        candidate.insert_base_fact(fact.clone());
+        candidate.run_fixpoint(self.max_rounds)
+            .map_err(|error| anyhow!("Datalog evaluation rejected event: {error:?}"))?;
+        let event = KnowledgeEvent { version: KNOWLEDGE_EVENT_VERSION, fact };
+        let payload_size = bincode::serialized_size(&event)?;
+        ensure!(payload_size <= MAX_PAYLOAD_BYTES as u64, "serialized knowledge event exceeds payload limit");
+        let payload = bincode::serialize(&event)?;
+        self.ledger.append(&self.actor, &payload)?;
+        self.engine = candidate;
+        Ok(self.state_root())
+    }
+
+    /// Validate and evaluate remote data before the durable replication commit.
+    /// Exact duplicates are idempotent and do not mutate the in-memory engine.
+    pub fn apply_remote(&mut self, event: &ActorEvent) -> Result<ApplyOutcome> {
+        ensure!(event.actor == self.actor, "remote event belongs to a different actor stream");
+        let current = self.ledger.head(&self.actor)?;
+        if event.sequence <= current.sequence {
+            return self.ledger.apply_remote(event);
+        }
+        let expected_sequence = current.sequence.checked_add(1).context("actor sequence exhausted")?;
+        event.verify(self.ledger.epoch, expected_sequence, &current.digest)?;
+        let fact = decode_knowledge_event(&event.payload)?;
+        let mut candidate = self.engine.clone();
+        candidate.insert_base_fact(fact);
+        candidate.run_fixpoint(self.max_rounds)
+            .map_err(|error| anyhow!("remote Datalog evaluation rejected event: {error:?}"))?;
+        let outcome = self.ledger.apply_remote(event)?;
+        if matches!(outcome, ApplyOutcome::Applied(_)) {
+            self.engine = candidate;
+        }
+        Ok(outcome)
+    }
+
+    pub fn head(&self) -> Result<ActorHead> {
+        self.ledger.head(&self.actor)
+    }
+
+    pub fn read_range(&self, first: u64, last: u64) -> Result<Vec<ActorEvent>> {
+        self.ledger.read_range(&self.actor, first, last)
+    }
+
+    pub fn contains(&self, fact: &Fact) -> bool {
+        self.engine.facts(fact.predicate).is_some_and(|facts| facts.contains(fact))
+    }
+
+    /// State root binds both the ordered rule-set identity and evaluated facts.
+    pub fn state_root(&self) -> [u8; 32] {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(KNOWLEDGE_STATE_DOMAIN);
+        hasher.update(&self.rules_digest);
+        hasher.update(&self.engine.state_root());
+        *hasher.finalize().as_bytes()
+    }
+
+    pub fn verify_durable_history(&self) -> Result<[u8; 32]> {
+        self.ledger.verify_all()
+    }
+}
+
+fn decode_knowledge_event(payload: &[u8]) -> Result<Fact> {
+    let event: KnowledgeEvent = bincode::deserialize(payload)
+        .context("decode durable Datalog knowledge event")?;
+    ensure!(event.version == KNOWLEDGE_EVENT_VERSION, "unsupported knowledge event version");
+    Ok(event.fact)
+}
+
+
+#[cfg(test)]
+mod knowledge_atomicity_tests {
+    use super::*;
+    use kalki_datalog::{Atom, Literal, PatternTerm, Term};
+    use tempfile::tempdir;
+
+    #[test]
+    fn failed_candidate_evaluation_does_not_advance_durable_head() {
+        let dir = tempdir().unwrap();
+        let rules = vec![Rule {
+            id: 1,
+            head: Atom { predicate: 2, terms: vec![PatternTerm::Var(0), PatternTerm::Var(1)] },
+            body: vec![Literal::Positive(Atom { predicate: 1, terms: vec![PatternTerm::Var(0), PatternTerm::Var(1)] })],
+        }];
+        let mut partition = KnowledgePartition::open(dir.path().join("bounded.redb"), 3, "edge-mu", rules, 1).unwrap();
+        let before_head = partition.head().unwrap();
+        let before_root = partition.state_root();
+        let fact = Fact { predicate: 1, terms: vec![Term::Symbol(1), Term::Symbol(2)] };
+        assert!(partition.append_fact(fact).is_err());
+        assert_eq!(partition.head().unwrap(), before_head);
+        assert_eq!(partition.state_root(), before_root);
+        partition.verify_durable_history().unwrap();
+    }
 }
