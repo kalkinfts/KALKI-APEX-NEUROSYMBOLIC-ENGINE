@@ -1,6 +1,7 @@
 //! Segmented, append-only partition WAL with hash-chain validation.
 //! Only an incomplete final frame is truncated. Complete corruption fails closed.
 use blake3::Hasher;
+use fs2::FileExt;
 use std::{fs::{self,File,OpenOptions},io::{self,Read,Seek,SeekFrom,Write},path::{Path,PathBuf}};
 
 const MAGIC:&[u8;8]=b"KALWAL01";
@@ -19,7 +20,7 @@ pub enum WalError { Io(io::Error), InvalidData(&'static str), FrameTooLarge, Seq
 impl From<io::Error> for WalError { fn from(e:io::Error)->Self { Self::Io(e) } }
 
 pub struct SegmentedWal {
-    directory:PathBuf, file:File, segment_index:u64, offset:u64,
+    directory:PathBuf, file:File, _writer_lock:File, segment_index:u64, offset:u64,
     segment_bytes:u64, max_frame_bytes:usize, next_sequence:u64, last_hash:[u8;32],
     entries:Vec<WalEntry>, poisoned:bool,
 }
@@ -34,6 +35,12 @@ impl SegmentedWal {
         }
         let directory=path.as_ref().to_path_buf();
         fs::create_dir_all(&directory)?;
+        // Hold an OS advisory lock for the full writer lifetime. The lock file is
+        // intentionally persistent: deleting it could let a second opener lock a
+        // different inode while the first process still owns the original inode.
+        let writer_lock=OpenOptions::new().create(true).read(true).write(true)
+            .open(directory.join(".writer.lock"))?;
+        FileExt::try_lock_exclusive(&writer_lock)?;
         let mut indexes=Vec::new();
         for entry in fs::read_dir(&directory)? {
             let entry=entry?; let name=entry.file_name(); let name=name.to_string_lossy();
@@ -103,7 +110,7 @@ impl SegmentedWal {
         let segment_index=*indexes.last().ok_or(WalError::InvalidData("missing WAL segment"))?;
         let mut file=current_file.ok_or(WalError::InvalidData("missing active WAL file"))?;
         file.seek(SeekFrom::Start(current_offset))?;
-        Ok(Self { directory,file,segment_index,offset:current_offset,segment_bytes,max_frame_bytes,next_sequence:expected_seq,
+        Ok(Self { directory,file,_writer_lock:writer_lock,segment_index,offset:current_offset,segment_bytes,max_frame_bytes,next_sequence:expected_seq,
             last_hash:previous_segment,entries:all,poisoned:false })
     }
 
@@ -143,7 +150,16 @@ fn create_segment(directory:&Path,index:u64,previous:[u8;32])->Result<(),WalErro
     let path=segment_path(directory,index);
     let mut file=OpenOptions::new().write(true).create_new(true).open(path)?;
     file.write_all(MAGIC)?; file.write_all(&VERSION.to_be_bytes())?;
-    file.write_all(&index.to_be_bytes())?; file.write_all(&previous)?; file.sync_all()?; Ok(())
+    file.write_all(&index.to_be_bytes())?; file.write_all(&previous)?; file.sync_all()?;
+    sync_directory(directory)?;
+    Ok(())
+}
+fn sync_directory(directory:&Path)->Result<(),WalError> {
+    #[cfg(unix)]
+    File::open(directory)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = directory;
+    Ok(())
 }
 fn read_segment_header(file:&mut File)->Result<(u64,[u8;32]),WalError> {
     file.seek(SeekFrom::Start(0))?;
