@@ -306,6 +306,40 @@ mod tests {
     }
 
     #[test]
+    fn core_constructor_rejects_unverified_initial_lock_and_high_qc() {
+        let (set, keys) = fixture();
+        let mut invalid_lock = qc(&set, &keys, 1, [7; 32]);
+        invalid_lock.votes[0].signature[0] ^= 1;
+        let lock_state = LockState {
+            locked_qc: Some(invalid_lock),
+            current_view: 2,
+            ..LockState::default()
+        };
+        assert!(matches!(
+            HotStuff2Core::new(0, set.clone(), lock_state),
+            Err(ConsensusError::InvalidSignature)
+        ));
+
+        let mut invalid_high = qc(&set, &keys, 1, [8; 32]);
+        invalid_high.votes[0].signature[0] ^= 1;
+        let high_state = LockState {
+            high_qc: Some(invalid_high),
+            current_view: 2,
+            ..LockState::default()
+        };
+        assert!(matches!(
+            HotStuff2Core::new(0, set.clone(), high_state),
+            Err(ConsensusError::InvalidSignature)
+        ));
+
+        let invalid_view = LockState { current_view: 0, ..LockState::default() };
+        assert!(matches!(
+            HotStuff2Core::new(0, set, invalid_view),
+            Err(ConsensusError::InvalidProposal)
+        ));
+    }
+
+    #[test]
     fn validator_status_report_is_derived_from_local_lock_state() {
         let (set, keys) = fixture();
         let lock = qc(&set, &keys, 1, [7; 32]);
