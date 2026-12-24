@@ -543,8 +543,31 @@ pub struct HotStuff2Core {
 
 impl HotStuff2Core {
     pub fn new(validator_id: u32, validators: ValidatorSet, state: LockState) -> Result<Self, ConsensusError> {
-        if !validators.members.contains_key(&validator_id) { return Err(ConsensusError::UnknownValidator); }
-        Ok(Self { validator_id, validators, state, voted_prepare: BTreeMap::new(), voted_vote2: BTreeMap::new() })
+        if !validators.members.contains_key(&validator_id) {
+            return Err(ConsensusError::UnknownValidator);
+        }
+        if state.current_view == 0 {
+            return Err(ConsensusError::InvalidProposal);
+        }
+        if let Some(qc) = &state.high_qc {
+            qc.verify(&validators)?;
+            if qc.phase != VotePhase::Prepare {
+                return Err(ConsensusError::InvalidPhase);
+            }
+        }
+        if let Some(qc) = &state.locked_qc {
+            qc.verify(&validators)?;
+            if qc.phase != VotePhase::Prepare {
+                return Err(ConsensusError::InvalidPhase);
+            }
+        }
+        Ok(Self {
+            validator_id,
+            validators,
+            state,
+            voted_prepare: BTreeMap::new(),
+            voted_vote2: BTreeMap::new(),
+        })
     }
 
     /// Rebuild safety-critical state from the authenticated, durable WAL prefix.
