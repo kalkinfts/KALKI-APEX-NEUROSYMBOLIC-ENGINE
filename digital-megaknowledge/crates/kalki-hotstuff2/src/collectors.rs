@@ -137,9 +137,8 @@ impl TimeoutCollector {
 
 #[cfg(test)]
 mod tests {
-    use crate::{
-        EpochSyncCollector, EpochWish, TimeoutCollector, TimeoutVote, ValidatorSet,
-    };
+    use crate::collectors::{EpochSyncCollector, TimeoutCollector};
+    use crate::{EpochWish, TimeoutVote, ValidatorSet};
     use ed25519_dalek::SigningKey;
     use std::collections::BTreeMap;
 
