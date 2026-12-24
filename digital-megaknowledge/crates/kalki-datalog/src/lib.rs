@@ -31,7 +31,7 @@ pub struct Rule { pub id: u32, pub head: Atom, pub body: Vec<Literal> }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DatalogError { DuplicateRule(u32), UnsafeRule(u32), UnstratifiableNegation, IterationLimit }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct DatalogEngine {
     relations: BTreeMap<u64, BTreeSet<Fact>>,
     rules: Vec<Rule>,
