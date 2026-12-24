@@ -411,7 +411,7 @@ mod tests {
 #[cfg(test)]
 mod knowledge_partition_tests {
     use super::*;
-    use kalki_datalog::{Atom, Fact, Literal, PatternTerm, Rule, Term};
+    use kalki_datalog::{Atom, DatalogEngine, Fact, Literal, PatternTerm, Rule, Term};
     use tempfile::tempdir;
 
     fn var(id: u32) -> PatternTerm { PatternTerm::Var(id) }
@@ -484,7 +484,8 @@ mod knowledge_partition_tests {
         let events = source.read_range(1, 2).unwrap();
         target.apply_remote(&events[0]).unwrap();
         target.apply_remote(&events[1]).unwrap();
-        assert_eq!(target.apply_remote(&events[1]).unwrap(), ApplyOutcome::Duplicate(target.head().unwrap()));
+        let duplicate_head = target.head().unwrap();
+        assert_eq!(target.apply_remote(&events[1]).unwrap(), ApplyOutcome::Duplicate(duplicate_head));
         assert_eq!(source.state_root(), target.state_root());
     }
 }
