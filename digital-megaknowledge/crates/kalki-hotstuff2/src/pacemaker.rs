@@ -3,7 +3,11 @@
 //! This is the bounded pacemaker primitive. The full HotStuff-2 epoch-view
 //! synchronization protocol (t+1-view epochs and responsive double-certificate
 //! fast path) is not yet implemented by this module.
-use crate::{ConsensusError, ConsensusWal, EpochSyncCertificate, TimeoutCertificate, ValidatorSet, WalRecord};
+use crate::collectors::{EpochSyncCollector, TimeoutCollector};
+use crate::{
+    ConsensusError, ConsensusWal, EpochSyncCertificate, EpochWish, HotStuff2Core,
+    TimeoutCertificate, TimeoutVote, ValidatorSet, WalRecord,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pacemaker {
@@ -26,6 +30,113 @@ impl Pacemaker {
         let exponent = view.saturating_sub(1).min(63) as u32;
         self.base_timeout_ms.saturating_mul(1_u64.checked_shl(exponent).unwrap_or(u64::MAX))
             .min(self.max_timeout_ms)
+    }
+
+    fn ensure_core_view(&self, core: &HotStuff2Core) -> Result<(), ConsensusError> {
+        if self.current_view != core.state.current_view {
+            return Err(ConsensusError::InvalidCertificate);
+        }
+        Ok(())
+    }
+
+    pub fn begin_epoch_sync(
+        &self,
+        core: &HotStuff2Core,
+        target_view: u64,
+    ) -> Result<EpochSyncCollector, ConsensusError> {
+        self.ensure_core_view(core)?;
+        if target_view <= self.current_view {
+            return Err(ConsensusError::InvalidCertificate);
+        }
+        EpochSyncCollector::new(&core.validators, target_view)
+    }
+
+    pub fn begin_timeout_collection(
+        &self,
+        core: &HotStuff2Core,
+        target_view: u64,
+    ) -> Result<TimeoutCollector, ConsensusError> {
+        self.ensure_core_view(core)?;
+        if target_view <= self.current_view {
+            return Err(ConsensusError::InvalidCertificate);
+        }
+        TimeoutCollector::new(&core.validators, target_view)
+    }
+
+    /// Collect an authenticated epoch wish. When quorum is reached, the
+    /// certificate is fsynced into the core WAL before either view advances.
+    pub fn collect_epoch_wish(
+        &mut self,
+        collector: &mut EpochSyncCollector,
+        wish: EpochWish,
+        core: &mut HotStuff2Core,
+        wal: &mut ConsensusWal,
+    ) -> Result<Option<EpochSyncCertificate>, ConsensusError> {
+        self.ensure_core_view(core)?;
+        if collector.target_view() <= self.current_view {
+            return Err(ConsensusError::InvalidCertificate);
+        }
+        let certificate = collector.add_wish(wish, &core.validators)?;
+        if let Some(certificate) = certificate {
+            core.advance_epoch(&certificate, wal)?;
+            self.current_view = core.state.current_view;
+            Ok(Some(certificate))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Retry a completed epoch certificate after a transient WAL write error.
+    pub fn advance_collected_epoch(
+        &mut self,
+        collector: &EpochSyncCollector,
+        core: &mut HotStuff2Core,
+        wal: &mut ConsensusWal,
+    ) -> Result<bool, ConsensusError> {
+        self.ensure_core_view(core)?;
+        let Some(certificate) = collector.certificate(&core.validators)? else {
+            return Ok(false);
+        };
+        core.advance_epoch(&certificate, wal)?;
+        self.current_view = core.state.current_view;
+        Ok(true)
+    }
+
+    pub fn collect_timeout_vote(
+        &mut self,
+        collector: &mut TimeoutCollector,
+        vote: TimeoutVote,
+        core: &mut HotStuff2Core,
+        wal: &mut ConsensusWal,
+    ) -> Result<Option<TimeoutCertificate>, ConsensusError> {
+        self.ensure_core_view(core)?;
+        if collector.target_view() <= self.current_view {
+            return Err(ConsensusError::InvalidCertificate);
+        }
+        let certificate = collector.add_vote(vote, &core.validators)?;
+        if let Some(certificate) = certificate {
+            core.advance_view(&certificate, wal)?;
+            self.current_view = core.state.current_view;
+            Ok(Some(certificate))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Retry a completed timeout certificate after a transient WAL write error.
+    pub fn advance_collected_timeout(
+        &mut self,
+        collector: &TimeoutCollector,
+        core: &mut HotStuff2Core,
+        wal: &mut ConsensusWal,
+    ) -> Result<bool, ConsensusError> {
+        self.ensure_core_view(core)?;
+        let Some(certificate) = collector.certificate(&core.validators)? else {
+            return Ok(false);
+        };
+        core.advance_view(&certificate, wal)?;
+        self.current_view = core.state.current_view;
+        Ok(true)
     }
 
     /// Advances only on an authenticated HotStuff-2 epoch synchronization
