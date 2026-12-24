@@ -198,3 +198,18 @@ A green CI run proves only the checks actually configured and executed on that c
 This design does not claim 3000 EB of memory, physical self-healing nanoparticles, universal 963 Hz enforcement, quantum hardware, perpetual operation, absolute sovereignty over other systems, or immunity to compromise. It does not authorize unrestricted autonomous access to the Internet, devices, accounts or infrastructure.
 
 The engineering target is ambitious but testable: a source-grounded, deterministic where required, probabilistic where useful, cryptographically auditable and policy-bounded knowledge-to-action fabric.
+
+## 8. Prior-art boundary and research differentiation
+
+This design is not claimed to be the first knowledge compiler, provenance graph, proof-carrying agent, or deterministic agent governance system. Related work already covers important pieces:
+
+- Agent-driven scientific knowledge compilation with source-linked graph updates: https://arxiv.org/abs/2608.29612
+- Hybrid immutable event ledger and regenerable provenance graph for agentic retrieval: https://arxiv.org/abs/2612.27248
+- Proof-carrying agent actions and runtime governance: https://arxiv.org/abs/2606.04104
+- Provenance-based runtime defense for agent action chains: https://arxiv.org/abs/2609.30830
+- Type-and-effect trace safety for MCP-enabled workflows, with a Rocq formalisation: https://doi.org/10.1016/j.jlamp.2026.101191
+- Proof-carrying CRDT updates: https://publikationen.bibliothek.kit.edu/en/1000180970
+
+Therefore, the research contribution must be established by a precise gap analysis and experiments, not by asserting that the component ideas are unprecedented. Candidate differentiation to test is the integrated, reproducible lifecycle across (a) source-preserving observation capture, (b) typed causal evidence compilation, (c) independent deterministic derivation verification, (d) authority-bound action certificates, (e) bounded replicated state transitions, and (f) crash-recoverable outcome feedback in one versioned protocol and executable reference implementation.
+
+Before publication, perform a systematic prior-art search, identify the closest competing systems, implement a baseline comparison, and publish benchmark data and limitations. The integrated combination may be valuable even where individual primitives are established.
