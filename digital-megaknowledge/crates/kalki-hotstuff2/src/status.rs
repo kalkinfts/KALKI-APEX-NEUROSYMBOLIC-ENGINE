@@ -309,12 +309,20 @@ mod tests {
     fn validator_status_report_is_derived_from_local_lock_state() {
         let (set, keys) = fixture();
         let lock = qc(&set, &keys, 1, [7; 32]);
-        let state = LockState {
-            locked_qc: Some(lock.clone()),
-            current_view: 2,
-            ..LockState::default()
-        };
-        let core = HotStuff2Core::new(0, set, state).unwrap();
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("validator.wal");
+        let mut wal = crate::ConsensusWal::open(&path).unwrap();
+        wal.append(&crate::WalRecord::Locked(lock.clone())).unwrap();
+        wal.append(&crate::WalRecord::ViewAdvanced(crate::TimeoutCertificate {
+            chain_id: set.chain_id,
+            validator_set_hash: set.validator_set_hash(),
+            epoch: set.epoch,
+            target_view: 2,
+            votes: (0..set.quorum()).map(|id| crate::TimeoutVote::sign(&set, 2, id as u32, &keys[id])).collect(),
+        })).unwrap();
+        drop(wal);
+        let records = crate::ConsensusWal::recover_records(&path).unwrap();
+        let core = HotStuff2Core::recover(0, set, &records, |_| true, |_, _, _| true).unwrap();
         let report = core.create_status_report(2, &keys[0]).unwrap();
         assert_eq!(report.locked_qc, Some(lock));
         assert_eq!(core.create_status_report(3, &keys[0]), Err(ConsensusError::InvalidProposal));
