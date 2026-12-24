@@ -39,7 +39,7 @@ impl SegmentedWal {
         // intentionally persistent: deleting it could let a second opener lock a
         // different inode while the first process still owns the original inode.
         let writer_lock=OpenOptions::new().create(true).read(true).write(true)
-            .open(directory.join(".writer.lock"))?;
+            .truncate(false).open(directory.join(".writer.lock"))?;
         FileExt::try_lock_exclusive(&writer_lock)?;
         let mut indexes=Vec::new();
         for entry in fs::read_dir(&directory)? {
