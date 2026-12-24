@@ -411,7 +411,7 @@ mod tests {
 #[cfg(test)]
 mod knowledge_partition_tests {
     use super::*;
-    use kalki_datalog::{Atom, DatalogEngine, Fact, Literal, PatternTerm, Rule, Term};
+    use kalki_datalog::{Atom, Fact, Literal, PatternTerm, Rule, Term};
     use tempfile::tempdir;
 
     fn var(id: u32) -> PatternTerm { PatternTerm::Var(id) }
@@ -565,7 +565,12 @@ impl KnowledgePartition {
     /// Exact duplicates are idempotent and do not mutate the in-memory engine.
     pub fn apply_remote(&mut self, event: &ActorEvent) -> Result<ApplyOutcome> {
         ensure!(event.actor == self.actor, "remote event belongs to a different actor stream");
-        event.verify(self.ledger.epoch, event.sequence, &event.previous_hash)?;
+        let current = self.ledger.head(&self.actor)?;
+        if event.sequence <= current.sequence {
+            return self.ledger.apply_remote(event);
+        }
+        let expected_sequence = current.sequence.checked_add(1).context("actor sequence exhausted")?;
+        event.verify(self.ledger.epoch, expected_sequence, &current.digest)?;
         let fact = decode_knowledge_event(&event.payload)?;
         let mut candidate = self.engine.clone();
         candidate.insert_base_fact(fact);
