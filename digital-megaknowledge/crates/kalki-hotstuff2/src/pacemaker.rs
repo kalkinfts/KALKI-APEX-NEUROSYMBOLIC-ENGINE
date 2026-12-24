@@ -160,8 +160,8 @@ mod tests {
         let mut wal = ConsensusWal::open(&path).unwrap();
         let mut pm = Pacemaker::new(1,100,10_000).unwrap();
         let mut collector = pm.begin_timeout_collection(&core, 2).unwrap();
-        for id in 0..3 {
-            let vote = TimeoutVote::sign(&validators, 2, id, &keys[id as usize]);
+        for (id, key) in keys.iter().take(3).enumerate() {
+            let vote = TimeoutVote::sign(&validators, 2, id as u32, key);
             let result = pm.collect_timeout_vote(&mut collector, vote, &mut core, &mut wal).unwrap();
             if id < 2 { assert!(result.is_none()); } else { assert!(result.is_some()); }
         }
@@ -187,8 +187,8 @@ mod tests {
         let path = dir.path().join("epoch-sync.wal");
         let mut wal = ConsensusWal::open(&path).unwrap();
 
-        for id in 0..2 {
-            let wish = EpochWish::sign(&validators, 2, id, &keys[id as usize]);
+        for (id, key) in keys.iter().take(2).enumerate() {
+            let wish = EpochWish::sign(&validators, 2, id as u32, key);
             assert!(pacemaker.collect_epoch_wish(&mut collector, wish, &mut core, &mut wal).unwrap().is_none());
         }
         let wish = EpochWish::sign(&validators, 2, 2, &keys[2]);
@@ -214,8 +214,8 @@ mod tests {
         let path = dir.path().join("timeout.wal");
         let mut wal = ConsensusWal::open(&path).unwrap();
 
-        for id in 0..2 {
-            let vote = TimeoutVote::sign(&validators, 2, id, &keys[id as usize]);
+        for (id, key) in keys.iter().take(2).enumerate() {
+            let vote = TimeoutVote::sign(&validators, 2, id as u32, key);
             assert!(pacemaker.collect_timeout_vote(&mut collector, vote, &mut core, &mut wal).unwrap().is_none());
         }
         let vote = TimeoutVote::sign(&validators, 2, 2, &keys[2]);
