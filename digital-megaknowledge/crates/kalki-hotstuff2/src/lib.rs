@@ -1007,8 +1007,8 @@ mod epoch_sync_tests {
         let mut wal = ConsensusWal::open(&path).unwrap();
         let mut pacemaker = pacemaker::Pacemaker::new(1, 100, 10_000).unwrap();
         let mut collector = pacemaker.begin_epoch_sync(&core, 2).unwrap();
-        for id in 0..set.quorum() {
-            let wish = EpochWish::sign(&set, 2, id as u32, &keys[id]);
+        for (id, key) in keys.iter().take(set.quorum()).enumerate() {
+            let wish = EpochWish::sign(&set, 2, id as u32, key);
             let result = pacemaker.collect_epoch_wish(&mut collector, wish, &mut core, &mut wal).unwrap();
             if id + 1 < set.quorum() { assert!(result.is_none()); } else { assert!(result.is_some()); }
         }
