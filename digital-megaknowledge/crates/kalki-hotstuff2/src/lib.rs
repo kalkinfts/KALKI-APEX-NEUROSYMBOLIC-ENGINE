@@ -638,6 +638,23 @@ impl HotStuff2Core {
         Ok(())
     }
 
+    /// Persist an epoch synchronization certificate before advancing the
+    /// consensus core's authoritative view.
+    pub fn advance_epoch(
+        &mut self,
+        certificate: &EpochSyncCertificate,
+        wal: &mut ConsensusWal,
+    ) -> Result<(), ConsensusError> {
+        certificate.verify(&self.validators)?;
+        if certificate.target_view <= self.state.current_view {
+            return Ok(());
+        }
+        wal.append(&WalRecord::EpochSynchronized(certificate.clone()))
+            .map_err(|e| ConsensusError::Wal(e.to_string()))?;
+        self.state.current_view = certificate.target_view;
+        Ok(())
+    }
+
     pub fn vote_prepare(
         &mut self,
         proposal: &StateTransitionProposal,
