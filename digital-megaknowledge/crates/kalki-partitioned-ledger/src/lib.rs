@@ -7,7 +7,8 @@
 //! Callers MUST authenticate an envelope before passing its payload to append
 //! or apply_remote.
 
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
+use kalki_datalog::{DatalogEngine, Fact, Rule};
 use redb::{Database, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -20,6 +21,8 @@ const ROOT_DOMAIN: &[u8] = b"KALKI-01101983-PARTITIONED-ROOT-V1\0";
 const MAX_ACTOR_BYTES: usize = 256;
 const MAX_PAYLOAD_BYTES: usize = 1024 * 1024;
 const MAX_REPLAY_EVENTS: u64 = 100_000;
+const KNOWLEDGE_EVENT_VERSION: u16 = 1;
+const KNOWLEDGE_STATE_DOMAIN: &[u8] = b"KALKI-01101983-DATALOG-PARTITION-STATE-V1\\0";
 
 const EVENTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("actor_events_v1");
 const HEADS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("actor_heads_v1");
@@ -484,4 +487,124 @@ mod knowledge_partition_tests {
         assert_eq!(target.apply_remote(&events[1]).unwrap(), ApplyOutcome::Duplicate(target.head().unwrap()));
         assert_eq!(source.state_root(), target.state_root());
     }
+}
+
+
+/// Versioned durable event carrying a canonical Datalog base fact.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+struct KnowledgeEvent {
+    version: u16,
+    fact: Fact,
+}
+
+/// Couples the append-only actor log to deterministic Datalog evaluation.
+/// A candidate state is evaluated before persistence; the in-memory state is
+/// replaced only after the redb transaction commits. Restart reconstructs the
+/// state by replaying the authenticated actor stream in sequence order.
+pub struct KnowledgePartition {
+    ledger: PartitionedLedger,
+    actor: String,
+    engine: DatalogEngine,
+    rules_digest: [u8; 32],
+    max_rounds: usize,
+}
+
+impl KnowledgePartition {
+    pub fn open(
+        path: impl AsRef<Path>,
+        epoch: u32,
+        actor: impl Into<String>,
+        mut rules: Vec<Rule>,
+        max_rounds: usize,
+    ) -> Result<Self> {
+        ensure!(max_rounds > 0, "Datalog round limit must be nonzero");
+        let actor = actor.into();
+        validate_actor(&actor)?;
+        rules.sort_by_key(|rule| rule.id);
+        let rules_bytes = bincode::serialize(&rules)?;
+        let mut rules_hasher = blake3::Hasher::new();
+        rules_hasher.update(b"KALKI-01101983-DATALOG-RULESET-V1\\0");
+        rules_hasher.update(&rules_bytes);
+        let rules_digest = *rules_hasher.finalize().as_bytes();
+
+        let mut engine = DatalogEngine::new();
+        for rule in rules {
+            engine.add_rule(rule).map_err(|error| anyhow!("invalid Datalog ruleset: {error:?}"))?;
+        }
+        let ledger = PartitionedLedger::open(path, epoch)?;
+        let head = ledger.head(&actor)?;
+        if head.sequence > 0 {
+            for event in ledger.read_range(&actor, 1, head.sequence)? {
+                let fact = decode_knowledge_event(&event.payload)?;
+                engine.insert_base_fact(fact);
+                engine.run_fixpoint(max_rounds)
+                    .map_err(|error| anyhow!("Datalog replay failed: {error:?}"))?;
+            }
+        }
+        Ok(Self { ledger, actor, engine, rules_digest, max_rounds })
+    }
+
+    /// Persist a base fact and publish its derived state only after commit.
+    pub fn append_fact(&mut self, fact: Fact) -> Result<[u8; 32]> {
+        let mut candidate = self.engine.clone();
+        candidate.insert_base_fact(fact.clone());
+        candidate.run_fixpoint(self.max_rounds)
+            .map_err(|error| anyhow!("Datalog evaluation rejected event: {error:?}"))?;
+        let payload = bincode::serialize(&KnowledgeEvent {
+            version: KNOWLEDGE_EVENT_VERSION,
+            fact,
+        })?;
+        self.ledger.append(&self.actor, &payload)?;
+        self.engine = candidate;
+        Ok(self.state_root())
+    }
+
+    /// Validate and evaluate remote data before the durable replication commit.
+    /// Exact duplicates are idempotent and do not mutate the in-memory engine.
+    pub fn apply_remote(&mut self, event: &ActorEvent) -> Result<ApplyOutcome> {
+        ensure!(event.actor == self.actor, "remote event belongs to a different actor stream");
+        event.verify(self.ledger.epoch, event.sequence, &event.previous_hash)?;
+        let fact = decode_knowledge_event(&event.payload)?;
+        let mut candidate = self.engine.clone();
+        candidate.insert_base_fact(fact);
+        candidate.run_fixpoint(self.max_rounds)
+            .map_err(|error| anyhow!("remote Datalog evaluation rejected event: {error:?}"))?;
+        let outcome = self.ledger.apply_remote(event)?;
+        if matches!(outcome, ApplyOutcome::Applied(_)) {
+            self.engine = candidate;
+        }
+        Ok(outcome)
+    }
+
+    pub fn head(&self) -> Result<ActorHead> {
+        self.ledger.head(&self.actor)
+    }
+
+    pub fn read_range(&self, first: u64, last: u64) -> Result<Vec<ActorEvent>> {
+        self.ledger.read_range(&self.actor, first, last)
+    }
+
+    pub fn contains(&self, fact: &Fact) -> bool {
+        self.engine.facts(fact.predicate).is_some_and(|facts| facts.contains(fact))
+    }
+
+    /// State root binds both the ordered rule-set identity and evaluated facts.
+    pub fn state_root(&self) -> [u8; 32] {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(KNOWLEDGE_STATE_DOMAIN);
+        hasher.update(&self.rules_digest);
+        hasher.update(&self.engine.state_root());
+        *hasher.finalize().as_bytes()
+    }
+
+    pub fn verify_durable_history(&self) -> Result<[u8; 32]> {
+        self.ledger.verify_all()
+    }
+}
+
+fn decode_knowledge_event(payload: &[u8]) -> Result<Fact> {
+    let event: KnowledgeEvent = bincode::deserialize(payload)
+        .context("decode durable Datalog knowledge event")?;
+    ensure!(event.version == KNOWLEDGE_EVENT_VERSION, "unsupported knowledge event version");
+    Ok(event.fact)
 }
