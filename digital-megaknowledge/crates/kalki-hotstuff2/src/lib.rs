@@ -543,8 +543,38 @@ pub struct HotStuff2Core {
 
 impl HotStuff2Core {
     pub fn new(validator_id: u32, validators: ValidatorSet, state: LockState) -> Result<Self, ConsensusError> {
-        if !validators.members.contains_key(&validator_id) { return Err(ConsensusError::UnknownValidator); }
-        Ok(Self { validator_id, validators, state, voted_prepare: BTreeMap::new(), voted_vote2: BTreeMap::new() })
+        if !validators.members.contains_key(&validator_id) {
+            return Err(ConsensusError::UnknownValidator);
+        }
+        if state.current_view == 0 {
+            return Err(ConsensusError::InvalidProposal);
+        }
+        if let Some(qc) = &state.high_qc {
+            qc.verify(&validators)?;
+            if qc.phase != VotePhase::Prepare {
+                return Err(ConsensusError::InvalidPhase);
+            }
+        }
+        if let Some(qc) = &state.locked_qc {
+            qc.verify(&validators)?;
+            if qc.phase != VotePhase::Prepare {
+                return Err(ConsensusError::InvalidPhase);
+            }
+        }
+        if let (Some(high), Some(locked)) = (&state.high_qc, &state.locked_qc) {
+            if high.view < locked.view
+                || (high.view == locked.view && high.block_hash != locked.block_hash)
+            {
+                return Err(ConsensusError::InvalidCertificate);
+            }
+        }
+        Ok(Self {
+            validator_id,
+            validators,
+            state,
+            voted_prepare: BTreeMap::new(),
+            voted_vote2: BTreeMap::new(),
+        })
     }
 
     /// Rebuild safety-critical state from the authenticated, durable WAL prefix.
@@ -633,6 +663,23 @@ impl HotStuff2Core {
         certificate.verify(&self.validators)?;
         if certificate.target_view <= self.state.current_view { return Ok(()); }
         wal.append(&WalRecord::ViewAdvanced(certificate.clone()))
+            .map_err(|e| ConsensusError::Wal(e.to_string()))?;
+        self.state.current_view = certificate.target_view;
+        Ok(())
+    }
+
+    /// Persist an epoch synchronization certificate before advancing the
+    /// consensus core's authoritative view.
+    pub fn advance_epoch(
+        &mut self,
+        certificate: &EpochSyncCertificate,
+        wal: &mut ConsensusWal,
+    ) -> Result<(), ConsensusError> {
+        certificate.verify(&self.validators)?;
+        if certificate.target_view <= self.state.current_view {
+            return Ok(());
+        }
+        wal.append(&WalRecord::EpochSynchronized(certificate.clone()))
             .map_err(|e| ConsensusError::Wal(e.to_string()))?;
         self.state.current_view = certificate.target_view;
         Ok(())
@@ -954,14 +1001,22 @@ mod epoch_sync_tests {
     #[test]
     fn epoch_sync_is_durable_before_pacemaker_advances() {
         let (set, keys) = fixture();
-        let certificate = certificate(&set, &keys, 2);
+        let mut core = HotStuff2Core::new(0, set.clone(), LockState::default()).unwrap();
         let dir = tempdir().unwrap();
         let path = dir.path().join("epoch-sync.wal");
         let mut wal = ConsensusWal::open(&path).unwrap();
         let mut pacemaker = pacemaker::Pacemaker::new(1, 100, 10_000).unwrap();
-        pacemaker.advance_epoch(&certificate, &set, &mut wal).unwrap();
+        let mut collector = pacemaker.begin_epoch_sync(&core, 2).unwrap();
+        for (id, key) in keys.iter().take(set.quorum()).enumerate() {
+            let wish = EpochWish::sign(&set, 2, id as u32, key);
+            let result = pacemaker.collect_epoch_wish(&mut collector, wish, &mut core, &mut wal).unwrap();
+            if id + 1 < set.quorum() { assert!(result.is_none()); } else { assert!(result.is_some()); }
+        }
         assert_eq!(pacemaker.current_view(), 2);
+        assert_eq!(core.state.current_view, 2);
         let records = ConsensusWal::recover_records(&path).unwrap();
         assert!(matches!(records.as_slice(), [WalRecord::EpochSynchronized(_)]));
+        let recovered = HotStuff2Core::recover(0, set, &records, |_| true, |_, _, _| true).unwrap();
+        assert_eq!(recovered.state.current_view, 2);
     }
 }
