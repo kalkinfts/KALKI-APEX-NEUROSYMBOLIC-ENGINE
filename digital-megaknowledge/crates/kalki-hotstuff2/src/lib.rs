@@ -10,6 +10,7 @@
 mod wal;
 pub mod pacemaker;
 pub mod status;
+pub mod collectors;
 
 pub use wal::{ConsensusWal, WalRecord};
 
