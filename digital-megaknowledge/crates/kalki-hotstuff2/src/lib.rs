@@ -971,14 +971,22 @@ mod epoch_sync_tests {
     #[test]
     fn epoch_sync_is_durable_before_pacemaker_advances() {
         let (set, keys) = fixture();
-        let certificate = certificate(&set, &keys, 2);
+        let mut core = HotStuff2Core::new(0, set.clone(), LockState::default()).unwrap();
         let dir = tempdir().unwrap();
         let path = dir.path().join("epoch-sync.wal");
         let mut wal = ConsensusWal::open(&path).unwrap();
         let mut pacemaker = pacemaker::Pacemaker::new(1, 100, 10_000).unwrap();
-        pacemaker.advance_epoch(&certificate, &set, &mut wal).unwrap();
+        let mut collector = pacemaker.begin_epoch_sync(&core, 2).unwrap();
+        for id in 0..set.quorum() {
+            let wish = EpochWish::sign(&set, 2, id as u32, &keys[id]);
+            let result = pacemaker.collect_epoch_wish(&mut collector, wish, &mut core, &mut wal).unwrap();
+            if id + 1 < set.quorum() { assert!(result.is_none()); } else { assert!(result.is_some()); }
+        }
         assert_eq!(pacemaker.current_view(), 2);
+        assert_eq!(core.state.current_view, 2);
         let records = ConsensusWal::recover_records(&path).unwrap();
         assert!(matches!(records.as_slice(), [WalRecord::EpochSynchronized(_)]));
+        let recovered = HotStuff2Core::recover(0, set, &records, |_| true, |_, _, _| true).unwrap();
+        assert_eq!(recovered.state.current_view, 2);
     }
 }
