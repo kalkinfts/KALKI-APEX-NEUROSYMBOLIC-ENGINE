@@ -403,3 +403,72 @@ mod tests {
     }
 
 }
+
+
+#[cfg(test)]
+mod actor_anti_entropy_plan_tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn identifies_a_remote_suffix_that_the_local_actor_must_pull() {
+        let dir = tempdir().unwrap();
+        let local = PartitionedLedger::open(dir.path().join("local.redb"), 71).unwrap();
+        let remote = PartitionedLedger::open(dir.path().join("remote.redb"), 71).unwrap();
+        let first = remote.append("actor-a", b"event-1").unwrap();
+        local.apply_remote(&first).unwrap();
+        remote.append("actor-a", b"event-2").unwrap();
+
+        assert_eq!(
+            local.plan_sync(&remote, "actor-a").unwrap(),
+            ActorSyncPlan::Pull { first_sequence: 2, last_sequence: 2 }
+        );
+    }
+
+    #[test]
+    fn identifies_a_local_suffix_that_the_remote_must_pull() {
+        let dir = tempdir().unwrap();
+        let local = PartitionedLedger::open(dir.path().join("local.redb"), 72).unwrap();
+        let remote = PartitionedLedger::open(dir.path().join("remote.redb"), 72).unwrap();
+        local.append("actor-a", b"event-1").unwrap();
+        local.append("actor-a", b"event-2").unwrap();
+        remote.append("actor-a", b"event-1").unwrap();
+
+        assert_eq!(
+            local.plan_sync(&remote, "actor-a").unwrap(),
+            ActorSyncPlan::Push { first_sequence: 2, last_sequence: 2 }
+        );
+    }
+
+    #[test]
+    fn detects_a_fork_and_reports_the_verified_common_prefix() {
+        let dir = tempdir().unwrap();
+        let local = PartitionedLedger::open(dir.path().join("local.redb"), 73).unwrap();
+        let remote = PartitionedLedger::open(dir.path().join("remote.redb"), 73).unwrap();
+        local.append("actor-a", b"shared").unwrap();
+        remote.append("actor-a", b"shared").unwrap();
+        local.append("actor-a", b"local-fork").unwrap();
+        remote.append("actor-a", b"remote-fork").unwrap();
+
+        let plan = local.plan_sync(&remote, "actor-a").unwrap();
+        assert!(matches!(plan, ActorSyncPlan::Diverged {
+            common_prefix: 1,
+            local_head: ActorHead { sequence: 2, .. },
+            remote_head: ActorHead { sequence: 2, .. },
+        }));
+    }
+
+    #[test]
+    fn identical_streams_are_already_in_sync() {
+        let dir = tempdir().unwrap();
+        let local = PartitionedLedger::open(dir.path().join("local.redb"), 74).unwrap();
+        let remote = PartitionedLedger::open(dir.path().join("remote.redb"), 74).unwrap();
+        local.append("actor-a", b"same").unwrap();
+        remote.append("actor-a", b"same").unwrap();
+
+        assert!(matches!(
+            local.plan_sync(&remote, "actor-a").unwrap(),
+            ActorSyncPlan::InSync { head: ActorHead { sequence: 1, .. } }
+        ));
+    }
+}
