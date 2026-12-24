@@ -403,3 +403,85 @@ mod tests {
     }
 
 }
+
+
+#[cfg(test)]
+mod knowledge_partition_tests {
+    use super::*;
+    use kalki_datalog::{Atom, Fact, Literal, PatternTerm, Rule, Term};
+    use tempfile::tempdir;
+
+    fn var(id: u32) -> PatternTerm { PatternTerm::Var(id) }
+    fn edge_rules() -> Vec<Rule> {
+        vec![
+            Rule {
+                id: 1,
+                head: Atom { predicate: 2, terms: vec![var(0), var(1)] },
+                body: vec![Literal::Positive(Atom { predicate: 1, terms: vec![var(0), var(1)] })],
+            },
+            Rule {
+                id: 2,
+                head: Atom { predicate: 2, terms: vec![var(0), var(2)] },
+                body: vec![
+                    Literal::Positive(Atom { predicate: 2, terms: vec![var(0), var(1)] }),
+                    Literal::Positive(Atom { predicate: 1, terms: vec![var(1), var(2)] }),
+                ],
+            },
+        ]
+    }
+    fn edge(a: u64, b: u64) -> Fact {
+        Fact { predicate: 1, terms: vec![Term::Symbol(a), Term::Symbol(b)] }
+    }
+
+    #[test]
+    fn durable_fact_commit_replays_into_datalog_after_restart() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("knowledge.redb");
+        let first_root;
+        {
+            let mut partition = KnowledgePartition::open(&path, 11, "edge-mu", edge_rules(), 128).unwrap();
+            partition.append_fact(edge(1, 2)).unwrap();
+            partition.append_fact(edge(2, 3)).unwrap();
+            first_root = partition.state_root();
+            assert!(partition.contains(&Fact {
+                predicate: 2,
+                terms: vec![Term::Symbol(1), Term::Symbol(3)],
+            }));
+        }
+        let reopened = KnowledgePartition::open(&path, 11, "edge-mu", edge_rules(), 128).unwrap();
+        assert_eq!(reopened.state_root(), first_root);
+        assert!(reopened.contains(&Fact {
+            predicate: 2,
+            terms: vec![Term::Symbol(1), Term::Symbol(3)],
+        }));
+    }
+
+    #[test]
+    fn remote_fact_is_validated_before_durable_commit() {
+        let dir = tempdir().unwrap();
+        let source = PartitionedLedger::open(dir.path().join("source.redb"), 5).unwrap();
+        let target_path = dir.path().join("target.redb");
+        let mut target = KnowledgePartition::open(&target_path, 5, "edge-mu", edge_rules(), 128).unwrap();
+        let invalid = source.append("edge-mu", b"not-a-knowledge-event").unwrap();
+        let before = target.head().unwrap();
+        assert!(target.apply_remote(&invalid).is_err());
+        assert_eq!(target.head().unwrap(), before);
+        assert_eq!(target.state_root(), DatalogEngine::new().state_root());
+    }
+
+    #[test]
+    fn remote_fact_replay_is_idempotent_and_converges() {
+        let dir = tempdir().unwrap();
+        let source_path = dir.path().join("source.redb");
+        let target_path = dir.path().join("target.redb");
+        let mut source = KnowledgePartition::open(&source_path, 8, "edge-mu", edge_rules(), 128).unwrap();
+        let mut target = KnowledgePartition::open(&target_path, 8, "edge-mu", edge_rules(), 128).unwrap();
+        source.append_fact(edge(10, 11)).unwrap();
+        source.append_fact(edge(11, 12)).unwrap();
+        let events = source.read_range(1, 2).unwrap();
+        target.apply_remote(&events[0]).unwrap();
+        target.apply_remote(&events[1]).unwrap();
+        assert_eq!(target.apply_remote(&events[1]).unwrap(), ApplyOutcome::Duplicate(target.head().unwrap()));
+        assert_eq!(source.state_root(), target.state_root());
+    }
+}
