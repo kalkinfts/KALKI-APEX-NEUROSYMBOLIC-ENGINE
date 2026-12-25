@@ -9,6 +9,7 @@ anyhow.workspace = true
 blake3.workspace = true
 ed25519-dalek.workspace = true
 kalki-partitioned-ledger = { path = "../kalki-partitioned-ledger" }
+kalki-merkle-db = { path = "../kalki-merkle-db" }
 crc32c = "0.6"
 serde.workspace = true
 postcard = { version = "1.0", features = ["alloc"] }
