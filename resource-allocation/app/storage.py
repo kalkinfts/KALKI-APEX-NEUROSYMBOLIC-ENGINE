@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-import hashlib
-import json
 from typing import Any
 
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
+from app.canonical import payload_sha256
 from app.schemas import AllocationRequest, AllocationResult
 
 
@@ -20,13 +19,8 @@ class AllocationStore:
     async def close(self) -> None:
         await self.pool.close()
 
-    @staticmethod
-    def payload_digest(payload: AllocationRequest) -> str:
-        canonical = json.dumps(payload.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
-        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
     async def save(self, payload: AllocationRequest, result: AllocationResult) -> dict[str, Any]:
-        digest = self.payload_digest(payload)
+        digest = payload_sha256(payload)
         result_json = result.model_dump(mode="json")
         async with self.pool.connection() as connection:
             async with connection.cursor() as cursor:
