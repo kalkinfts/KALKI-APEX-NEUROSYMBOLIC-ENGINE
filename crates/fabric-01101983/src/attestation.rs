@@ -1,4 +1,4 @@
-use crate::{Digest, Fact, ProofNode, StateMachine, Term, PROTOCOL_ID};
+use crate::{Digest, Fact, ProofNode, StateMachine, Term, PROTOCOL_ID, MAX_FRAME_BYTES};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use jsonwebtoken::{decode, decode_header, jwk::JwkSet, Algorithm, DecodingKey, Validation};
@@ -15,7 +15,7 @@ pub enum AttestationError {
 #[derive(Clone,Debug)]
 pub struct TrustPolicy {
  pub issuer:String, pub audience:String, pub repository:String, pub workflow_ref:String,
- pub dsse_ed25519_keys:BTreeMap<String,[u8;32]>,
+ pub builder_id:String, pub dsse_ed25519_keys:BTreeMap<String,[u8;32]>,
 }
 #[derive(Debug,Deserialize)]
 struct OidcClaims {
@@ -29,7 +29,7 @@ struct DsseEnvelope { payload_type:String, payload:String, signatures:Vec<DsseSi
 #[derive(Debug,Deserialize)]
 struct DsseSignature { keyid:String, sig:String }
 #[derive(Debug,Deserialize)]
-struct Statement { #[serde(rename="_type")] statement_type:String, subject:Vec<Subject>, predicate:serde_json::Value }
+struct Statement { #[serde(rename="_type")] statement_type:String, #[serde(rename="predicateType")] predicate_type:String, subject:Vec<Subject>, predicate:serde_json::Value }
 #[derive(Debug,Deserialize)]
 struct Subject { digest:BTreeMap<String,String> }
 
@@ -42,7 +42,7 @@ fn pae(typ:&str,payload:&[u8])->Vec<u8>{
 pub fn verify_github_slsa(
  token:&str, jwks_json:&str, dsse_json:&[u8], policy:&TrustPolicy
 )->Result<ProofNode,AttestationError>{
- let header=decode_header(token).map_err(|e|AttestationError::Oidc(e.to_string()))?;
+ if token.len()>16*1024 || jwks_json.len()>1024*1024 || dsse_json.len()>MAX_FRAME_BYTES { return Err(AttestationError::Dsse("input exceeds verification bounds".into())); }\n let header=decode_header(token).map_err(|e|AttestationError::Oidc(e.to_string()))?;
  if header.alg!=Algorithm::RS256 {return Err(AttestationError::Oidc("only RS256 GitHub OIDC JWTs are accepted".into()));}
  let kid=header.kid.ok_or_else(||AttestationError::Oidc("missing JWT kid".into()))?;
  let jwks:JwkSet=serde_json::from_str(jwks_json).map_err(|e|AttestationError::Oidc(e.to_string()))?;
@@ -65,17 +65,17 @@ pub fn verify_github_slsa(
  if dsse.payload_type!="application/vnd.in-toto+json" {return Err(AttestationError::Dsse("unsupported payload type".into()));}
  let payload=STANDARD.decode(&dsse.payload).map_err(|e|AttestationError::Dsse(e.to_string()))?;
  let statement:Statement=serde_json::from_slice(&payload).map_err(|e|AttestationError::Dsse(e.to_string()))?;
- if statement.statement_type!="https://in-toto.io/Statement/v1" || statement.subject.is_empty() {
+ if statement.statement_type!="https://in-toto.io/Statement/v1" || statement.predicate_type!="https://slsa.dev/provenance/v1" || statement.subject.is_empty() {
   return Err(AttestationError::Dsse("not an in-toto Statement v1 with subjects".into()));
  }
  let expected_commit=claims.sha.to_ascii_lowercase();
  let workflow=statement.predicate.pointer("/buildDefinition/externalParameters/workflow");
  let expected_path_ref=policy.workflow_ref.strip_prefix(&format!("{}/",policy.repository)).and_then(|v|v.split_once('@'));
- let workflow_matches=workflow.and_then(|v|v.get("repository")).and_then(|v|v.as_str())==Some(policy.repository.as_str())
+ let repo_value=workflow.and_then(|v|v.get("repository")).and_then(|v|v.as_str()).unwrap_or("");\n let repo_matches=repo_value==policy.repository || repo_value==format!("https://github.com/{}",policy.repository);\n let builder_matches=statement.predicate.pointer("/runDetails/builder/id").and_then(|v|v.as_str())==Some(policy.builder_id.as_str());\n let workflow_matches=repo_matches
   && workflow.and_then(|v|v.get("path")).and_then(|v|v.as_str())==expected_path_ref.map(|(p,_)|p)
   && workflow.and_then(|v|v.get("ref")).and_then(|v|v.as_str())==expected_path_ref.map(|(_,r)|r);
- let commit_matches=statement.subject.iter().any(|s|s.digest.get("gitCommit").map(|v|v.to_ascii_lowercase()==expected_commit).unwrap_or(false));
- if !workflow_matches || !commit_matches {return Err(AttestationError::SubjectMismatch);}
+ let dependencies=statement.predicate.pointer("/buildDefinition/resolvedDependencies").and_then(|v|v.as_array());\n let commit_matches=dependencies.map(|items|items.iter().any(|d|d.pointer("/digest/gitCommit").and_then(|v|v.as_str()).map(|v|v.to_ascii_lowercase()==expected_commit).unwrap_or(false) && d.get("uri").and_then(|v|v.as_str()).map(|u|u.contains(&policy.repository)).unwrap_or(false))).unwrap_or(false);
+ if !workflow_matches || !builder_matches || !commit_matches {return Err(AttestationError::SubjectMismatch);}
  let message=pae(&dsse.payload_type,&payload);
  let mut verified=false;
  for sig in &dsse.signatures {
