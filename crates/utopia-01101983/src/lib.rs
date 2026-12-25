@@ -115,7 +115,7 @@ fn join_premises(
 
 /// Evaluate a finite, function-free Datalog program to a deterministic fixpoint.
 /// Every body premise shares one substitution environment; recursion proceeds
-/// semi-naively by rounds until no new facts are produced or a bound is hit.
+/// in deterministic fixpoint rounds until no new facts are produced or a bound is hit.
 pub fn evaluate(
     base_facts: impl IntoIterator<Item = Fact>,
     rules: &[Rule],
