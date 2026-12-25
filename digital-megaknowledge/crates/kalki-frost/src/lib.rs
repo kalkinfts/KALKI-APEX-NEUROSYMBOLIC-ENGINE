@@ -9,6 +9,8 @@
 use frost_ristretto255 as frost;
 use std::collections::{BTreeMap, BTreeSet};
 use rand_core::OsRng;
+use redb::{Database, ReadableTable, TableDefinition};
+use std::path::Path;
 use thiserror::Error;
 
 pub use frost::{keys::{KeyPackage, PublicKeyPackage}, Identifier};
@@ -31,6 +33,8 @@ pub enum FrostProtocolError {
     Serialization(String),
     #[error("signature verification failed")]
     InvalidSignature,
+    #[error("durable nonce journal error: {0}")]
+    NonceJournal(String),
 }
 
 fn identifier(value: u16) -> Result<Identifier, FrostProtocolError> {
@@ -160,6 +164,158 @@ impl DkgRound2 {
     }
 }
 
+
+const NONCE_JOURNAL_TABLE: TableDefinition<&str, &[u8]> =
+    TableDefinition::new("kalki_frost_nonce_journal_v1");
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NonceSessionState {
+    Issued,
+    Consumed,
+    Aborted,
+}
+
+impl NonceSessionState {
+    fn from_byte(value: u8) -> Result<Self, FrostProtocolError> {
+        match value {
+            0 => Ok(Self::Issued),
+            1 => Ok(Self::Consumed),
+            2 => Ok(Self::Aborted),
+            _ => Err(FrostProtocolError::NonceJournal("unknown nonce session state".into())),
+        }
+    }
+    fn as_byte(self) -> u8 {
+        match self {
+            Self::Issued => 0,
+            Self::Consumed => 1,
+            Self::Aborted => 2,
+        }
+    }
+}
+
+/// Durable public audit journal for one-shot FROST signing sessions.
+///
+/// Secret nonces are never serialized or persisted. An Issued session found
+/// after restart is burned: it cannot be resumed or reissued, and the caller
+/// must start a fresh signing session with a fresh session ID and commitment.
+pub struct NonceJournal {
+    db: Database,
+}
+
+impl NonceJournal {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, FrostProtocolError> {
+        let db = Database::create(path)
+            .map_err(|error| FrostProtocolError::NonceJournal(error.to_string()))?;
+        let tx = db.begin_write()
+            .map_err(|error| FrostProtocolError::NonceJournal(error.to_string()))?;
+        {
+            let _table = tx.open_table(NONCE_JOURNAL_TABLE)
+                .map_err(|error| FrostProtocolError::NonceJournal(error.to_string()))?;
+        }
+        tx.commit().map_err(|error| FrostProtocolError::NonceJournal(error.to_string()))?;
+        Ok(Self { db })
+    }
+
+    fn reserve(
+        &self,
+        session_id: [u8; 32],
+        commitment_digest: [u8; 32],
+    ) -> Result<(), FrostProtocolError> {
+        if session_id == [0; 32] {
+            return Err(FrostProtocolError::InvalidConfiguration);
+        }
+        let key = nonce_session_key(&session_id);
+        let mut record = Vec::with_capacity(33);
+        record.push(NonceSessionState::Issued.as_byte());
+        record.extend_from_slice(&commitment_digest);
+
+        let tx = self.db.begin_write()
+            .map_err(|error| FrostProtocolError::NonceJournal(error.to_string()))?;
+        {
+            let mut table = tx.open_table(NONCE_JOURNAL_TABLE)
+                .map_err(|error| FrostProtocolError::NonceJournal(error.to_string()))?;
+            if table.get(key.as_str())
+                .map_err(|error| FrostProtocolError::NonceJournal(error.to_string()))?
+                .is_some()
+            {
+                return Err(FrostProtocolError::NonceJournal("signing session ID has already been used".into()));
+            }
+            table.insert(key.as_str(), record.as_slice())
+                .map_err(|error| FrostProtocolError::NonceJournal(error.to_string()))?;
+        }
+        tx.commit().map_err(|error| FrostProtocolError::NonceJournal(error.to_string()))?;
+        Ok(())
+    }
+
+    fn mark_consumed(&self, session_id: [u8; 32]) -> Result<(), FrostProtocolError> {
+        self.transition(session_id, NonceSessionState::Consumed)
+    }
+
+    fn mark_aborted(&self, session_id: [u8; 32]) -> Result<(), FrostProtocolError> {
+        self.transition(session_id, NonceSessionState::Aborted)
+    }
+
+    fn transition(
+        &self,
+        session_id: [u8; 32],
+        next_state: NonceSessionState,
+    ) -> Result<(), FrostProtocolError> {
+        let key = nonce_session_key(&session_id);
+        let tx = self.db.begin_write()
+            .map_err(|error| FrostProtocolError::NonceJournal(error.to_string()))?;
+        {
+            let mut table = tx.open_table(NONCE_JOURNAL_TABLE)
+                .map_err(|error| FrostProtocolError::NonceJournal(error.to_string()))?;
+            let stored = table.get(key.as_str())
+                .map_err(|error| FrostProtocolError::NonceJournal(error.to_string()))?
+                .ok_or_else(|| FrostProtocolError::NonceJournal("signing session was not reserved".into()))?;
+            let mut record = stored.value().to_vec();
+            drop(stored);
+            if record.len() != 33 {
+                return Err(FrostProtocolError::NonceJournal("invalid nonce journal record".into()));
+            }
+            if NonceSessionState::from_byte(record[0])? != NonceSessionState::Issued {
+                return Err(FrostProtocolError::NonceJournal("signing session is already terminal".into()));
+            }
+            record[0] = next_state.as_byte();
+            table.insert(key.as_str(), record.as_slice())
+                .map_err(|error| FrostProtocolError::NonceJournal(error.to_string()))?;
+        }
+        tx.commit().map_err(|error| FrostProtocolError::NonceJournal(error.to_string()))?;
+        Ok(())
+    }
+
+    pub fn state(
+        &self,
+        session_id: [u8; 32],
+    ) -> Result<Option<NonceSessionState>, FrostProtocolError> {
+        let key = nonce_session_key(&session_id);
+        let tx = self.db.begin_read()
+            .map_err(|error| FrostProtocolError::NonceJournal(error.to_string()))?;
+        let table = tx.open_table(NONCE_JOURNAL_TABLE)
+            .map_err(|error| FrostProtocolError::NonceJournal(error.to_string()))?;
+        let stored = table.get(key.as_str())
+            .map_err(|error| FrostProtocolError::NonceJournal(error.to_string()))?;
+        match stored {
+            Some(record) => {
+                if record.value().len() != 33 {
+                    return Err(FrostProtocolError::NonceJournal("invalid nonce journal record".into()));
+                }
+                Ok(Some(NonceSessionState::from_byte(record.value()[0])?))
+            }
+            None => Ok(None),
+        }
+    }
+}
+
+fn nonce_session_key(session_id: &[u8; 32]) -> String {
+    let mut key = String::with_capacity(64);
+    for byte in session_id {
+        key.push_str(&format!("{byte:02x}"));
+    }
+    key
+}
+
 /// Non-Clone one-shot signing nonce. Destroy it after any attempted signing.
 pub struct OneShotSigningNonce(frost::round1::SigningNonces);
 
@@ -172,6 +328,48 @@ pub fn begin_signing(key_package: &KeyPackage)
     let encoded = commitments.serialize()
         .map_err(|e| FrostProtocolError::Serialization(e.to_string()))?;
     Ok((OneShotSigningNonce(nonces), encoded))
+}
+
+
+/// A one-shot FROST nonce tied to a durably reserved public session record.
+pub struct DurableSigningNonce {
+    nonce: OneShotSigningNonce,
+    session_id: [u8; 32],
+}
+
+/// Reserve the session durably before exposing its public commitment.
+pub fn begin_signing_durable(
+    journal: &NonceJournal,
+    session_id: [u8; 32],
+    key_package: &KeyPackage,
+) -> Result<(DurableSigningNonce, Vec<u8>), FrostProtocolError> {
+    let (nonce, encoded_commitments) = begin_signing(key_package)?;
+    let commitment_digest = *blake3::hash(&encoded_commitments).as_bytes();
+    journal.reserve(session_id, commitment_digest)?;
+    Ok((
+        DurableSigningNonce { nonce, session_id },
+        encoded_commitments,
+    ))
+}
+
+/// Consume the durable session before producing a signature share.
+/// A crash after this transition loses the share but cannot reuse the nonce.
+pub fn sign_once_durable(
+    journal: &NonceJournal,
+    nonce: DurableSigningNonce,
+    signing_package: &frost::SigningPackage,
+    key_package: &KeyPackage,
+) -> Result<Vec<u8>, FrostProtocolError> {
+    journal.mark_consumed(nonce.session_id)?;
+    sign_once(nonce.nonce, signing_package, key_package)
+}
+
+/// Burn a reserved session when the coordinator abandons the signing attempt.
+pub fn abort_signing_durable(
+    journal: &NonceJournal,
+    nonce: DurableSigningNonce,
+) -> Result<(), FrostProtocolError> {
+    journal.mark_aborted(nonce.session_id)
 }
 
 pub fn decode_signing_commitment(bytes: &[u8])
@@ -269,11 +467,14 @@ mod tests {
         let group_public: PublicKeyPackage = group_public.unwrap();
 
         let message = b"KALKI 01101983 threshold authorization";
+        let dir = tempfile::tempdir().unwrap();
+        let journal = NonceJournal::open(dir.path().join("frost-nonces.redb")).unwrap();
         let mut nonces = BTreeMap::new();
         let mut commitments = BTreeMap::new();
         for id in [1_u16, 2, 4] {
             let participant = identifier(id).unwrap();
-            let (nonce, encoded) = begin_signing(&key_packages[&id]).unwrap();
+            let session_id = [id as u8; 32];
+            let (nonce, encoded) = begin_signing_durable(&journal, session_id, &key_packages[&id]).unwrap();
             nonces.insert(id, nonce);
             commitments.insert(participant, decode_signing_commitment(&encoded).unwrap());
         }
@@ -281,12 +482,34 @@ mod tests {
         let mut shares = BTreeMap::new();
         for id in [1_u16, 2, 4] {
             let participant = identifier(id).unwrap();
-            let share = sign_once(nonces.remove(&id).unwrap(), &signing_package, &key_packages[&id]).unwrap();
+            let share = sign_once_durable(&journal, nonces.remove(&id).unwrap(), &signing_package, &key_packages[&id]).unwrap();
             shares.insert(participant, share);
         }
         let signature = aggregate_signature(message, commitments, shares, &group_public).unwrap();
         let signature = frost::Signature::deserialize(&signature).unwrap();
         group_public.verifying_key().verify(message, &signature).unwrap();
+    }
+
+
+    #[test]
+    fn nonce_session_is_burned_across_restart_and_cannot_be_reused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nonce-journal.redb");
+        let session_id = [0x42; 32];
+        let commitment_digest = [0xA7; 32];
+
+        let journal = NonceJournal::open(&path).unwrap();
+        journal.reserve(session_id, commitment_digest).unwrap();
+        assert_eq!(journal.state(session_id).unwrap(), Some(NonceSessionState::Issued));
+        drop(journal);
+
+        let journal = NonceJournal::open(&path).unwrap();
+        assert_eq!(journal.state(session_id).unwrap(), Some(NonceSessionState::Issued));
+        assert!(journal.reserve(session_id, commitment_digest).is_err());
+        journal.mark_consumed(session_id).unwrap();
+        assert_eq!(journal.state(session_id).unwrap(), Some(NonceSessionState::Consumed));
+        assert!(journal.mark_consumed(session_id).is_err());
+        assert!(journal.mark_aborted(session_id).is_err());
     }
 
     #[test]
