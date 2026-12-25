@@ -95,7 +95,7 @@ async fn handle(conn:Connection,state:Arc<Mutex<StateMachine>>,allowed:BTreeSet<
 pub async fn serve(endpoint:Endpoint,state:Arc<Mutex<StateMachine>>,allowed_client_cert_fingerprints:BTreeSet<Digest>)->Result<(),TransportError>{
  while let Some(connecting)=endpoint.accept().await {
   let state=state.clone(); let allowed=allowed_client_cert_fingerprints.clone();
-  tokio::spawn(async move { if let Ok(conn)=connecting.await { let _=handle(conn,state,allowed).await; }});
+  tokio::spawn(async move { if let Ok(conn)=connecting.await { if let Err(error)=handle(conn,state,allowed).await { eprintln!("01101983 peer session rejected: {error}"); } }});
  }
  Ok(())
 }
