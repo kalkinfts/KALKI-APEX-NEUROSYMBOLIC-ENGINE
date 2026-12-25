@@ -21,7 +21,7 @@ pub enum TransportError {
 }
 #[derive(Serialize,Deserialize)]
 enum WireFrame {
- Roots{protocol:u32,roots:[Digest;BUCKETS]},
+ Roots{protocol:u32,roots:Box<[Digest;BUCKETS]>},
  DivergentBuckets{protocol:u32,buckets:Vec<u8>},
  FetchBucket{protocol:u32,bucket:u8,after:Option<Digest>},
  BucketPage{protocol:u32,bucket:u8,envelopes:Vec<SignedEnvelope>,next_after:Option<Digest>},
@@ -115,7 +115,7 @@ pub async fn sync_once(endpoint:&Endpoint,addr:SocketAddr,server_name:&str,expec
  if peer_fingerprint(&conn)?!=expected_server_cert{return Err(TransportError::Peer);}
  let (mut send,mut recv)=conn.open_bi().await.map_err(|e|TransportError::Quic(e.to_string()))?;
  let roots=state.lock().await.bucket_roots();
- write_frame(&mut send,&WireFrame::Roots{protocol:PROTOCOL_ID,roots}).await?;
+ write_frame(&mut send,&WireFrame::Roots{protocol:PROTOCOL_ID,roots:Box::new(roots)}).await?;
  send.finish().map_err(|e|TransportError::Quic(e.to_string()))?;
  let response=read_frame(&mut recv).await?;conn.close(0u32.into(),b"bucket list received");
  let WireFrame::DivergentBuckets{protocol,buckets}=response else{return Err(TransportError::Protocol)};
