@@ -39,6 +39,7 @@ pub enum EvalError {
     UnsafeHeadVariable(String),
     RoundLimitExceeded(usize),
     FactLimitExceeded(usize),
+    BindingLimitExceeded(usize),
 }
 
 pub type Substitution = BTreeMap<String, Term>;
@@ -114,10 +115,14 @@ fn join_premises(
     index: usize,
     env: Substitution,
     output: &mut Vec<Substitution>,
-) {
+    max_bindings: usize,
+) -> Result<(), EvalError> {
     if index == body.len() {
+        if output.len() >= max_bindings {
+            return Err(EvalError::BindingLimitExceeded(max_bindings));
+        }
         output.push(env);
-        return;
+        return Ok(());
     }
     let pattern = &body[index];
     for candidate in facts
@@ -126,9 +131,10 @@ fn join_premises(
     {
         let mut next = env.clone();
         if unify_fact(pattern, candidate, &mut next) {
-            join_premises(body, facts, index + 1, next, output);
+            join_premises(body, facts, index + 1, next, output, max_bindings)?;
         }
     }
+    Ok(())
 }
 
 /// Evaluate a finite, function-free Datalog program to a deterministic fixpoint.
@@ -139,6 +145,17 @@ pub fn evaluate(
     rules: &[Rule],
     max_rounds: usize,
     max_facts: usize,
+) -> Result<BTreeSet<Fact>, EvalError> {
+    evaluate_with_limits(base_facts, rules, max_rounds, max_facts, DEFAULT_MAX_FACTS)
+}
+
+/// Evaluate with an explicit cap on intermediate substitutions per rule and round.
+pub fn evaluate_with_limits(
+    base_facts: impl IntoIterator<Item = Fact>,
+    rules: &[Rule],
+    max_rounds: usize,
+    max_facts: usize,
+    max_bindings: usize,
 ) -> Result<BTreeSet<Fact>, EvalError> {
     let mut facts = base_facts.into_iter().collect::<BTreeSet<_>>();
     if facts.len() > max_facts {
@@ -182,7 +199,14 @@ pub fn evaluate(
                 continue;
             }
             let mut bindings = Vec::new();
-            join_premises(&rule.body, &snapshot, 0, Substitution::new(), &mut bindings);
+            join_premises(
+                &rule.body,
+                &snapshot,
+                0,
+                Substitution::new(),
+                &mut bindings,
+                max_bindings,
+            )?;
             for env in bindings {
                 if let Some(derived) = instantiate(&rule.head, &env) {
                     if !facts.contains(&derived) {
@@ -281,6 +305,28 @@ mod tests {
         };
         let result = evaluate(base, &[rule], 8, 100).unwrap();
         assert!(!result.iter().any(|f| f.predicate == "joined"));
+    }
+
+    #[test]
+    fn intermediate_join_explosion_hits_binding_limit() {
+        let base = [
+            fact("left", vec![atom("a")]),
+            fact("left", vec![atom("b")]),
+            fact("right", vec![atom("x")]),
+            fact("right", vec![atom("y")]),
+        ];
+        let rule = Rule {
+            id: "bounded-cross-product".into(),
+            head: fact("pair", vec![var("x"), var("y")]),
+            body: vec![
+                fact("left", vec![var("x")]),
+                fact("right", vec![var("y")]),
+            ],
+        };
+        assert_eq!(
+            evaluate_with_limits(base, &[rule], 8, 100, 2),
+            Err(EvalError::BindingLimitExceeded(2))
+        );
     }
 
     #[test]
