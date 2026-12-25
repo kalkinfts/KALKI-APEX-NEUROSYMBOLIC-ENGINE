@@ -58,3 +58,9 @@ def test_csv_upload_endpoint_returns_proposal():
     )
     assert response.status_code == 200
     assert response.json()['total_cost'] == 30
+
+
+def test_readiness_endpoint_reports_storage_mode():
+    response = client.get('/ready')
+    assert response.status_code == 200
+    assert response.json()['status'] == 'ready'
