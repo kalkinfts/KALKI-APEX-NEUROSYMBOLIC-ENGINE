@@ -29,9 +29,7 @@ struct DsseEnvelope { payload_type:String, payload:String, signatures:Vec<DsseSi
 #[derive(Debug,Deserialize)]
 struct DsseSignature { keyid:String, sig:String }
 #[derive(Debug,Deserialize)]
-struct Statement { #[serde(rename="_type")] statement_type:String, #[serde(rename="predicateType")] predicate_type:String, subject:Vec<Subject>, predicate:serde_json::Value }
-#[derive(Debug,Deserialize)]
-struct Subject { digest:BTreeMap<String,String> }
+struct Statement { #[serde(rename="_type")] statement_type:String, #[serde(rename="predicateType")] predicate_type:String, subject:Vec<serde_json::Value>, predicate:serde_json::Value }
 
 fn pae(typ:&str,payload:&[u8])->Vec<u8>{
  let mut out=format!("DSSEv1 {} {} {} ",typ.len(),typ,payload.len()).into_bytes(); out.extend(payload); out
