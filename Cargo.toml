@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/apex-ir", "crates/apex-cli", "crates/apex-egraph", "crates/aether-signaling"]
-exclude = ["crates/aether-core", "crates/utopia-01101983"]
+exclude = ["crates/aether-core", "crates/utopia-01101983", "crates/fabric-01101983"]
 
 [workspace.package]
 edition = "2021"
