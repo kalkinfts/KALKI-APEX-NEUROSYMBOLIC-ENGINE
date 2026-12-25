@@ -4,8 +4,11 @@
 //! prove that a commit built successfully or that a release artifact exists;
 //! those are separate observations and must be independently supplied.
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use hmac::{Hmac, Mac};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+
+type HmacSha256 = Hmac<Sha256>;
 use std::collections::BTreeMap;
 
 const EVIDENCE_DOMAIN: &[u8] = b"KALKI-01101983-GITHUB-EVIDENCE-V1\0";
@@ -65,10 +68,11 @@ impl GitHubEvidence {
         let encoded = signature_header.strip_prefix("sha256=")
             .ok_or(GitHubBridgeError::InvalidSignatureHeader)?;
         let expected = decode_hex_32(encoded).ok_or(GitHubBridgeError::InvalidSignatureHeader)?;
-        let actual = hmac_sha256(secret, raw_body);
-        if !constant_time_eq(&expected, &actual) {
-            return Err(GitHubBridgeError::InvalidWebhookSignature);
-        }
+        let mut mac = HmacSha256::new_from_slice(secret)
+            .map_err(|_| GitHubBridgeError::WeakWebhookSecret)?;
+        mac.update(raw_body);
+        mac.verify_slice(&expected)
+            .map_err(|_| GitHubBridgeError::InvalidWebhookSignature)?;
         validate_text(delivery_id)?;
         validate_text(bridge_id)?;
         let payload: Value = serde_json::from_slice(raw_body).map_err(|_| GitHubBridgeError::InvalidJson)?;
@@ -220,38 +224,14 @@ fn hex_nibble(value: u8) -> Option<u8> {
     }
 }
 
-fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
-    let mut key_block = [0u8; 64];
-    if key.len() > 64 {
-        let digest = Sha256::digest(key);
-        key_block[..32].copy_from_slice(&digest);
-    } else {
-        key_block[..key.len()].copy_from_slice(key);
-    }
-    let mut inner = Vec::with_capacity(64 + message.len());
-    let mut outer = Vec::with_capacity(96);
-    for byte in key_block {
-        inner.push(byte ^ 0x36);
-        outer.push(byte ^ 0x5c);
-    }
-    inner.extend_from_slice(message);
-    let inner_digest = Sha256::digest(&inner);
-    outer.extend_from_slice(&inner_digest);
-    Sha256::digest(&outer).into()
-}
-
-fn constant_time_eq(left: &[u8; 32], right: &[u8; 32]) -> bool {
-    let mut difference = 0u8;
-    for index in 0..32 { difference |= left[index] ^ right[index]; }
-    difference == 0
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn signature(secret: &[u8], body: &[u8]) -> String {
-        let digest = hmac_sha256(secret, body);
+        let mut mac = HmacSha256::new_from_slice(secret).unwrap();
+        mac.update(body);
+        let digest = mac.finalize().into_bytes();
         let mut output = String::from("sha256=");
         for byte in digest { output.push_str(&format!("{byte:02x}")); }
         output
