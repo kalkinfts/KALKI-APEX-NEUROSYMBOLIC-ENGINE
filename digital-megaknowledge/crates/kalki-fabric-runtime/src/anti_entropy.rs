@@ -1,0 +1,153 @@
+//! Authenticated contiguous MMR range transfer for the 01101983 fabric.
+//! Transport the resulting canonical bytes inside an already authenticated
+//! SignedFrame/QUIC stream; this module verifies range completeness and proofs.
+use anyhow::{ensure, Context, Result};
+use kalki_merkle_db::mmr::{MerkleMountainRange, MmrProof};
+use serde::{Deserialize, Serialize};
+
+pub const MAX_RANGE_ENTRIES: usize = 1_024;
+pub const RANGE_DOMAIN: &[u8] = b"KALKI-01101983-MMR-RANGE-V1\\0";
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AuthenticatedRangeEntry {
+    pub index: u64,
+    pub value: Vec<u8>,
+    pub proof: MmrProof,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AuthenticatedMerkleRange {
+    pub protocol: u64,
+    pub root: [u8; 32],
+    pub total_leaves: u64,
+    pub start: u64,
+    pub end_exclusive: u64,
+    pub entries: Vec<AuthenticatedRangeEntry>,
+}
+
+impl AuthenticatedMerkleRange {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(self.protocol == crate::PROTOCOL_ID, "Merkle range protocol mismatch");
+        ensure!(self.entries.len() <= MAX_RANGE_ENTRIES, "Merkle range exceeds entry budget");
+        ensure!(self.start < self.end_exclusive, "Merkle range must be non-empty");
+        ensure!(self.end_exclusive <= self.total_leaves, "Merkle range exceeds committed MMR length");
+        ensure!(self.end_exclusive - self.start == self.entries.len() as u64,
+            "Merkle range is not a complete contiguous interval");
+        for (offset, entry) in self.entries.iter().enumerate() {
+            let expected = self.start.checked_add(offset as u64).context("range index overflow")?;
+            ensure!(entry.index == expected, "Merkle range contains a gap, duplicate, or reordered entry");
+            ensure!(entry.proof.leaf_index == entry.index, "MMR proof index does not match range entry");
+            ensure!(peak_leaf_count(&entry.proof)? == self.total_leaves,
+                "MMR proof commits a different total leaf count");
+            ensure!(entry.proof.verify_value(&entry.value, &self.root),
+                "MMR inclusion proof rejected");
+        }
+        Ok(())
+    }
+
+    pub fn encode_canonical(&self) -> Result<Vec<u8>> {
+        self.validate()?;
+        let encoded = postcard::to_allocvec(self).context("encode authenticated Merkle range")?;
+        ensure!(encoded.len() <= crate::transport::MAX_SYNC_FRAME_BYTES,
+            "authenticated Merkle range exceeds transport frame bound");
+        Ok(encoded)
+    }
+
+    pub fn decode_canonical(bytes: &[u8]) -> Result<Self> {
+        ensure!(bytes.len() <= crate::transport::MAX_SYNC_FRAME_BYTES,
+            "authenticated Merkle range exceeds transport frame bound");
+        let range: Self = postcard::from_bytes(bytes).context("decode authenticated Merkle range")?;
+        ensure!(postcard::to_allocvec(&range)? == bytes, "non-canonical Merkle range encoding");
+        range.validate()?;
+        Ok(range)
+    }
+}
+
+/// Build a bounded contiguous range. Values are fetched from the caller's
+/// durable event store because the MMR intentionally stores hashes, not payloads.
+pub fn build_authenticated_range<F>(
+    mmr: &MerkleMountainRange,
+    start: u64,
+    end_exclusive: u64,
+    mut fetch_value: F,
+) -> Result<AuthenticatedMerkleRange>
+where
+    F: FnMut(u64) -> Result<Vec<u8>>,
+{
+    let total_leaves = mmr.len()?;
+    ensure!(start < end_exclusive, "Merkle range must be non-empty");
+    ensure!(end_exclusive <= total_leaves, "requested range exceeds MMR length");
+    ensure!(end_exclusive - start <= MAX_RANGE_ENTRIES as u64, "requested range exceeds entry budget");
+    let root = mmr.root()?;
+    let mut entries = Vec::with_capacity((end_exclusive - start) as usize);
+    for index in start..end_exclusive {
+        let value = fetch_value(index).with_context(|| format!("fetch durable event at MMR index {index}"))?;
+        let proof = mmr.prove(index)?;
+        ensure!(proof.verify_value(&value, &root), "durable event does not match MMR leaf at index {index}");
+        entries.push(AuthenticatedRangeEntry { index, value, proof });
+    }
+    let range = AuthenticatedMerkleRange {
+        protocol: crate::PROTOCOL_ID, root, total_leaves, start, end_exclusive, entries,
+    };
+    range.validate()?;
+    Ok(range)
+}
+
+fn peak_leaf_count(proof: &MmrProof) -> Result<u64> {
+    proof.peaks.iter().try_fold(0u64, |sum, peak| {
+        let width = 1u64.checked_shl(peak.height as u32).context("MMR peak height overflow")?;
+        sum.checked_add(width).context("MMR peak leaf count overflow")
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn authenticated_range_round_trips_and_verifies_contiguous_membership() {
+        let dir = tempfile::tempdir().unwrap();
+        let mmr = MerkleMountainRange::open(dir.path().join("range.redb")).unwrap();
+        let values: Vec<Vec<u8>> = (0..17).map(|i| format!("event-{i}").into_bytes()).collect();
+        for value in &values { mmr.append(value).unwrap(); }
+        let range = build_authenticated_range(&mmr, 4, 11, |index| Ok(values[index as usize].clone())).unwrap();
+        let bytes = range.encode_canonical().unwrap();
+        let decoded = AuthenticatedMerkleRange::decode_canonical(&bytes).unwrap();
+        assert_eq!(decoded, range);
+        assert_eq!(decoded.entries.len(), 7);
+    }
+
+    #[test]
+    fn rejects_tampering_gaps_reordering_and_wrong_roots() {
+        let dir = tempfile::tempdir().unwrap();
+        let mmr = MerkleMountainRange::open(dir.path().join("range.redb")).unwrap();
+        let values: Vec<Vec<u8>> = (0..8).map(|i| vec![i]).collect();
+        for value in &values { mmr.append(value).unwrap(); }
+        let valid = build_authenticated_range(&mmr, 1, 5, |i| Ok(values[i as usize].clone())).unwrap();
+
+        let mut tampered = valid.clone();
+        tampered.entries[0].value[0] ^= 0xff;
+        assert!(tampered.validate().is_err());
+
+        let mut gap = valid.clone();
+        gap.entries[1].index = 3;
+        assert!(gap.validate().is_err());
+
+        let mut reordered = valid.clone();
+        reordered.entries.swap(0, 1);
+        assert!(reordered.validate().is_err());
+
+        let mut wrong_root = valid;
+        wrong_root.root = [0xA5; 32];
+        assert!(wrong_root.validate().is_err());
+    }
+
+    #[test]
+    fn builder_rejects_source_store_mismatch_and_oversized_ranges() {
+        let dir = tempfile::tempdir().unwrap();
+        let mmr = MerkleMountainRange::open(dir.path().join("range.redb")).unwrap();
+        mmr.append(b"committed").unwrap();
+        assert!(build_authenticated_range(&mmr, 0, 1, |_| Ok(b"forged".to_vec())).is_err());
+        assert!(build_authenticated_range(&mmr, 0, 2, |_| Ok(b"missing".to_vec())).is_err());
+    }
+}
