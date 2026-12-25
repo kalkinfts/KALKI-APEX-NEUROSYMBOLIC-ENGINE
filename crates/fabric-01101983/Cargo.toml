@@ -29,6 +29,7 @@ serde-big-array = "0.5"
 serde_json = "1"
 sha2 = "0.10"
 thiserror = "2"
+utopia-01101983 = { path = "../utopia-01101983" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util", "sync", "signal", "time"] }
 
 [dev-dependencies]
