@@ -1,5 +1,5 @@
 use fabric_01101983::{storage,transport,PeerId,StateMachine};
-use std::{collections::BTreeSet,env,net::SocketAddr,sync::Arc};
+use std::{collections::BTreeSet,env,net::SocketAddr,sync::Arc,time::Duration};
 use tokio::sync::Mutex;
 
 #[tokio::main]
@@ -10,13 +10,28 @@ async fn main()->anyhow::Result<()> {
  let certs=parse_ids("FABRIC_ALLOWED_CLIENT_CERT_SHA256")?;
  let wal_path=env::var("FABRIC_WAL").unwrap_or_else(|_|"fabric-01101983.wal".into());
  let trusted=parse_ids("FABRIC_TRUSTED_ATTESTATION_IDS")?;
- let mut state=StateMachine::new(peers);
- for id in trusted{state.trust_attestation(id);}
- let _wal=storage::recover(&wal_path,&mut state)?;
- let endpoint=transport::server_endpoint(bind,cert,key,ca)?;
- let state=Arc::new(Mutex::new(state));
- eprintln!("protocol=01101983 listening={bind}; recovered state; mTLS and certificate fingerprint allowlist required");
- transport::serve(endpoint,state,certs).await?;
+ let mut initial=StateMachine::new(peers);
+ for id in trusted{initial.trust_attestation(id);}
+ let wal=Arc::new(Mutex::new(storage::recover(&wal_path,&mut initial)?));
+ let endpoint=transport::server_endpoint(bind,&cert,&key,&ca)?;
+ let state=Arc::new(Mutex::new(initial));
+ eprintln!("protocol=01101983 listening={bind}; state recovered; TLS 1.3 mTLS and certificate fingerprint allowlist required");
+ let server=tokio::spawn(transport::serve(endpoint,state.clone(),certs));
+ if let Ok(peer)=env::var("FABRIC_PEER_ADDR") {
+  let peer_addr:SocketAddr=peer.parse()?;
+  let server_name=env::var("FABRIC_SERVER_NAME").unwrap_or_else(|_|"localhost".into());
+  let server_fingerprint=hex32(&env::var("FABRIC_SERVER_CERT_SHA256")?)?;
+  let client=transport::client_endpoint(&cert,&key,&ca)?;
+  let interval=env::var("FABRIC_SYNC_INTERVAL_SECS").unwrap_or_else(|_|"30".into()).parse::<u64>()?.max(1);
+  loop {
+   match transport::sync_once(&client,peer_addr,&server_name,server_fingerprint,state.clone(),wal.clone()).await {
+    Ok(n)=>eprintln!("protocol=01101983 sync admitted={n}"),
+    Err(e)=>eprintln!("protocol=01101983 sync rejected: {e}"),
+   }
+   tokio::time::sleep(Duration::from_secs(interval)).await;
+  }
+ }
+ server.await??;
  Ok(())
 }
 fn parse_ids(name:&str)->anyhow::Result<BTreeSet<PeerId>> {
