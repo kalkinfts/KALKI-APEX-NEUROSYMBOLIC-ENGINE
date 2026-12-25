@@ -79,18 +79,19 @@ async fn authenticated_quic_to_durable_provenance_survives_snapshot_restart() {
     }, &peer_signing).unwrap();
     let frame_digest = frame.digest().unwrap();
     let peer_public_key = peer_signing.verifying_key();
+    let server_peer_public_key = peer_public_key.clone();
     let source_public_key = source_signing.verifying_key().to_bytes();
     let server_wal_path = wal_path.clone();
     let server_snapshot_path = snapshot_path.clone();
     let server_ledger_path = ledger_path.clone();
     let server_rules = rules.clone();
+    let trusted_snapshot_authorities = BTreeSet::from([snapshot_authority.verifying_key().to_bytes()]);
     let server_trusted_authorities = trusted_snapshot_authorities.clone();
     let wire_bytes = encode_signed_frame(&frame).unwrap();
-    let trusted_snapshot_authorities = BTreeSet::from([snapshot_authority.verifying_key().to_bytes()]);
 
     let server_task = tokio::spawn(async move {
         let mut peer_keyring = PeerKeyring::default();
-        peer_keyring.register_peer(22, 1, peer_public_key).unwrap();
+        peer_keyring.register_peer(22, 1, server_peer_public_key).unwrap();
         let (connection, peer_id, epoch) = accept_authenticated_peer_any(
             &server_endpoint,
             &server_binding,
