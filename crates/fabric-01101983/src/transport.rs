@@ -91,7 +91,7 @@ async fn handle(conn:Connection,state:Arc<Mutex<StateMachine>>,allowed:BTreeSet<
  };
  write_frame(&mut send,&response).await?;
  send.finish().map_err(|e|TransportError::Quic(e.to_string()))?;
- let _ = tokio::time::timeout(std::time::Duration::from_secs(2),conn.closed()).await;
+ tokio::time::sleep(std::time::Duration::from_millis(100)).await;
  Ok(())
 }
 pub async fn serve(endpoint:Endpoint,state:Arc<Mutex<StateMachine>>,allowed_client_cert_fingerprints:BTreeSet<Digest>)->Result<(),TransportError>{
