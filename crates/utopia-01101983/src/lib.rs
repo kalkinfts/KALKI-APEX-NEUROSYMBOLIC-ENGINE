@@ -318,10 +318,7 @@ mod tests {
         let rule = Rule {
             id: "bounded-cross-product".into(),
             head: fact("pair", vec![var("x"), var("y")]),
-            body: vec![
-                fact("left", vec![var("x")]),
-                fact("right", vec![var("y")]),
-            ],
+            body: vec![fact("left", vec![var("x")]), fact("right", vec![var("y")])],
         };
         assert_eq!(
             evaluate_with_limits(base, &[rule], 8, 100, 2),
