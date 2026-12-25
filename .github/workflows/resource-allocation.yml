@@ -11,6 +11,20 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: allocation_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d allocation_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
     defaults:
       run:
         working-directory: resource-allocation
@@ -26,3 +40,4 @@ jobs:
       - run: pytest
         env:
           PYTHONPATH: ${{ github.workspace }}/resource-allocation
+          TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/allocation_test
