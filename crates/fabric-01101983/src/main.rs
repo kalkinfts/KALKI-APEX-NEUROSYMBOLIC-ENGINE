@@ -6,10 +6,10 @@ use tokio::sync::Mutex;
 async fn main()->anyhow::Result<()> {
  let bind:SocketAddr=env::var("FABRIC_BIND").unwrap_or_else(|_|"0.0.0.0:4433".into()).parse()?;
  let cert=env::var("FABRIC_CERT")?;let key=env::var("FABRIC_KEY")?;let ca=env::var("FABRIC_CLIENT_CA")?;
- let peers=parse_ids::<PeerId>("FABRIC_PEERS")?;
- let certs=parse_ids::<[u8;32]>("FABRIC_ALLOWED_CLIENT_CERT_SHA256")?;
+ let peers=parse_ids("FABRIC_PEERS")?;
+ let certs=parse_ids("FABRIC_ALLOWED_CLIENT_CERT_SHA256")?;
  let wal_path=env::var("FABRIC_WAL").unwrap_or_else(|_|"fabric-01101983.wal".into());
- let trusted=parse_ids::<[u8;32]>("FABRIC_TRUSTED_ATTESTATION_IDS")?;
+ let trusted=parse_ids("FABRIC_TRUSTED_ATTESTATION_IDS")?;
  let mut state=StateMachine::new(peers);
  for id in trusted{state.trust_attestation(id);}
  let _wal=storage::recover(&wal_path,&mut state)?;
@@ -19,7 +19,7 @@ async fn main()->anyhow::Result<()> {
  transport::serve(endpoint,state,certs).await?;
  Ok(())
 }
-fn parse_ids<T>(name:&str)->anyhow::Result<BTreeSet<[u8;32]>> {
+fn parse_ids(name:&str)->anyhow::Result<BTreeSet<PeerId>> {
  let value=env::var(name).unwrap_or_default();
  value.split(',').filter(|s|!s.is_empty()).map(hex32).collect()
 }
