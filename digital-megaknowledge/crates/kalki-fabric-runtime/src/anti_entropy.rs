@@ -58,7 +58,8 @@ impl AuthenticatedMerkleRange {
             "authenticated Merkle range exceeds transport frame bound");
         let (domain, range): (Vec<u8>, Self) = postcard::from_bytes(bytes).context("decode authenticated Merkle range")?;
         ensure!(domain.as_slice() == RANGE_DOMAIN, "Merkle range domain anchor mismatch");
-        ensure!(postcard::to_allocvec(&(RANGE_DOMAIN, &range))? == bytes, "non-canonical Merkle range encoding");
+        let canonical = postcard::to_allocvec(&(RANGE_DOMAIN, &range))?;
+        ensure!(canonical.as_slice() == bytes, "non-canonical Merkle range encoding");
         range.validate()?;
         Ok(range)
     }
