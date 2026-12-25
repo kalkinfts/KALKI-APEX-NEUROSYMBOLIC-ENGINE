@@ -67,5 +67,6 @@ class AllocationResult(BaseModel):
     unit: str
     total_cost: int | None
     routes: list[RouteAllocation]
+    input_sha256: str
     execution_state: Literal["PROPOSAL_ONLY"] = "PROPOSAL_ONLY"
     solver: str = "Google OR-Tools SimpleMinCostFlow"
