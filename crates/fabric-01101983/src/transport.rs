@@ -99,8 +99,9 @@ pub async fn serve(endpoint:Endpoint,state:Arc<Mutex<StateMachine>>,allowed_clie
  }
  Ok(())
 }
-async fn exchange(endpoint:&Endpoint,addr:SocketAddr,server_name:&str,frame:&WireFrame)->Result<WireFrame,TransportError>{
+async fn exchange(endpoint:&Endpoint,addr:SocketAddr,server_name:&str,expected_server_cert:Digest,frame:&WireFrame)->Result<WireFrame,TransportError>{
  let conn=endpoint.connect(addr,server_name).map_err(|e|TransportError::Quic(e.to_string()))?.await.map_err(|e|TransportError::Quic(e.to_string()))?;
+ if peer_fingerprint(&conn)?!=expected_server_cert{return Err(TransportError::Peer);}
  let (mut send,mut recv)=conn.open_bi().await.map_err(|e|TransportError::Quic(e.to_string()))?;
  write_frame(&mut send,frame).await?;send.finish().map_err(|e|TransportError::Quic(e.to_string()))?;
  let response=read_frame(&mut recv).await?;conn.close(0u32.into(),b"frame complete");Ok(response)
@@ -121,7 +122,7 @@ pub async fn sync_once(endpoint:&Endpoint,addr:SocketAddr,server_name:&str,expec
  for bucket in buckets {
   let mut cursor=None;
   loop {
-   match exchange(endpoint,addr,server_name,&WireFrame::FetchBucket{protocol:PROTOCOL_ID,bucket,after:cursor}).await? {
+   match exchange(endpoint,addr,server_name,expected_server_cert,&WireFrame::FetchBucket{protocol:PROTOCOL_ID,bucket,after:cursor}).await? {
     WireFrame::BucketPage{protocol,bucket:got,envelopes,next_after} if protocol==PROTOCOL_ID&&got==bucket=>{
      incoming.extend(envelopes);cursor=next_after;if cursor.is_none(){break;}
     }
