@@ -40,3 +40,9 @@ def test_rejects_untrusted_origin_when_configured():
         headers={"Origin": "https://untrusted.example", "Access-Control-Request-Method": "POST"},
     )
     assert "access-control-allow-origin" not in response.headers
+
+
+def test_pwa_root_is_served():
+    response = client.get('/')
+    assert response.status_code == 200
+    assert 'KALKI Freight Allocation Engine' in response.text
