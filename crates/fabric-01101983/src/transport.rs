@@ -48,7 +48,8 @@ pub fn client_endpoint(cert:impl AsRef<Path>,key:impl AsRef<Path>,server_ca:impl
  let tls=rustls::ClientConfig::builder().with_root_certificates(roots).with_client_auth_cert(read_certs(cert)?,read_key(key)?).map_err(|e|TransportError::Tls(e.to_string()))?;
  let mut tls=tls; tls.alpn_protocols=vec![ALPN.to_vec()];
  let crypto=quinn::crypto::rustls::QuicClientConfig::try_from(tls).map_err(|e|TransportError::Tls(e.to_string()))?;
- let mut endpoint=Endpoint::client("0.0.0.0:0".parse().unwrap()).map_err(|e|TransportError::Quic(e.to_string()))?;\n endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(crypto))); Ok(endpoint)
+ let mut endpoint=Endpoint::client("0.0.0.0:0".parse().unwrap()).map_err(|e|TransportError::Quic(e.to_string()))?;
+ endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(crypto))); Ok(endpoint)
 }
 fn peer_fingerprint(conn:&Connection)->Result<Digest,TransportError>{
  let identity=conn.peer_identity().ok_or(TransportError::Peer)?;
