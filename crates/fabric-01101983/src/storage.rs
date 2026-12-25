@@ -52,7 +52,7 @@ impl DurableWal {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             fs::create_dir_all(parent)?;
         }
-        let mut file = OpenOptions::new().create(true).read(true).write(true).open(&path)?;
+        let mut file = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&path)?;
         let len = file.metadata()?.len();
         let mut offset = 0u64;
         let mut records = Vec::new();
@@ -233,7 +233,7 @@ fn load_checkpoint(wal_path: &Path) -> Result<Option<SnapshotCheckpoint>, Storag
     let blob_path = snapshot_blob_path(wal_path, digest);
     let mut file = File::open(blob_path)?;
     let len = file.metadata()?.len() as usize;
-    if len < SNAP_HEADER || len > MAX_FRAME_BYTES * 16 + SNAP_HEADER {
+    if !(SNAP_HEADER..=MAX_FRAME_BYTES * 16 + SNAP_HEADER).contains(&len) {
         return Err(StorageError::Snapshot);
     }
     let mut blob = Vec::with_capacity(len);
