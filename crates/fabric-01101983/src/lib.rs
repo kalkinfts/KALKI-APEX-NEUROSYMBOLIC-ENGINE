@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_big_array::BigArray;
 use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
+use utopia_01101983 as datalog;
 
 pub const PROTOCOL_ID: u32 = 0x0110_1983;
 pub const MAX_FRAME_BYTES: usize = 256 * 1024;
@@ -69,19 +70,26 @@ pub enum FabricError {
  #[error("encoding error: {0}")] Encoding(String),
  #[error("resource limit exceeded")] Limit,
 }
-pub type RuleVerifier=fn(&[Fact],&Fact)->bool;
 #[derive(Clone,Debug,Default,Serialize,Deserialize)]
 pub struct DurableState {
  pub epoch:u64,pub peers:BTreeSet<PeerId>,pub quarantined:BTreeSet<PeerId>,
  pub sequences:BTreeMap<PeerId,u64>,pub trusted_attestations:BTreeSet<Digest>,
  pub facts:BTreeSet<Fact>,pub envelopes:BTreeMap<Digest,SignedEnvelope>,
 }
+fn to_datalog_fact(fact:&Fact)->datalog::Fact{
+    let args=fact.args.iter().map(|term|match term{
+        Term::Atom(v)=>datalog::Term::Atom(v.clone()),
+        Term::Int(v)=>datalog::Term::Int(*v),
+        Term::Hash(v)=>datalog::Term::Bytes(v.to_vec()),
+    }).collect();
+    datalog::Fact{predicate:fact.predicate.clone(),args}
+}
 #[derive(Clone)]
-pub struct StateMachine { pub durable:DurableState, rules:BTreeMap<String,RuleVerifier> }
+pub struct StateMachine { pub durable:DurableState, rules:BTreeMap<String,datalog::Rule> }
 impl StateMachine {
  pub fn new(peers:BTreeSet<PeerId>)->Self{Self{durable:DurableState{epoch:1,peers,..Default::default()},rules:BTreeMap::new()}}
  pub fn from_durable(durable:DurableState)->Self{Self{durable,rules:BTreeMap::new()}}
- pub fn register_rule(&mut self,id:impl Into<String>,verifier:RuleVerifier){self.rules.insert(id.into(),verifier);}
+ pub fn register_rule(&mut self,rule:datalog::Rule){self.rules.insert(rule.id.clone(),rule);}
  pub fn trust_attestation(&mut self,id:Digest){self.durable.trusted_attestations.insert(id);}
  pub fn quarantine(&mut self,peer:PeerId){self.durable.peers.remove(&peer);self.durable.quarantined.insert(peer);}
  pub fn admit(&mut self,env:SignedEnvelope)->Result<Fact,FabricError>{
@@ -104,9 +112,13 @@ impl StateMachine {
     seen.insert(node.digest(),fact.clone());
    }
    ProofNode::Derived{rule_id,conclusion,premises}=>{
-    let verify=self.rules.get(rule_id).ok_or_else(||FabricError::UnknownRule(rule_id.clone()))?;
+    let rule=self.rules.get(rule_id).ok_or_else(||FabricError::UnknownRule(rule_id.clone()))?;
     let inputs=premises.iter().map(|p|seen.get(p).cloned().ok_or(FabricError::MissingPremise(*p))).collect::<Result<Vec<_>,_>>()?;
-    if !verify(&inputs,conclusion){return Err(FabricError::InvalidDerivation(rule_id.clone()));}
+    let base=inputs.iter().map(to_datalog_fact).collect::<Vec<_>>();
+    let target=to_datalog_fact(conclusion);
+    let derived=datalog::evaluate_with_limits(base.clone(),std::slice::from_ref(rule),8,256,512)
+        .map_err(|e|FabricError::Datalog(format!("{e:?}")))?;
+    if base.contains(&target)||!derived.contains(&target){return Err(FabricError::InvalidDerivation(rule_id.clone()));}
     seen.insert(node.digest(),conclusion.clone());
    }
   }}
@@ -134,21 +146,25 @@ impl StateMachine {
 #[cfg(test)]
 mod tests{
  use super::*;use ed25519_dalek::{Signer,SigningKey};
- fn rule(p:&[Fact],c:&Fact)->bool{p.len()==1&&p[0].predicate=="ci_passed"&&c.predicate=="approved"&&p[0].args==c.args}
+ fn approve_rule()->datalog::Rule{
+  let repo=datalog::Term::Var("repo".into());let commit=datalog::Term::Var("commit".into());
+  datalog::Rule{id:"approve".into(),head:datalog::Fact{predicate:"approved".into(),args:vec![repo.clone(),commit.clone()]},
+   body:vec![datalog::Fact{predicate:"ci_passed".into(),args:vec![repo,commit]}]}
+ }
  fn signed(sk:&SigningKey,proof:Vec<ProofNode>,seq:u64)->SignedEnvelope{
   let payload=EnvelopePayload{protocol:PROTOCOL_ID,epoch:1,sender:sk.verifying_key().to_bytes(),sequence:seq,target_digest:proof.last().unwrap().digest(),proof_dag:proof};
   SignedEnvelope{signature:Sig64(sk.sign(&payload.signing_bytes().unwrap()).to_bytes()),payload}
  }
  #[test]fn valid_signature_does_not_make_false_proof_true(){
   let sk=SigningKey::from_bytes(&[7;32]);let peer=sk.verifying_key().to_bytes();let mut peers=BTreeSet::new();peers.insert(peer);
-  let mut sm=StateMachine::new(peers);sm.register_rule("approve",rule);let att=[9;32];sm.trust_attestation(att);
+  let mut sm=StateMachine::new(peers);sm.register_rule(approve_rule());let att=[9;32];sm.trust_attestation(att);
   let obs=ProofNode::AttestedObservation{fact:Fact{predicate:"ci_passed".into(),args:vec![Term::Atom("repo-a".into())]},attestation_id:att};
   let bad=ProofNode::Derived{rule_id:"approve".into(),conclusion:Fact{predicate:"approved".into(),args:vec![Term::Atom("repo-b".into())]},premises:vec![obs.digest()]};
   assert!(matches!(sm.admit(signed(&sk,vec![obs,bad],1)),Err(FabricError::InvalidDerivation(_))));
  }
  #[test]fn envelope_reconciliation_requires_full_local_validation(){
   let sk=SigningKey::from_bytes(&[8;32]);let peer=sk.verifying_key().to_bytes();let mut peers=BTreeSet::new();peers.insert(peer);
-  let mut a=StateMachine::new(peers.clone());let mut b=StateMachine::new(peers);a.register_rule("approve",rule);b.register_rule("approve",rule);
+  let mut a=StateMachine::new(peers.clone());let mut b=StateMachine::new(peers);a.register_rule(approve_rule());b.register_rule(approve_rule());
   let att=[4;32];a.trust_attestation(att);b.trust_attestation(att);
   let obs=ProofNode::AttestedObservation{fact:Fact{predicate:"ci_passed".into(),args:vec![Term::Int(1)]},attestation_id:att};
   let der=ProofNode::Derived{rule_id:"approve".into(),conclusion:Fact{predicate:"approved".into(),args:vec![Term::Int(1)]},premises:vec![obs.digest()]};
