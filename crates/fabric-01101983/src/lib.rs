@@ -206,5 +206,6 @@ mod tests{
   let der=ProofNode::Derived{rule_id:"approve".into(),conclusion:Fact{predicate:"approved".into(),args:vec![Term::Int(1)]},premises:vec![obs.digest()]};
   let env=signed(&sk,vec![obs,der],1);a.admit(env.clone()).unwrap();let bucket=env.id().unwrap()[0]>>4;
   let(n,errors)=b.reconcile(a.export_bucket(bucket));assert_eq!(n,1);assert!(errors.is_empty());assert_eq!(a.bucket_roots(),b.bucket_roots());
+  assert!(matches!(b.admit(env),Err(FabricError::Sequence{expected:2,got:1})));
  }
 }
