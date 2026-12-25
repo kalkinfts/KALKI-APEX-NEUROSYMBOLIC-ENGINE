@@ -1,16 +1,16 @@
 # Fabric 01101983
 
-A separately built Rust service crate for protocol `0x01101983`. The existing `utopia-01101983` Datalog evaluator remains independent and is not misrepresented as a distributed transport/runtime.
+An isolated Rust service crate for protocol `0x01101983`. It reuses the existing `utopia-01101983` bounded Datalog evaluator without treating that crate as a transport or distributed runtime.
 
-## Implemented boundaries
+## Implemented
 
-- Ed25519-signed `SignedEnvelope` with protocol, epoch, sender, monotonic sequence and bounded proof DAG.
-- Independent local proof-DAG admission: trusted attestation leaf IDs and locally registered `utopia-01101983` Horn rules are required; the existing bounded Datalog evaluator re-derives each conclusion locally. Signature validity alone never establishes logical truth.
-- Sixteen deterministic, domain-separated BLAKE3 Merkle prefix buckets. Roots are reconciliation hints only; bounded pages carry complete envelopes and the receiver revalidates each one.
-- QUIC over rustls TLS 1.3 with mandatory client certificates, ALPN `01101983`, bounded length-prefixed bincode frames and certificate SHA-256 allowlists.
-- Append-only WAL frames with pre-allocation bounds, CRC32 plus BLAKE3 integrity, fsync on append, torn-tail truncation and fail-closed corruption detection.
-- Atomic content-addressed PCAS snapshot checkpoint: write+fsync a BLAKE3-addressed snapshot blob, atomically publish its pointer, fsync the directory, then truncate+fsync WAL. The checkpoint stores the pre-truncation WAL byte offset and state sequence watermarks; stale-log replay is idempotent.
-- GitHub OIDC JWT validation against a supplied JWKS and exact issuer/audience/repository/workflow claims, the SLSA v1 predicate, builder ID, workflow source and resolved commit dependency, plus DSSE Ed25519 verification against separately pinned provenance keys before producing an `AttestedObservation`.
+- Canonical Ed25519 `SignedEnvelope` admission with protocol, epoch, sender, monotonic sequence, 64-byte signature serialization and bounded proof DAG.
+- Independent local proof verification: every `Derived` node is re-evaluated by `utopia-01101983` against the referenced premise facts and the receiver's registered Horn rule. A valid signature proves sender origin, not logical truth.
+- Sixteen deterministic, domain-separated BLAKE3 Merkle prefix buckets. Roots are reconciliation hints only. Peers transfer complete envelopes in bounded pages; receivers verify every envelope and proof DAG.
+- QUIC + rustls TLS 1.3 mutual certificate authentication, ALPN `01101983`, server certificate SHA-256 pinning on every session, client certificate fingerprint allowlists, and bounded length-prefixed frames.
+- Append-only WAL with pre-allocation frame bounds, CRC32 and BLAKE3 integrity, fsync on append, torn-tail truncation, fail-closed complete-frame corruption handling, and rollback of failed partial appends.
+- Content-addressed PCAS snapshot blobs with atomic pointer publication. Each checkpoint stores the pre-truncation WAL byte offset and durable per-peer sequence watermarks; snapshot durability precedes WAL truncation and sequence-aware replay handles a crash between those operations.
+- GitHub OIDC RS256/JWKS validation and DSSE Ed25519 verification for SLSA v1 in-toto provenance. Policy checks issuer, audience, repository, workflow ref, builder ID, resolved source commit and a separately pinned DSSE key before producing an `AttestedObservation`.
 
 ## Build and test
 
@@ -22,24 +22,28 @@ cargo clippy --manifest-path crates/fabric-01101983/Cargo.toml --all-targets
 cargo build --manifest-path crates/fabric-01101983/Cargo.toml --bin fabric-01101983
 ```
 
-The crate is intentionally excluded from the root Cargo workspace. Its lockfile is resolved independently in the fault-matrix workflow.
+The crate is intentionally excluded from the root Cargo workspace. Its lockfile is resolved independently in the CI workflow.
 
-## Daemon environment
+## Daemon configuration
 
-`fabric-01101983` requires:
-- `FABRIC_BIND` (default `0.0.0.0:4433`)
+Required:
 - `FABRIC_CERT`, `FABRIC_KEY`, `FABRIC_CLIENT_CA`
 - `FABRIC_ALLOWED_CLIENT_CERT_SHA256`: comma-separated SHA-256 fingerprints of DER client leaf certificates
-- `FABRIC_PEERS`: comma-separated 32-byte Ed25519 public keys in hex
-- Optional pull sync: `FABRIC_PEER_ADDR`, `FABRIC_SERVER_NAME`, `FABRIC_SERVER_CERT_SHA256`, and `FABRIC_SYNC_INTERVAL_SECS` (default 30)
 
-The library exposes `transport::sync_once` for pull reconciliation and `storage::recover` for replay after caller registers local Datalog rules and trust policy.
+Optional:
+- `FABRIC_BIND` (default `0.0.0.0:4433`)
+- `FABRIC_PEERS`: comma-separated 32-byte Ed25519 peer IDs in hex
+- `FABRIC_TRUSTED_ATTESTATION_IDS`: comma-separated 32-byte trusted attestation digests in hex
+- `FABRIC_WAL` (default `fabric-01101983.wal`)
+- `FABRIC_PEER_ADDR`, `FABRIC_SERVER_NAME`, `FABRIC_SERVER_CERT_SHA256`, `FABRIC_SYNC_INTERVAL_SECS` (default 30) to enable periodic pull sync
 
-## Explicit security limits
+The library exposes `transport::sync_once`, `storage::recover`, and `attestation::verify_and_trust_github_slsa`. Policy hosts must register the same local `utopia-01101983` Horn rules on every receiving peer before accepting derived nodes. The standalone daemon currently has no dynamic rule-loading format and therefore supports attested observation leaves only unless embedded by a policy host.
 
-- GitHub JWKS retrieval/key rotation is an operator responsibility; the verifier accepts JWKS bytes and fails closed on unknown `kid`. Fetch JWKS from the official GitHub OIDC discovery endpoint over a separately authenticated HTTPS client.
-- DSSE verification uses pinned Ed25519 keys. It does not claim general Sigstore Fulcio/Rekor verification or transparency-log inclusion.
-- The daemon CLI recovers its WAL and can run a periodic pull loop when `FABRIC_PEER_ADDR` is configured. Policy rule registration from the Datalog core, governance updates and actuator execution remain library integration responsibilities. For derived facts, register the same trusted `utopia-01101983` Horn rules on every receiving node before sync; the CLI currently supports attested observation leaves only unless embedded by a policy host.
-- The QUIC sync protocol is pull-based. Deploy both peers as listeners and initiate `sync_once` from each side for bidirectional convergence.
-- A single-process, single-writer WAL is assumed. Multi-process writers require an external exclusive lock or a transactional storage backend.
-- No production readiness or formal verification claim is made until the CI fault matrix passes and deployment-specific trust roots, policy, rotation and recovery procedures are reviewed.
+## Explicit limits
+
+- JWKS retrieval and key rotation are operator responsibilities. The verifier accepts caller-supplied JWKS bytes and fails closed on unknown `kid`.
+- DSSE verification uses pinned Ed25519 keys; it does not claim Sigstore Fulcio/Rekor verification or transparency-log inclusion.
+- The QUIC protocol is pull-based. Configure both peers to pull from one another for bidirectional convergence.
+- The WAL is single-process/single-writer. Multi-process access requires an external exclusive lock or transactional storage.
+- Governance rotation, distributed consensus, actuators and production deployment hardening are not implemented here.
+- No production-readiness or formal-verification claim is made until the repository CI fault matrix passes and deployment-specific trust roots, rotation and recovery procedures are reviewed.
