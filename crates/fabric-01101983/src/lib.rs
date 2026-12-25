@@ -70,6 +70,7 @@ pub enum FabricError {
  #[error("encoding error: {0}")] Encoding(String),
  #[error("resource limit exceeded")] Limit,
  #[error("Datalog evaluation failed: {0}")] Datalog(String),
+ #[error("Datalog evaluation failed: {0}")] Datalog(String),
 }
 #[derive(Clone,Debug,Default,Serialize,Deserialize)]
 pub struct DurableState {
@@ -127,10 +128,21 @@ impl StateMachine {
   if last!=payload.target_digest{return Err(FabricError::TargetMismatch);}
   seen.remove(&last).ok_or(FabricError::TargetMismatch)
  }
+ fn merkle_bucket_root(bucket:u8,ids:&[Digest])->Digest{
+  let mut level:Vec<Digest>=if ids.is_empty(){
+   let mut h=blake3::Hasher::new();h.update(b"01101983-MERKLE-EMPTY-V1");h.update(&PROTOCOL_ID.to_be_bytes());h.update(&[bucket]);vec![*h.finalize().as_bytes()]
+  }else{ids.iter().map(|id|{let mut h=blake3::Hasher::new();h.update(b"01101983-MERKLE-LEAF-V1");h.update(&PROTOCOL_ID.to_be_bytes());h.update(id);*h.finalize().as_bytes()}).collect()};
+  while level.len()>1{
+   let mut next=Vec::with_capacity((level.len()+1)/2);
+   for pair in level.chunks(2){let right=pair.get(1).unwrap_or(&pair[0]);let mut h=blake3::Hasher::new();h.update(b"01101983-MERKLE-NODE-V1");h.update(&pair[0]);h.update(right);next.push(*h.finalize().as_bytes());}
+   level=next;
+  }
+  let mut root=blake3::Hasher::new();root.update(b"01101983-MERKLE-ROOT-V1");root.update(&PROTOCOL_ID.to_be_bytes());root.update(&[bucket]);root.update(&level[0]);*root.finalize().as_bytes()
+ }
  pub fn bucket_roots(&self)->[Digest;BUCKETS]{
   let mut buckets:[Vec<Digest>;BUCKETS]=std::array::from_fn(|_|Vec::new());
   for id in self.durable.envelopes.keys(){buckets[(id[0]>>4) as usize].push(*id);}
-  std::array::from_fn(|i|{let mut h=blake3::Hasher::new();h.update(&PROTOCOL_ID.to_be_bytes());h.update(&[i as u8]);for id in &buckets[i]{h.update(id);}*h.finalize().as_bytes()})
+  std::array::from_fn(|i|Self::merkle_bucket_root(i as u8,&buckets[i]))
  }
  pub fn export_bucket_page(&self,bucket:u8,after:Option<Digest>)->(Vec<SignedEnvelope>,Option<Digest>){
   let mut iter=self.durable.envelopes.iter().filter(|(id,_)|id[0]>>4==bucket).filter(|(id,_)|after.map(|a|**id>a).unwrap_or(true));
