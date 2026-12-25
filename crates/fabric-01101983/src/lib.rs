@@ -64,6 +64,7 @@ pub enum FabricError {
  #[error("proof DAG is empty or exceeds configured bound")] ProofBound,
  #[error("missing proof premise {0:?}")] MissingPremise(Digest),
  #[error("untrusted attestation {0:?}")] UntrustedAttestation(Digest),
+ #[error("attested observation does not match verified provenance")] AttestationFactMismatch,
  #[error("unknown Datalog rule {0}")] UnknownRule(String),
  #[error("Datalog rule rejected derivation {0}")] InvalidDerivation(String),
  #[error("proof target digest mismatch")] TargetMismatch,
@@ -74,7 +75,7 @@ pub enum FabricError {
 #[derive(Clone,Debug,Default,Serialize,Deserialize)]
 pub struct DurableState {
  pub epoch:u64,pub peers:BTreeSet<PeerId>,pub quarantined:BTreeSet<PeerId>,
- pub sequences:BTreeMap<PeerId,u64>,pub trusted_attestations:BTreeSet<Digest>,
+ pub sequences:BTreeMap<PeerId,u64>,pub trusted_attestations:BTreeMap<Digest,Fact>,
  pub facts:BTreeSet<Fact>,pub envelopes:BTreeMap<Digest,SignedEnvelope>,
 }
 fn to_datalog_fact(fact:&Fact)->datalog::Fact{
@@ -91,7 +92,7 @@ impl StateMachine {
  pub fn new(peers:BTreeSet<PeerId>)->Self{Self{durable:DurableState{epoch:1,peers,..Default::default()},rules:BTreeMap::new()}}
  pub fn from_durable(durable:DurableState)->Self{Self{durable,rules:BTreeMap::new()}}
  pub fn register_rule(&mut self,rule:datalog::Rule){self.rules.insert(rule.id.clone(),rule);}
- pub fn trust_attestation(&mut self,id:Digest){self.durable.trusted_attestations.insert(id);}
+ pub fn trust_attestation(&mut self,id:Digest,fact:Fact){self.durable.trusted_attestations.insert(id,fact);}
  pub fn quarantine(&mut self,peer:PeerId){self.durable.peers.remove(&peer);self.durable.quarantined.insert(peer);}
  pub fn admit(&mut self,env:SignedEnvelope)->Result<Fact,FabricError>{
   if env.payload.protocol!=PROTOCOL_ID{return Err(FabricError::Protocol);}
@@ -109,7 +110,11 @@ impl StateMachine {
   let mut seen:BTreeMap<Digest,Fact>=BTreeMap::new();
   for node in &payload.proof_dag {match node {
    ProofNode::AttestedObservation{fact,attestation_id}=>{
-    if !self.durable.trusted_attestations.contains(attestation_id){return Err(FabricError::UntrustedAttestation(*attestation_id));}
+    match self.durable.trusted_attestations.get(attestation_id){
+     None=>return Err(FabricError::UntrustedAttestation(*attestation_id)),
+     Some(trusted_fact) if trusted_fact!=fact=>return Err(FabricError::AttestationFactMismatch),
+     Some(_)=>{}
+    }
     seen.insert(node.digest(),fact.clone());
    }
    ProofNode::Derived{rule_id,conclusion,premises}=>{
@@ -169,16 +174,19 @@ mod tests{
  }
  #[test]fn valid_signature_does_not_make_false_proof_true(){
   let sk=SigningKey::from_bytes(&[7;32]);let peer=sk.verifying_key().to_bytes();let mut peers=BTreeSet::new();peers.insert(peer);
-  let mut sm=StateMachine::new(peers);sm.register_rule(approve_rule());let att=[9;32];sm.trust_attestation(att);
-  let obs=ProofNode::AttestedObservation{fact:Fact{predicate:"ci_passed".into(),args:vec![Term::Atom("repo-a".into())]},attestation_id:att};
+  let mut sm=StateMachine::new(peers);sm.register_rule(approve_rule());let att=[9;32];
+  let observation=Fact{predicate:"ci_passed".into(),args:vec![Term::Atom("repo-a".into())]};
+  sm.trust_attestation(att,observation.clone());
+  let obs=ProofNode::AttestedObservation{fact:observation,attestation_id:att};
   let bad=ProofNode::Derived{rule_id:"approve".into(),conclusion:Fact{predicate:"approved".into(),args:vec![Term::Atom("repo-b".into())]},premises:vec![obs.digest()]};
   assert!(matches!(sm.admit(signed(&sk,vec![obs,bad],1)),Err(FabricError::InvalidDerivation(_))));
  }
  #[test]fn envelope_reconciliation_requires_full_local_validation(){
   let sk=SigningKey::from_bytes(&[8;32]);let peer=sk.verifying_key().to_bytes();let mut peers=BTreeSet::new();peers.insert(peer);
   let mut a=StateMachine::new(peers.clone());let mut b=StateMachine::new(peers);a.register_rule(approve_rule());b.register_rule(approve_rule());
-  let att=[4;32];a.trust_attestation(att);b.trust_attestation(att);
-  let obs=ProofNode::AttestedObservation{fact:Fact{predicate:"ci_passed".into(),args:vec![Term::Int(1)]},attestation_id:att};
+  let att=[4;32];let observation=Fact{predicate:"ci_passed".into(),args:vec![Term::Int(1)]};
+  a.trust_attestation(att,observation.clone());b.trust_attestation(att,observation.clone());
+  let obs=ProofNode::AttestedObservation{fact:observation,attestation_id:att};
   let der=ProofNode::Derived{rule_id:"approve".into(),conclusion:Fact{predicate:"approved".into(),args:vec![Term::Int(1)]},premises:vec![obs.digest()]};
   let env=signed(&sk,vec![obs,der],1);a.admit(env.clone()).unwrap();let bucket=env.id().unwrap()[0]>>4;
   let(n,errors)=b.reconcile(a.export_bucket(bucket));assert_eq!(n,1);assert!(errors.is_empty());assert_eq!(a.bucket_roots(),b.bucket_roots());
