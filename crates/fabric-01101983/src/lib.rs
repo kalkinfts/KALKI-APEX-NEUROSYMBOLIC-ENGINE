@@ -69,6 +69,7 @@ pub enum FabricError {
  #[error("proof target digest mismatch")] TargetMismatch,
  #[error("encoding error: {0}")] Encoding(String),
  #[error("resource limit exceeded")] Limit,
+ #[error("Datalog evaluation failed: {0}")] Datalog(String),
 }
 #[derive(Clone,Debug,Default,Serialize,Deserialize)]
 pub struct DurableState {
