@@ -9,7 +9,7 @@ Bounded single-commodity minimum-cost-flow proposals using Google OR-Tools, Fast
 - Directed edges represent feasible freight lanes.
 - Capacity uses the declared allocation unit; unit cost is an integer in the smallest currency unit per allocation unit.
 - One request represents one commodity and one planning period. Multi-commodity flow, time-expanded routing, vehicle scheduling, tariffs, carbon constraints and uncertain demand are not implemented.
-- The result is `OPTIMAL` or `INFEASIBLE` and always marked `PROPOSAL_ONLY`.
+- The result is `OPTIMAL` or `INFEASIBLE` and always marked `PROPOSAL_ONLY`. Each result carries a SHA-256 digest of the canonical request payload so downstream evidence can identify the exact optimization input; this digest is an integrity identifier, not a digital signature.
 
 ## Local development
 
