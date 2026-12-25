@@ -147,6 +147,8 @@ mod tests {
  use super::*;
  use std::{process::Command,fs};
  use tempfile::tempdir;
+ use ed25519_dalek::{Signer,SigningKey};
+ use crate::{EnvelopePayload,Fact,ProofNode,Sig64,Term};
  fn run(dir:&Path,args:&[&str]) { let status=Command::new("openssl").current_dir(dir).args(args).status().expect("openssl is installed in CI"); assert!(status.success(),"openssl command failed"); }
  fn cert_fingerprint(path:&Path)->Digest {
   let f=File::open(path).unwrap();let cert=rustls_pemfile::certs(&mut BufReader::new(f)).next().unwrap().unwrap();
@@ -165,12 +167,23 @@ mod tests {
   let server_fp=cert_fingerprint(&p.join("server.crt"));let client_fp=cert_fingerprint(&p.join("client.crt"));
   let server=server_endpoint("127.0.0.1:0".parse().unwrap(),p.join("server.crt"),p.join("server.key"),p.join("ca.crt")).unwrap();
   let addr=server.local_addr().unwrap();let mut allowed=BTreeSet::new();allowed.insert(client_fp);
-  let server_state=Arc::new(Mutex::new(StateMachine::new(BTreeSet::new())));
-  let task=tokio::spawn(serve(server,server_state,allowed));
+  let signing=SigningKey::from_bytes(&[6;32]);let peer=signing.verifying_key().to_bytes();
+  let mut peers=BTreeSet::new();peers.insert(peer);
+  let attestation=[0x55;32];
+  let mut server_machine=StateMachine::new(peers.clone());server_machine.trust_attestation(attestation);
+  let node=ProofNode::AttestedObservation{fact:Fact{predicate:"ci_passed".into(),args:vec![Term::Atom("repo".into())]},attestation_id:attestation};
+  let payload=EnvelopePayload{protocol:PROTOCOL_ID,epoch:1,sender:peer,sequence:1,proof_dag:vec![node.clone()],target_digest:node.digest()};
+  let envelope=SignedEnvelope{payload:payload.clone(),signature:Sig64(signing.sign(&payload.signing_bytes().unwrap()).to_bytes())};
+  server_machine.admit(envelope).unwrap();
+  let server_state=Arc::new(Mutex::new(server_machine));
+  let task=tokio::spawn(serve(server,server_state.clone(),allowed));
   let client=client_endpoint(p.join("client.crt"),p.join("client.key"),p.join("ca.crt")).unwrap();
   let (client_wal,_)=crate::storage::DurableWal::open(p.join("client.wal")).unwrap();
-  let client_state=Arc::new(Mutex::new(StateMachine::new(BTreeSet::new())));
-  let count=sync_once(&client,addr,"localhost",server_fp,client_state,Arc::new(Mutex::new(client_wal))).await.unwrap();
-  assert_eq!(count,0);task.abort();
+  let mut client_machine=StateMachine::new(peers);client_machine.trust_attestation(attestation);
+  let client_state=Arc::new(Mutex::new(client_machine));
+  let count=sync_once(&client,addr,"localhost",server_fp,client_state.clone(),Arc::new(Mutex::new(client_wal))).await.unwrap();
+  assert_eq!(count,1);
+  assert_eq!(client_state.lock().await.bucket_roots(),server_state.lock().await.bucket_roots());
+  task.abort();
  }
 }
