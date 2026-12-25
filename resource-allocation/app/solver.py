@@ -1,5 +1,6 @@
 from ortools.graph.python import min_cost_flow
 
+from app.canonical import payload_sha256
 from app.schemas import AllocationRequest, AllocationResult, RouteAllocation
 
 
@@ -19,7 +20,8 @@ def solve_allocation(payload: AllocationRequest) -> AllocationResult:
     if status == solver.INFEASIBLE:
         return AllocationResult(
             request_id=payload.request_id, status="INFEASIBLE",
-            currency=payload.currency, unit=payload.unit, total_cost=None, routes=[]
+            currency=payload.currency, unit=payload.unit, total_cost=None, routes=[],
+            input_sha256=payload_sha256(payload)
         )
     if status != solver.OPTIMAL:
         raise RuntimeError(f"OR-Tools returned unexpected solver status: {status}")
@@ -35,5 +37,6 @@ def solve_allocation(payload: AllocationRequest) -> AllocationResult:
             ))
     return AllocationResult(
         request_id=payload.request_id, status="OPTIMAL", currency=payload.currency,
-        unit=payload.unit, total_cost=solver.optimal_cost(), routes=routes
+        unit=payload.unit, total_cost=solver.optimal_cost(), routes=routes,
+        input_sha256=payload_sha256(payload)
     )
