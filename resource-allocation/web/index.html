@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#10151f">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <title>KALKI Freight Allocation</title>
+  <style>
+    :root{color-scheme:dark;font-family:system-ui,sans-serif;background:#10151f;color:#e8edf5}
+    body{max-width:980px;margin:0 auto;padding:24px}
+    h1{color:#e9c46a}textarea{box-sizing:border-box;width:100%;min-height:320px;background:#171f2c;color:#dce8fa;border:1px solid #40516a;border-radius:8px;padding:14px;font:13px ui-monospace,monospace}
+    input{background:#171f2c;color:#fff;border:1px solid #40516a;border-radius:6px;padding:10px}
+    button{background:#d9a441;color:#111;border:0;border-radius:7px;padding:12px 18px;font-weight:700}
+    pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#171f2c;padding:16px;border-radius:8px}
+    .row{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin:12px 0}
+    .notice{border-left:3px solid #e9c46a;padding:8px 12px;background:#1b2635}
+  </style>
+</head>
+<body>
+  <h1>KALKI Freight Allocation Engine</h1>
+  <p class="notice">Decision support only. Results are allocation proposals, not dispatch or payment instructions.</p>
+  <div class="row">
+    <label for="apiKey">API key (not saved)</label>
+    <input id="apiKey" type="password" autocomplete="off" placeholder="Optional in development">
+  </div>
+  <label for="payload">Network request (single commodity, one planning period)</label>
+  <textarea id="payload" spellcheck="false">{
+  "request_id": "demo-freight-001",
+  "currency": "USD",
+  "unit": "pallet",
+  "nodes": [
+    {"node_id": "origin", "balance": 100},
+    {"node_id": "hub", "balance": 0},
+    {"node_id": "port", "balance": -40},
+    {"node_id": "depot", "balance": -60}
+  ],
+  "edges": [
+    {"edge_id": "origin-hub", "source": "origin", "target": "hub", "capacity": 100, "unit_cost": 4},
+    {"edge_id": "hub-port", "source": "hub", "target": "port", "capacity": 40, "unit_cost": 5},
+    {"edge_id": "hub-depot", "source": "hub", "target": "depot", "capacity": 70, "unit_cost": 6}
+  ]
+}</textarea>
+  <div class="row">
+    <button id="solve">CALCULATE ALLOCATION</button>
+    <span id="state" role="status">Ready</span>
+  </div>
+  <h2>Result</h2>
+  <pre id="output">No optimization has been run.</pre>
+  <script src="/app.js" defer></script>
+</body>
+</html>
