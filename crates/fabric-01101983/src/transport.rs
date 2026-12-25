@@ -1,7 +1,7 @@
 use crate::{Digest, SignedEnvelope, StateMachine, BUCKETS, MAX_FRAME_BYTES, PROTOCOL_ID};
 use quinn::{Connection, Endpoint};
 use rustls::{pki_types::{CertificateDer, PrivateKeyDer}, RootCertStore};
-use sha2::Digest as ShaDigest;
+use sha2::{Digest as _, Sha256};
 use serde::{Deserialize,Serialize};
 use std::{collections::BTreeSet, fs::File, io::BufReader, net::SocketAddr, path::Path, sync::Arc};
 use thiserror::Error;
@@ -55,7 +55,7 @@ fn peer_fingerprint(conn:&Connection)->Result<Digest,TransportError>{
  let identity=conn.peer_identity().ok_or(TransportError::Peer)?;
  let chain=identity.downcast::<Vec<CertificateDer<'static>>>().map_err(|_|TransportError::Peer)?;
  let cert=chain.first().ok_or(TransportError::Peer)?;
- Ok(ShaDigest::digest(cert.as_ref()).into())
+ Ok(Sha256::digest(cert.as_ref()).into())
 }
 async fn read_frame<R:tokio::io::AsyncRead+Unpin>(r:&mut R)->Result<WireFrame,TransportError>{
  let mut n=[0u8;4]; r.read_exact(&mut n).await?; let len=u32::from_be_bytes(n) as usize;
