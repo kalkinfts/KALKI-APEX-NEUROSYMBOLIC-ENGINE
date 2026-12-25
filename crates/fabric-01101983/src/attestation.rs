@@ -42,7 +42,8 @@ fn pae(typ:&str,payload:&[u8])->Vec<u8>{
 pub fn verify_github_slsa(
  token:&str, jwks_json:&str, dsse_json:&[u8], policy:&TrustPolicy
 )->Result<ProofNode,AttestationError>{
- if token.len()>16*1024 || jwks_json.len()>1024*1024 || dsse_json.len()>MAX_FRAME_BYTES { return Err(AttestationError::Dsse("input exceeds verification bounds".into())); }\n let header=decode_header(token).map_err(|e|AttestationError::Oidc(e.to_string()))?;
+ if token.len()>16*1024 || jwks_json.len()>1024*1024 || dsse_json.len()>MAX_FRAME_BYTES { return Err(AttestationError::Dsse("input exceeds verification bounds".into())); }
+ let header=decode_header(token).map_err(|e|AttestationError::Oidc(e.to_string()))?;
  if header.alg!=Algorithm::RS256 {return Err(AttestationError::Oidc("only RS256 GitHub OIDC JWTs are accepted".into()));}
  let kid=header.kid.ok_or_else(||AttestationError::Oidc("missing JWT kid".into()))?;
  let jwks:JwkSet=serde_json::from_str(jwks_json).map_err(|e|AttestationError::Oidc(e.to_string()))?;
@@ -71,10 +72,14 @@ pub fn verify_github_slsa(
  let expected_commit=claims.sha.to_ascii_lowercase();
  let workflow=statement.predicate.pointer("/buildDefinition/externalParameters/workflow");
  let expected_path_ref=policy.workflow_ref.strip_prefix(&format!("{}/",policy.repository)).and_then(|v|v.split_once('@'));
- let repo_value=workflow.and_then(|v|v.get("repository")).and_then(|v|v.as_str()).unwrap_or("");\n let repo_matches=repo_value==policy.repository || repo_value==format!("https://github.com/{}",policy.repository);\n let builder_matches=statement.predicate.pointer("/runDetails/builder/id").and_then(|v|v.as_str())==Some(policy.builder_id.as_str());\n let workflow_matches=repo_matches
+ let repo_value=workflow.and_then(|v|v.get("repository")).and_then(|v|v.as_str()).unwrap_or("");
+ let repo_matches=repo_value==policy.repository || repo_value==format!("https://github.com/{}",policy.repository);
+ let builder_matches=statement.predicate.pointer("/runDetails/builder/id").and_then(|v|v.as_str())==Some(policy.builder_id.as_str());
+ let workflow_matches=repo_matches
   && workflow.and_then(|v|v.get("path")).and_then(|v|v.as_str())==expected_path_ref.map(|(p,_)|p)
   && workflow.and_then(|v|v.get("ref")).and_then(|v|v.as_str())==expected_path_ref.map(|(_,r)|r);
- let dependencies=statement.predicate.pointer("/buildDefinition/resolvedDependencies").and_then(|v|v.as_array());\n let commit_matches=dependencies.map(|items|items.iter().any(|d|d.pointer("/digest/gitCommit").and_then(|v|v.as_str()).map(|v|v.to_ascii_lowercase()==expected_commit).unwrap_or(false) && d.get("uri").and_then(|v|v.as_str()).map(|u|u.contains(&policy.repository)).unwrap_or(false))).unwrap_or(false);
+ let dependencies=statement.predicate.pointer("/buildDefinition/resolvedDependencies").and_then(|v|v.as_array());
+ let commit_matches=dependencies.map(|items|items.iter().any(|d|d.pointer("/digest/gitCommit").and_then(|v|v.as_str()).map(|v|v.to_ascii_lowercase()==expected_commit).unwrap_or(false) && d.get("uri").and_then(|v|v.as_str()).map(|u|u.contains(&policy.repository)).unwrap_or(false))).unwrap_or(false);
  if !workflow_matches || !builder_matches || !commit_matches {return Err(AttestationError::SubjectMismatch);}
  let message=pae(&dsse.payload_type,&payload);
  let mut verified=false;
