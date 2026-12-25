@@ -170,8 +170,10 @@ mod tests {
   let signing=SigningKey::from_bytes(&[6;32]);let peer=signing.verifying_key().to_bytes();
   let mut peers=BTreeSet::new();peers.insert(peer);
   let attestation=[0x55;32];
-  let mut server_machine=StateMachine::new(peers.clone());server_machine.trust_attestation(attestation);
-  let node=ProofNode::AttestedObservation{fact:Fact{predicate:"ci_passed".into(),args:vec![Term::Atom("repo".into())]},attestation_id:attestation};
+  let mut server_machine=StateMachine::new(peers.clone());
+  let observation=Fact{predicate:"ci_passed".into(),args:vec![Term::Atom("repo".into())]};
+  server_machine.trust_attestation(attestation,observation.clone());
+  let node=ProofNode::AttestedObservation{fact:observation.clone(),attestation_id:attestation};
   let payload=EnvelopePayload{protocol:PROTOCOL_ID,epoch:1,sender:peer,sequence:1,proof_dag:vec![node.clone()],target_digest:node.digest()};
   let envelope=SignedEnvelope{payload:payload.clone(),signature:Sig64(signing.sign(&payload.signing_bytes().unwrap()).to_bytes())};
   server_machine.admit(envelope).unwrap();
@@ -179,7 +181,7 @@ mod tests {
   let task=tokio::spawn(serve(server,server_state.clone(),allowed));
   let client=client_endpoint(p.join("client.crt"),p.join("client.key"),p.join("ca.crt")).unwrap();
   let (client_wal,_)=crate::storage::DurableWal::open(p.join("client.wal")).unwrap();
-  let mut client_machine=StateMachine::new(peers);client_machine.trust_attestation(attestation);
+  let mut client_machine=StateMachine::new(peers);client_machine.trust_attestation(attestation,observation);
   let client_state=Arc::new(Mutex::new(client_machine));
   let count=sync_once(&client,addr,"localhost",server_fp,client_state.clone(),Arc::new(Mutex::new(client_wal))).await.unwrap();
   assert_eq!(count,1);
