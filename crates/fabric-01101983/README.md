@@ -1,0 +1,44 @@
+# Fabric 01101983
+
+A separately built Rust service crate for protocol `0x01101983`. The existing `utopia-01101983` Datalog evaluator remains independent and is not misrepresented as a distributed transport/runtime.
+
+## Implemented boundaries
+
+- Ed25519-signed `SignedEnvelope` with protocol, epoch, sender, monotonic sequence and bounded proof DAG.
+- Independent local proof-DAG admission: trusted attestation leaf IDs and locally registered Datalog rule verifiers are required; signature validity alone never establishes logical truth.
+- Sixteen deterministic BLAKE3 prefix buckets. Roots are reconciliation hints; bucket transfer carries complete envelopes and the receiver revalidates each one.
+- QUIC over rustls TLS 1.3 with mandatory client certificates, ALPN `01101983`, bounded length-prefixed bincode frames and certificate SHA-256 allowlists.
+- Append-only WAL frames with pre-allocation bounds, CRC32 plus BLAKE3 integrity, fsync on append, torn-tail truncation and fail-closed corruption detection.
+- Atomic PCAS snapshot checkpoint: write+fsync temporary snapshot, rename, fsync parent directory, then truncate+fsync WAL. A crash after snapshot rename but before truncation is handled by sequence-aware replay.
+- GitHub OIDC JWT validation against a supplied JWKS and exact issuer/audience/repository/workflow claims, plus DSSE Ed25519 verification against separately pinned provenance keys before producing an `AttestedObservation`.
+
+## Build and test
+
+```sh
+cargo generate-lockfile --manifest-path crates/fabric-01101983/Cargo.toml
+cargo fmt --manifest-path crates/fabric-01101983/Cargo.toml -- --check
+cargo test --manifest-path crates/fabric-01101983/Cargo.toml --all-targets
+cargo clippy --manifest-path crates/fabric-01101983/Cargo.toml --all-targets -- -D warnings
+cargo build --manifest-path crates/fabric-01101983/Cargo.toml --bin fabric-01101983
+```
+
+The crate is intentionally excluded from the root Cargo workspace and has its own lockfile, like the existing isolated runtime crates.
+
+## Daemon environment
+
+`fabric-01101983` requires:
+- `FABRIC_BIND` (default `0.0.0.0:4433`)
+- `FABRIC_CERT`, `FABRIC_KEY`, `FABRIC_CLIENT_CA`
+- `FABRIC_ALLOWED_CLIENT_CERT_SHA256`: comma-separated SHA-256 fingerprints of DER client leaf certificates
+- `FABRIC_PEERS`: comma-separated 32-byte Ed25519 public keys in hex
+
+The library exposes `transport::sync_once` for pull reconciliation and `storage::recover` for replay after caller registers local Datalog rules and trust policy.
+
+## Explicit security limits
+
+- GitHub JWKS retrieval/key rotation is an operator responsibility; the verifier accepts JWKS bytes and fails closed on unknown `kid`. Fetch JWKS from the official GitHub OIDC discovery endpoint over a separately authenticated HTTPS client.
+- DSSE verification uses pinned Ed25519 keys. It does not claim general Sigstore Fulcio/Rekor verification or transparency-log inclusion.
+- The daemon CLI is a transport listener; policy rule registration, attestation trust bootstrap, WAL recovery, governance updates and actuator execution are library integration responsibilities.
+- The QUIC sync protocol is pull-based. Deploy both peers as listeners and initiate `sync_once` from each side for bidirectional convergence.
+- A single-process, single-writer WAL is assumed. Multi-process writers require an external exclusive lock or a transactional storage backend.
+- No production readiness or formal verification claim is made until the CI fault matrix passes and deployment-specific trust roots, policy, rotation and recovery procedures are reviewed.
