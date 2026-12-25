@@ -33,7 +33,6 @@ Required:
 Optional:
 - `FABRIC_BIND` (default `0.0.0.0:4433`)
 - `FABRIC_PEERS`: comma-separated 32-byte Ed25519 peer IDs in hex
-- `FABRIC_TRUSTED_ATTESTATION_IDS`: comma-separated 32-byte trusted attestation digests in hex
 - `FABRIC_WAL` (default `fabric-01101983.wal`)
 - `FABRIC_PEER_ADDR`, `FABRIC_SERVER_NAME`, `FABRIC_SERVER_CERT_SHA256`, `FABRIC_SYNC_INTERVAL_SECS` (default 30) to enable periodic pull sync
 
