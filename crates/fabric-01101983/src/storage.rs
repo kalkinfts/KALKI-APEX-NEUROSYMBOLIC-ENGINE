@@ -1,4 +1,4 @@
-use crate::{DurableState, SignedEnvelope, StateMachine, MAX_FRAME_BYTES, PROTOCOL_ID};
+use crate::{Digest, DurableState, SignedEnvelope, StateMachine, MAX_FRAME_BYTES, PROTOCOL_ID};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
