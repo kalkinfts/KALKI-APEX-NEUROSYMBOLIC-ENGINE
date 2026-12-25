@@ -1,0 +1,32 @@
+name: UTOPIA 01101983 Rust Core
+
+on:
+  push:
+    branches: [main, "feat/**"]
+    paths:
+      - "crates/utopia-01101983/**"
+      - ".github/workflows/utopia-01101983.yml"
+  pull_request:
+    paths:
+      - "crates/utopia-01101983/**"
+      - ".github/workflows/utopia-01101983.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: utopia-01101983-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Format
+        run: cargo fmt --manifest-path crates/utopia-01101983/Cargo.toml -- --check
+      - name: Test
+        run: cargo test --manifest-path crates/utopia-01101983/Cargo.toml --locked
+      - name: Lint
+        run: cargo clippy --manifest-path crates/utopia-01101983/Cargo.toml --all-targets --locked -- -D warnings
