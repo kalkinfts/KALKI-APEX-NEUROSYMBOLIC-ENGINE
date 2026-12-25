@@ -6,7 +6,7 @@ use kalki_merkle_db::mmr::{MerkleMountainRange, MmrProof};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_RANGE_ENTRIES: usize = 1_024;
-pub const RANGE_DOMAIN: &[u8] = b"KALKI-01101983-MMR-RANGE-V1\\0";
+pub const RANGE_DOMAIN: &[u8] = b"KALKI-01101983-MMR-RANGE-V1\0";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AuthenticatedRangeEntry {
@@ -47,7 +47,7 @@ impl AuthenticatedMerkleRange {
 
     pub fn encode_canonical(&self) -> Result<Vec<u8>> {
         self.validate()?;
-        let encoded = postcard::to_allocvec(self).context("encode authenticated Merkle range")?;
+        let encoded = postcard::to_allocvec(&(RANGE_DOMAIN, self)).context("encode authenticated Merkle range")?;
         ensure!(encoded.len() <= crate::transport::MAX_SYNC_FRAME_BYTES,
             "authenticated Merkle range exceeds transport frame bound");
         Ok(encoded)
@@ -56,8 +56,9 @@ impl AuthenticatedMerkleRange {
     pub fn decode_canonical(bytes: &[u8]) -> Result<Self> {
         ensure!(bytes.len() <= crate::transport::MAX_SYNC_FRAME_BYTES,
             "authenticated Merkle range exceeds transport frame bound");
-        let range: Self = postcard::from_bytes(bytes).context("decode authenticated Merkle range")?;
-        ensure!(postcard::to_allocvec(&range)? == bytes, "non-canonical Merkle range encoding");
+        let (domain, range): (Vec<u8>, Self) = postcard::from_bytes(bytes).context("decode authenticated Merkle range")?;
+        ensure!(domain.as_slice() == RANGE_DOMAIN, "Merkle range domain anchor mismatch");
+        ensure!(postcard::to_allocvec(&(RANGE_DOMAIN, &range))? == bytes, "non-canonical Merkle range encoding");
         range.validate()?;
         Ok(range)
     }
