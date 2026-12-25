@@ -31,6 +31,7 @@ The crate is intentionally excluded from the root Cargo workspace. Its lockfile 
 - `FABRIC_CERT`, `FABRIC_KEY`, `FABRIC_CLIENT_CA`
 - `FABRIC_ALLOWED_CLIENT_CERT_SHA256`: comma-separated SHA-256 fingerprints of DER client leaf certificates
 - `FABRIC_PEERS`: comma-separated 32-byte Ed25519 public keys in hex
+- Optional pull sync: `FABRIC_PEER_ADDR`, `FABRIC_SERVER_NAME`, `FABRIC_SERVER_CERT_SHA256`, and `FABRIC_SYNC_INTERVAL_SECS` (default 30)
 
 The library exposes `transport::sync_once` for pull reconciliation and `storage::recover` for replay after caller registers local Datalog rules and trust policy.
 
@@ -38,7 +39,7 @@ The library exposes `transport::sync_once` for pull reconciliation and `storage:
 
 - GitHub JWKS retrieval/key rotation is an operator responsibility; the verifier accepts JWKS bytes and fails closed on unknown `kid`. Fetch JWKS from the official GitHub OIDC discovery endpoint over a separately authenticated HTTPS client.
 - DSSE verification uses pinned Ed25519 keys. It does not claim general Sigstore Fulcio/Rekor verification or transparency-log inclusion.
-- The daemon CLI is a transport listener; policy rule registration, attestation trust bootstrap, WAL recovery, governance updates and actuator execution are library integration responsibilities.
+- The daemon CLI recovers its WAL and can run a periodic pull loop when `FABRIC_PEER_ADDR` is configured. Policy rule registration from the Datalog core, governance updates and actuator execution remain library integration responsibilities. For derived facts, register the same trusted `utopia-01101983` Horn rules on every receiving node before sync; the CLI currently supports attested observation leaves only unless embedded by a policy host.
 - The QUIC sync protocol is pull-based. Deploy both peers as listeners and initiate `sync_once` from each side for bidirectional convergence.
 - A single-process, single-writer WAL is assumed. Multi-process writers require an external exclusive lock or a transactional storage backend.
 - No production readiness or formal verification claim is made until the CI fault matrix passes and deployment-specific trust roots, policy, rotation and recovery procedures are reviewed.
