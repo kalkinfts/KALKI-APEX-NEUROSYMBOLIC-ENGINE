@@ -78,22 +78,29 @@ async fn authenticated_quic_to_durable_provenance_survives_snapshot_restart() {
         payload,
     }, &peer_signing).unwrap();
     let frame_digest = frame.digest().unwrap();
+    let peer_public_key = peer_signing.verifying_key();
+    let source_public_key = source_signing.verifying_key().to_bytes();
+    let server_wal_path = wal_path.clone();
+    let server_snapshot_path = snapshot_path.clone();
+    let server_ledger_path = ledger_path.clone();
+    let server_rules = rules.clone();
+    let server_trusted_authorities = trusted_snapshot_authorities.clone();
     let wire_bytes = encode_signed_frame(&frame).unwrap();
     let trusted_snapshot_authorities = BTreeSet::from([snapshot_authority.verifying_key().to_bytes()]);
 
     let server_task = tokio::spawn(async move {
         let mut peer_keyring = PeerKeyring::default();
-        peer_keyring.register_peer(22, 1, peer_signing.verifying_key()).unwrap();
+        peer_keyring.register_peer(22, 1, peer_public_key).unwrap();
         let (connection, peer_id, epoch) = accept_authenticated_peer_any(
             &server_endpoint,
             &server_binding,
             &mut peer_keyring,
         ).await?;
-        let (mut wal, recovered) = FileWal::open_and_recover(&wal_path, &mut peer_keyring)?;
+        let (mut wal, recovered) = FileWal::open_and_recover(&server_wal_path, &mut peer_keyring)?;
         anyhow::ensure!(recovered.is_empty(), "test WAL unexpectedly contains recovered frames");
-        let ledger = PartitionedLedger::open(&ledger_path, 1)?;
+        let ledger = PartitionedLedger::open(&server_ledger_path, 1)?;
         let mut receiver = PcasEngine::default();
-        receiver.register_source_authority(source_signing.verifying_key().to_bytes());
+        receiver.register_source_authority(source_public_key);
         let mut budget = ReplicationBudget::default();
         let (offset, event, applied) = receive_commit_and_persist_provenance(
             &connection,
@@ -101,7 +108,7 @@ async fn authenticated_quic_to_durable_provenance_survives_snapshot_restart() {
             &mut budget,
             &mut wal,
             &mut receiver,
-            &rules,
+            &server_rules,
             &ledger,
         ).await?;
         let event = event.context("accepted provenance batch did not create a durable event")?;
@@ -117,9 +124,9 @@ async fn authenticated_quic_to_durable_provenance_survives_snapshot_restart() {
             peer_epochs: BTreeMap::from([(22, 1)]),
         }, &snapshot_authority)?;
         wal.compact_with_snapshot(
-            &snapshot_path,
+            &server_snapshot_path,
             &snapshot,
-            &trusted_snapshot_authorities,
+            &server_trusted_authorities,
         )?;
         connection.close(0_u32.into(), b"verified pipeline test complete");
         anyhow::ensure!(offset > 0 && applied == 2, "unexpected committed transition result");
@@ -150,7 +157,7 @@ async fn authenticated_quic_to_durable_provenance_survives_snapshot_restart() {
 
     // Restart from the authority-signed snapshot and the retained WAL suffix.
     let mut recovered_keyring = PeerKeyring::default();
-    recovered_keyring.register_peer(22, 1, peer_signing.verifying_key()).unwrap();
+    recovered_keyring.register_peer(22, 1, peer_public_key).unwrap();
     let (recovered_wal, recovered_frames, loaded_snapshot) = FileWal::open_with_snapshot(
         &wal_path,
         &snapshot_path,
@@ -165,7 +172,7 @@ async fn authenticated_quic_to_durable_provenance_survives_snapshot_restart() {
     // Rebuild application knowledge from the independent durable actor stream.
     let ledger = PartitionedLedger::open(&ledger_path, 1).unwrap();
     let mut recovered_engine = PcasEngine::default();
-    recovered_engine.register_source_authority(source_signing.verifying_key().to_bytes());
+    recovered_engine.register_source_authority(source_public_key);
     let replayed = kalki_fabric_runtime::transport::replay_provenance_range(
         &ledger,
         "peer-22",
