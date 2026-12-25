@@ -160,6 +160,6 @@ Do not overstate the current boundary:
 Verification record:
 - The general Rust CI passed on an earlier head.
 - Dedicated CLIOM CI caught deprecated rustls builders and a mutable supervisor borrow; those were corrected.
-- Latest-head dedicated CLIOM pipeline is running after the fixes. Production verification remains blocked pending latest-head Clippy, unit tests, release build, certificate provisioning, and loopback QUIC end-to-end checks.
+- Latest-head dedicated CLIOM CI passed formatting, Clippy, unit tests, release binary build, certificate provisioning, additional-node provisioning, authenticated loopback Quinn/mTLS telemetry, and replay rejection. This is tested CI evidence, not staging or production verification.
 
 Next gates: adapt the local JSONL journal to the canonical event WAL/PCAS ledger, add `workflow_run` ingestion, persist governed revocation replay, and add live negative QUIC tests for wrong pins and mismatched node keys.
