@@ -137,7 +137,7 @@ impl StateMachine {
    let mut h=blake3::Hasher::new();h.update(b"01101983-MERKLE-EMPTY-V1");h.update(&PROTOCOL_ID.to_be_bytes());h.update(&[bucket]);vec![*h.finalize().as_bytes()]
   }else{ids.iter().map(|id|{let mut h=blake3::Hasher::new();h.update(b"01101983-MERKLE-LEAF-V1");h.update(&PROTOCOL_ID.to_be_bytes());h.update(id);*h.finalize().as_bytes()}).collect()};
   while level.len()>1{
-   let mut next=Vec::with_capacity((level.len()+1)/2);
+   let mut next=Vec::with_capacity(level.len().div_ceil(2));
    for pair in level.chunks(2){let right=pair.get(1).unwrap_or(&pair[0]);let mut h=blake3::Hasher::new();h.update(b"01101983-MERKLE-NODE-V1");h.update(&pair[0]);h.update(right);next.push(*h.finalize().as_bytes());}
    level=next;
   }
