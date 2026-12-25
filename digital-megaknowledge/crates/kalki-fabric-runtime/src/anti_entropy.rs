@@ -251,10 +251,14 @@ mod tests {
             &client_ep, server_addr, "localhost", &client_binding, 11, 1, &mut client_keyring,
         ).await.unwrap();
         send_authenticated_range(&connection, &range).await.unwrap();
-        connection.close(0_u32.into(), b"range sent");
+        // A QUIC CONNECTION_CLOSE aborts outstanding streams, including a
+        // unidirectional stream whose FIN has been sent but not yet consumed.
+        // Keep the authenticated connection alive until the receiver has
+        // accepted and verified the complete range.
         let reconstructed = tokio::time::timeout(Duration::from_secs(10), server_task)
             .await.unwrap().unwrap().unwrap();
         assert_eq!(reconstructed, expected_root);
+        connection.close(0_u32.into(), b"test complete");
     }
 
     #[test]
