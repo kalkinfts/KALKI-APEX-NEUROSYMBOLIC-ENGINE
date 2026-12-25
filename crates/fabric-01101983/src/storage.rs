@@ -11,7 +11,7 @@ const WAL_HEADER:usize=4+4+4+32;const SNAP_HEADER:usize=4+4+32;
 pub struct DurableWal{file:File,path:PathBuf,valid_len:u64}
 impl DurableWal{
  pub fn open(path:impl AsRef<Path>)->Result<(Self,Vec<SignedEnvelope>),StorageError>{
-  let path=path.as_ref().to_path_buf();if let Some(p)=path.parent(){fs::create_dir_all(p)?;}
+  let path=path.as_ref().to_path_buf();if let Some(p)=path.parent().filter(|p|!p.as_os_str().is_empty()){fs::create_dir_all(p)?;}
   let mut file=OpenOptions::new().create(true).read(true).write(true).open(&path)?;
   let len=file.metadata()?.len();let mut offset=0u64;let mut records=Vec::new();
   while offset<len{
@@ -34,7 +34,11 @@ impl DurableWal{
   if payload.len()>MAX_FRAME_BYTES{return Err(StorageError::TooLarge(payload.len()));}
   let mut frame=Vec::with_capacity(WAL_HEADER+payload.len());frame.extend(WAL_MAGIC);frame.extend((payload.len()as u32).to_be_bytes());
   frame.extend(crc32fast::hash(&payload).to_be_bytes());frame.extend(blake3::hash(&payload).as_bytes());frame.extend(payload);
-  self.file.seek(SeekFrom::End(0))?;self.file.write_all(&frame)?;self.file.sync_data()?;self.valid_len+=frame.len()as u64;Ok(())
+  let start=self.valid_len;self.file.seek(SeekFrom::Start(start))?;
+  if let Err(err)=self.file.write_all(&frame).and_then(|_|self.file.sync_data()){
+   self.file.set_len(start)?;self.file.sync_all()?;self.file.seek(SeekFrom::End(0))?;return Err(StorageError::Io(err));
+  }
+  self.valid_len+=frame.len()as u64;Ok(())
  }
  pub fn valid_len(&self)->u64{self.valid_len}
  pub fn compact(&mut self,state:&DurableState)->Result<(),StorageError>{
@@ -59,7 +63,15 @@ pub fn recover(path:impl AsRef<Path>,machine:&mut StateMachine)->Result<DurableW
  if let Some(snapshot)=load_snapshot(path.as_ref())?{machine.durable=snapshot;}
  let(wal,records)=DurableWal::open(path)?;let mut records:Vec<_>=records.into_iter().filter(|e|e.payload.sequence>machine.durable.sequences.get(&e.payload.sender).copied().unwrap_or(0)).collect();
  records.sort_by_key(|e|(e.payload.sender,e.payload.sequence));
- for env in records{machine.admit(env).map_err(|e|StorageError::Replay(e.to_string()))?;}
+ for env in records{
+  let last=machine.durable.sequences.get(&env.payload.sender).copied().unwrap_or(0);
+  if env.payload.sequence<=last {
+   let id=env.id().map_err(|e|StorageError::Replay(e.to_string()))?;
+   if !machine.durable.envelopes.contains_key(&id){return Err(StorageError::Replay("checkpoint/WAL sequence conflict".into()));}
+   continue;
+  }
+  machine.admit(env).map_err(|e|StorageError::Replay(e.to_string()))?;
+ }
  Ok(wal)
 }
 #[cfg(test)]mod tests{
