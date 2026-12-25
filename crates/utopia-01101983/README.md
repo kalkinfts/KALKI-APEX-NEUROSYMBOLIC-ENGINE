@@ -8,7 +8,8 @@ with a single shared substitution environment across all premises.
 - Domain identifier: `0x0110_1983` (`01101983`).
 - Function-free terms only: variables, atoms, integers and byte strings.
 - Every head variable must occur in a body premise (range restriction).
-- Evaluation has explicit round and fact-count bounds.
+- Evaluation has explicit round, fact-count, and intermediate-substitution bounds.
+- Call `evaluate_with_limits` to set the per-rule/per-round intermediate binding cap; `evaluate` uses the conservative default.
 - Facts and substitutions use ordered collections for deterministic output.
 - Logical derivation is separate from cryptographic origin authentication.
 
