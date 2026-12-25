@@ -33,6 +33,22 @@ jobs:
                 core.setFailed("Workflow head SHA does not match pull-request head SHA.");
                 return;
               }
+              try {
+                await github.rest.issues.getLabel({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  name: "build:success"
+                });
+              } catch (error) {
+                if (error.status !== 404) throw error;
+                await github.rest.issues.createLabel({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  name: "build:success",
+                  color: "0e8a16",
+                  description: "Exact pull-request head passed the UTOPIA 01101983 Rust Core workflow"
+                });
+              }
               await github.rest.issues.addLabels({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
