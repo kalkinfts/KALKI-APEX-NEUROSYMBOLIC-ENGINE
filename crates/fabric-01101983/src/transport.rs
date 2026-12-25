@@ -143,10 +143,8 @@ pub async fn sync_once(endpoint:&Endpoint,addr:SocketAddr,server_name:&str,expec
 #[cfg(test)]
 mod tests {
  use super::*;
- use crate::StateMachine;
- use std::{process::Command,fs,sync::Arc,collections::BTreeSet};
+ use std::{process::Command,fs};
  use tempfile::tempdir;
- use tokio::sync::Mutex;
  fn run(dir:&Path,args:&[&str]) { let status=Command::new("openssl").current_dir(dir).args(args).status().expect("openssl is installed in CI"); assert!(status.success(),"openssl command failed"); }
  fn cert_fingerprint(path:&Path)->Digest {
   let f=File::open(path).unwrap();let cert=rustls_pemfile::certs(&mut BufReader::new(f)).next().unwrap().unwrap();
