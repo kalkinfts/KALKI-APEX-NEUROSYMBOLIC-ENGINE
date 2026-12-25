@@ -1,0 +1,52 @@
+name: UTOPIA 01101983 Rust Core
+
+on:
+  push:
+    branches: [main, "feat/**"]
+    paths:
+      - "crates/utopia-01101983/**"
+      - ".github/workflows/utopia-01101983.yml"
+  pull_request:
+    paths:
+      - "crates/utopia-01101983/**"
+      - ".github/workflows/utopia-01101983.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: utopia-01101983-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Rust checks (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Check out exact pull-request head
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Verify tested revision
+        shell: bash
+        run: |
+          tested_sha="$(git rev-parse HEAD)"
+          echo "Testing exact revision: $tested_sha"
+          if [[ "${{ github.event_name }}" == "pull_request" && "$tested_sha" != "${{ github.event.pull_request.head.sha }}" ]]; then
+            echo "Checked-out revision is not the exact pull-request head." >&2
+            exit 1
+          fi
+      - name: Format
+        run: cargo fmt --manifest-path crates/utopia-01101983/Cargo.toml -- --check
+      - name: Unit and integration tests
+        run: cargo test --manifest-path crates/utopia-01101983/Cargo.toml --all-targets --locked
+      - name: Documentation tests
+        run: cargo test --manifest-path crates/utopia-01101983/Cargo.toml --doc --locked
+      - name: Lint
+        if: runner.os == 'Linux'
+        run: cargo clippy --manifest-path crates/utopia-01101983/Cargo.toml --all-targets --locked -- -D warnings
