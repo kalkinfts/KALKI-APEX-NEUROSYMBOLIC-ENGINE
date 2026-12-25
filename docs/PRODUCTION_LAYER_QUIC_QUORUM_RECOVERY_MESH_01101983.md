@@ -13,13 +13,13 @@ The repositories already contain substantial, distinct foundations. Do not fork 
 - `UQOS-Security-Plugin` is a capability-scoped defensive execution adapter.
 - `INFINITY-MEMORY` stores provenance-bearing project memory.
 
-The QUIC service's current mTLS check proves that the client certificate chains to the configured CA. The application then separately verifies an Ed25519 key in the telemetry envelope against a node allowlist. The missing binding is proof that the authenticated TLS certificate public key is the same identity as the envelope's `author_pubkey`. Until that binding is implemented and tested, the service must not claim certificate-to-author identity pinning.
+The QUIC service's current mTLS check proves that the client certificate chains to the configured CA. The application then separately verifies an Ed25519 key in the telemetry envelope against a node allowlist. The missing binding was a per-node pin for the authenticated TLS leaf certificate, checked alongside the envelope's Ed25519 key. The Aethelgard implementation now maps both credentials to the same registered `node_id`; the TLS SPKI and application Ed25519 key remain distinct keypairs.
 
 ## A. Certificate-bound peer identity
 
 Required handshake-to-application invariant:
 
-`Ed25519PublicKey(SPKI(client_certificate)) == envelope.author_pubkey == registry[node_id]`
+`SHA256(DER(leaf_client_certificate)) == registry.certificate_pin[node_id]` AND `envelope.author_pubkey == registry.ed25519_key[node_id]`; both checks resolve to the same authorized node ID.
 
 Implementation requirements:
 
@@ -29,7 +29,7 @@ Implementation requirements:
 4. Bind `node_id`, the 32-byte Ed25519 public key, certificate fingerprint, allowed roles, validity interval, and revocation state in the registry.
 5. At every stream, require the signed envelope key to equal the key extracted from that live connection's certificate, and then equal the registry key.
 6. Check certificate validity and revocation policy. Define rotation overlap explicitly; do not accept an arbitrary CA-issued certificate as an application identity.
-7. Use ALPN `01101983/1`, a protocol-specific signing context, bounded stream concurrency, bounded frame sizes, idle/handshake timeouts, and explicit connection shutdown on identity mismatch.
+7. Use ALPN `01101983`, a protocol-specific signing context, bounded stream concurrency, bounded frame sizes, idle/handshake timeouts, and explicit connection shutdown on identity mismatch.
 8. Add integration tests with a trusted but mismatched certificate/key pair, unknown node, revoked certificate, expired certificate, valid matching identity, and key rotation.
 
 The CA is a certificate issuer, not a substitute for node authorization. Certificate pinning is an additional binding, not a replacement for explicit registry policy.
@@ -137,3 +137,29 @@ Fallback is policy-controlled, not a silent downgrade:
 ## Completion criteria
 
 The production layer is complete only when source changes exist, all affected CI suites pass, loopback transport and crash-recovery tests pass, deterministic partition simulation converges under its stated assumptions, and cross-repository attestations reference the same canonical contract. This document is a specification and audit, not a claim that those runtime capabilities have already been implemented.
+
+
+## G.1 Aethelgard implementation status (2026-12-25)
+
+Aethelgard-Mesh draft PR [#12](https://github.com/kalkinfts/Aethelgard-Mesh/pull/12), branch `feat/01101983-webhook-mtls-revocation`, latest inspected head `df3942a7f82686835ae197bc5ce42c66171642e9`.
+
+The branch contains:
+- exact ALPN `01101983` on Quinn server and client;
+- CA-validated mTLS plus SHA-256 leaf-certificate fingerprint pinning mapped to the same node ID as the separately verified Ed25519 telemetry key;
+- provisioning updates for certificate pin registration;
+- optional Axum GitHub push webhook ingress with raw-body HMAC-SHA256 verification, bounded payloads, validated repository/ref/commit values, and an Ed25519-signed `repo_push` GroundObservation;
+- a quorum-verified historical epoch-key revocation primitive that recomputes active proof nodes and transitively invalidates descendants.
+
+Do not overstate the current boundary:
+- The webhook listener expects a private bind behind a TLS reverse proxy.
+- Push events do not assert successful CI; a separate `workflow_run` evidence path is not included.
+- Webhook delivery-ID deduplication and durable ledger/WAL append are not implemented.
+- The revocation DAG is an in-memory primitive, not yet connected to live telemetry state or durable WAL/PCAS recovery.
+- Certificate fingerprint and application signing-key mapping is by shared node ID, not SPKI key equality.
+
+Verification record:
+- The general Rust CI passed on an earlier head.
+- Dedicated CLIOM CI caught deprecated rustls builders and a mutable supervisor borrow; those were corrected.
+- Latest-head dedicated CLIOM pipeline is running after the fixes. Production verification remains blocked pending latest-head Clippy, unit tests, release build, certificate provisioning, and loopback QUIC end-to-end checks.
+
+Next gates: durable webhook idempotency, `workflow_run` ingestion, persistent governed revocation replay, and live negative QUIC tests for wrong pins and mismatched node keys.
