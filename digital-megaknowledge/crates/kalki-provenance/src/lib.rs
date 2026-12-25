@@ -1,4 +1,6 @@
 //! Signed model/tool/artifact provenance and reproducible-build verification.
+
+pub mod github_bridge;
 //!
 //! Manifests bind exact bytes, source revision, toolchain and build recipe.
 //! Reproducibility requires independent trusted builders to sign attestations
