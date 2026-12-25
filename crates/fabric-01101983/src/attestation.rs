@@ -87,8 +87,7 @@ pub fn verify_github_slsa(
   }
  }
  if !verified {return Err(AttestationError::Dsse("no trusted DSSE signature verified".into()));}
- let mut h=blake3::Hasher::new(); h.update(&PROTOCOL_ID.to_be_bytes()); h.update(dsse_json); let attestation_id:*const [u8;32]=std::ptr::null();
- let _=attestation_id;
+ let mut h=blake3::Hasher::new(); h.update(&PROTOCOL_ID.to_be_bytes()); h.update(dsse_json);
  let digest:Digest=*h.finalize().as_bytes();
  Ok(ProofNode::AttestedObservation{
   fact:Fact{predicate:"slsa_provenance_verified".into(),args:vec![Term::Atom(policy.repository.clone()),Term::Atom(expected_commit)]},
