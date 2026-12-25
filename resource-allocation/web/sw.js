@@ -1,5 +1,5 @@
 const CACHE = "kalki-allocation-shell-v1";
-const SHELL = ["/", "/app.js", "/manifest.webmanifest"];
+const SHELL = ["/", "/app.js", "/manifest.webmanifest", "/icon.svg"];
 self.addEventListener("install", event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)));
 });
