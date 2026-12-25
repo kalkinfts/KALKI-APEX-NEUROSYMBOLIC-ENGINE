@@ -160,7 +160,7 @@ async fn authenticated_quic_to_durable_provenance_survives_snapshot_restart() {
     // Restart from the authority-signed snapshot and the retained WAL suffix.
     let mut recovered_keyring = PeerKeyring::default();
     recovered_keyring.register_peer(22, 1, peer_public_key).unwrap();
-    let (recovered_wal, recovered_frames, loaded_snapshot) = FileWal::open_with_snapshot(
+    let (mut recovered_wal, recovered_frames, loaded_snapshot) = FileWal::open_with_snapshot(
         &wal_path,
         &snapshot_path,
         &mut recovered_keyring,
