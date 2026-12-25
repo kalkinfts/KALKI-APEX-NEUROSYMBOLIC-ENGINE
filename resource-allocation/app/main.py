@@ -54,6 +54,17 @@ async def authorize(x_api_key: Annotated[str | None, Header()] = None) -> None:
 async def health(request: Request) -> dict[str, str]:
     return {'status': 'ok', 'storage': 'postgresql' if request.app.state.store else 'ephemeral'}
 
+@app.get('/ready')
+async def ready(request: Request) -> dict[str, str]:
+    store = request.app.state.store
+    if store:
+        try:
+            await store.ping()
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail='database is not ready') from exc
+    return {'status': 'ready', 'storage': 'postgresql' if store else 'ephemeral'}
+
+
 @app.post('/v1/allocations/optimize', response_model=AllocationResult)
 async def optimize(payload: AllocationRequest, request: Request,
                    _: Annotated[None, Depends(authorize)]) -> AllocationResult:
@@ -63,7 +74,8 @@ async def optimize(payload: AllocationRequest, request: Request,
         raise HTTPException(status_code=503, detail='optimization solver unavailable') from exc
     if request.app.state.store:
         try:
-            await request.app.state.store.save(payload, result)
+            stored = await request.app.state.store.save(payload, result)
+            return AllocationResult.model_validate(stored)
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
     return result
