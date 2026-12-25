@@ -2,7 +2,7 @@
 //! and independently verified before the ingress WAL is compacted.
 use crate::{
     rules::{PcasEngine, Proof, Rule},
-    snapshot::{read_verified_snapshot, SignedSnapshot, SnapshotBody},
+    snapshot::{SignedSnapshot, SnapshotBody},
     wal::FileWal,
     PROTOCOL_ID,
 };
