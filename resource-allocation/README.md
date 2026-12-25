@@ -28,8 +28,11 @@ Without `DATABASE_URL`, local mode is ephemeral and does not persist results. Pr
 ## PostgreSQL deployment
 
 ```sh
+cd resource-allocation
 cp .env.example .env
-# Set unique random POSTGRES_PASSWORD and ALLOCATION_API_KEY values in .env
+# Generate URL-safe hexadecimal secrets; paste two different values into .env:
+openssl rand -hex 32
+openssl rand -hex 32
 docker compose up --build -d
 ```
 
