@@ -65,6 +65,61 @@ impl AuthenticatedMerkleRange {
     }
 }
 
+/// Send a validated range on a QUIC unidirectional stream. Call only after
+/// TLS 1.3 mutual authentication and Ed25519 certificate-binding validation.
+pub async fn send_authenticated_range(
+    connection: &quinn::Connection,
+    range: &AuthenticatedMerkleRange,
+) -> Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let bytes = range.encode_canonical()?;
+    let len = u32::try_from(bytes.len()).context("Merkle range frame length overflow")?;
+    let mut stream = connection.open_uni().await.context("open Merkle range QUIC stream")?;
+    stream.write_all(&len.to_be_bytes()).await.context("write Merkle range length")?;
+    stream.write_all(&bytes).await.context("write authenticated Merkle range")?;
+    stream.finish().context("finish Merkle range stream")?;
+    Ok(())
+}
+
+/// Receive a bounded range over an already authenticated QUIC connection.
+pub async fn receive_authenticated_range(
+    connection: &quinn::Connection,
+) -> Result<AuthenticatedMerkleRange> {
+    use tokio::io::AsyncReadExt;
+    let mut stream = connection.accept_uni().await.context("accept Merkle range QUIC stream")?;
+    let mut header = [0u8; 4];
+    stream.read_exact(&mut header).await.context("read Merkle range length")?;
+    let len = u32::from_be_bytes(header) as usize;
+    ensure!(len > 0 && len <= crate::transport::MAX_SYNC_FRAME_BYTES,
+        "Merkle range stream exceeds configured frame bound");
+    let mut bytes = vec![0u8; len];
+    stream.read_exact(&mut bytes).await.context("read Merkle range payload")?;
+    ensure!(stream.read_to_end(1).await?.is_empty(), "Merkle range stream has trailing bytes");
+    AuthenticatedMerkleRange::decode_canonical(&bytes)
+}
+
+/// Append a verified contiguous range to a local MMR. The local MMR must end
+/// exactly at range.start. Each append is durable; after interruption the
+/// receiver resumes from its new MMR length using a newly requested suffix.
+pub fn append_authenticated_range(
+    mmr: &MerkleMountainRange,
+    range: &AuthenticatedMerkleRange,
+) -> Result<[u8; 32]> {
+    range.validate()?;
+    ensure!(mmr.len()? == range.start, "local MMR length does not match range start");
+    for entry in &range.entries {
+        let (root, index) = mmr.append(&entry.value)?;
+        ensure!(index == entry.index, "local MMR append index diverged from authenticated range");
+        if entry.index + 1 == range.total_leaves {
+            ensure!(root == range.root, "reconstructed MMR root differs from authenticated remote root");
+        }
+    }
+    if range.end_exclusive == range.total_leaves {
+        ensure!(mmr.root()? == range.root, "completed anti-entropy range did not reconstruct remote root");
+    }
+    Ok(mmr.root()?)
+}
+
 /// Build a bounded contiguous range. Values are fetched from the caller's
 /// durable event store because the MMR intentionally stores hashes, not payloads.
 pub fn build_authenticated_range<F>(
