@@ -46,3 +46,15 @@ def test_pwa_root_is_served():
     response = client.get('/')
     assert response.status_code == 200
     assert 'KALKI Freight Allocation Engine' in response.text
+
+def test_csv_upload_endpoint_returns_proposal():
+    response = client.post(
+        '/v1/allocations/optimize-csv',
+        data={'request_id': 'csv-api-1', 'currency': 'USD', 'unit': 'pallet'},
+        files={
+            'nodes_file': ('nodes.csv', 'node_id,balance\\na,10\\nb,-10\\n', 'text/csv'),
+            'edges_file': ('edges.csv', 'edge_id,source,target,capacity,unit_cost\\ne1,a,b,10,3\\n', 'text/csv'),
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()['total_cost'] == 30
