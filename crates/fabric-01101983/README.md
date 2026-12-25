@@ -36,7 +36,7 @@ Optional:
 - `FABRIC_WAL` (default `fabric-01101983.wal`)
 - `FABRIC_PEER_ADDR`, `FABRIC_SERVER_NAME`, `FABRIC_SERVER_CERT_SHA256`, `FABRIC_SYNC_INTERVAL_SECS` (default 30) to enable periodic pull sync
 
-The library exposes `transport::sync_once`, `storage::recover`, and `attestation::verify_and_trust_github_slsa`. Policy hosts must register the same local `utopia-01101983` Horn rules on every receiving peer before accepting derived nodes. The standalone daemon currently has no dynamic rule-loading format and therefore supports attested observation leaves only unless embedded by a policy host.
+The library exposes `transport::sync_once`, `storage::recover`, and `attestation::verify_and_trust_github_slsa`. A policy host must verify provenance and register the exact resulting fact-to-attestation binding before admission, then register the same local `utopia-01101983` Horn rules on every receiving peer before accepting derived nodes. If recovering a WAL without a checkpoint, the policy host must re-verify and re-register its trusted provenance before replay. The standalone daemon is a transport/recovery shell; it has no dynamic trust or rule-loading configuration and fails closed until embedded by a policy host.
 
 ## Explicit limits
 
