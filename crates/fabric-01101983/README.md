@@ -10,7 +10,7 @@ A separately built Rust service crate for protocol `0x01101983`. The existing `u
 - QUIC over rustls TLS 1.3 with mandatory client certificates, ALPN `01101983`, bounded length-prefixed bincode frames and certificate SHA-256 allowlists.
 - Append-only WAL frames with pre-allocation bounds, CRC32 plus BLAKE3 integrity, fsync on append, torn-tail truncation and fail-closed corruption detection.
 - Atomic PCAS snapshot checkpoint: write+fsync temporary snapshot, rename, fsync parent directory, then truncate+fsync WAL. A crash after snapshot rename but before truncation is handled by sequence-aware replay.
-- GitHub OIDC JWT validation against a supplied JWKS and exact issuer/audience/repository/workflow claims, plus DSSE Ed25519 verification against separately pinned provenance keys before producing an `AttestedObservation`.
+- GitHub OIDC JWT validation against a supplied JWKS and exact issuer/audience/repository/workflow claims, the SLSA v1 predicate, builder ID, workflow source and resolved commit dependency, plus DSSE Ed25519 verification against separately pinned provenance keys before producing an `AttestedObservation`.
 
 ## Build and test
 
