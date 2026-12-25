@@ -183,10 +183,10 @@ mod tests{
  #[test]fn valid_signature_does_not_make_false_proof_true(){
   let sk=SigningKey::from_bytes(&[7;32]);let peer=sk.verifying_key().to_bytes();let mut peers=BTreeSet::new();peers.insert(peer);
   let mut sm=StateMachine::new(peers);sm.register_rule(approve_rule());let att=[9;32];
-  let observation=Fact{predicate:"ci_passed".into(),args:vec![Term::Atom("repo-a".into())]};
+  let observation=Fact{predicate:"ci_passed".into(),args:vec![Term::Atom("repo-a".into()),Term::Atom("commit-1".into())]};
   sm.trust_attestation(att,observation.clone());
   let obs=ProofNode::AttestedObservation{fact:observation,attestation_id:att};
-  let bad=ProofNode::Derived{rule_id:"approve".into(),conclusion:Fact{predicate:"approved".into(),args:vec![Term::Atom("repo-b".into())]},premises:vec![obs.digest()]};
+  let bad=ProofNode::Derived{rule_id:"approve".into(),conclusion:Fact{predicate:"approved".into(),args:vec![Term::Atom("repo-b".into()),Term::Atom("commit-1".into())]},premises:vec![obs.digest()]};
   assert!(matches!(sm.admit(signed(&sk,vec![obs,bad],1)),Err(FabricError::InvalidDerivation(_))));
  }
  #[test]fn trusted_attestation_digest_is_bound_to_exact_observation(){
@@ -200,7 +200,7 @@ mod tests{
  #[test]fn envelope_reconciliation_requires_full_local_validation(){
   let sk=SigningKey::from_bytes(&[8;32]);let peer=sk.verifying_key().to_bytes();let mut peers=BTreeSet::new();peers.insert(peer);
   let mut a=StateMachine::new(peers.clone());let mut b=StateMachine::new(peers);a.register_rule(approve_rule());b.register_rule(approve_rule());
-  let att=[4;32];let observation=Fact{predicate:"ci_passed".into(),args:vec![Term::Int(1)]};
+  let att=[4;32];let observation=Fact{predicate:"ci_passed".into(),args:vec![Term::Atom("repo".into()),Term::Int(1)]};
   a.trust_attestation(att,observation.clone());b.trust_attestation(att,observation.clone());
   let obs=ProofNode::AttestedObservation{fact:observation,attestation_id:att};
   let der=ProofNode::Derived{rule_id:"approve".into(),conclusion:Fact{predicate:"approved".into(),args:vec![Term::Int(1)]},premises:vec![obs.digest()]};
