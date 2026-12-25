@@ -1,6 +1,7 @@
 use crate::{Digest, SignedEnvelope, StateMachine, BUCKETS, MAX_FRAME_BYTES, PROTOCOL_ID};
 use quinn::{Connection, Endpoint};
 use rustls::{pki_types::{CertificateDer, PrivateKeyDer}, RootCertStore};
+use sha2::Digest as ShaDigest;
 use serde::{Deserialize,Serialize};
 use std::{collections::BTreeSet, fs::File, io::BufReader, net::SocketAddr, path::Path, sync::Arc};
 use thiserror::Error;
@@ -48,7 +49,7 @@ fn peer_fingerprint(conn:&Connection)->Result<Digest,TransportError>{
  let identity=conn.peer_identity().ok_or(TransportError::Peer)?;
  let chain=identity.downcast::<Vec<CertificateDer<'static>>>().map_err(|_|TransportError::Peer)?;
  let cert=chain.first().ok_or(TransportError::Peer)?;
- Ok(*blake3::hash(cert.as_ref()).as_bytes())
+ Ok(ShaDigest::digest(cert.as_ref()).into())
 }
 async fn read_frame<R:AsyncReadExt+Unpin>(r:&mut R)->Result<WireFrame,TransportError>{
  let mut n=[0u8;4]; r.read_exact(&mut n).await?; let len=u32::from_be_bytes(n) as usize;
@@ -107,4 +108,39 @@ pub async fn sync_once(endpoint:&Endpoint,addr:SocketAddr,server_name:&str,expec
   guard.durable=candidate.durable; admitted+=1;
  }
  conn.close(0u32.into(),b"sync complete"); Ok(admitted)
+}
+
+#[cfg(test)]
+mod tests {
+ use super::*;
+ use crate::StateMachine;
+ use std::{process::Command,fs,sync::Arc,collections::BTreeSet};
+ use tempfile::tempdir;
+ use tokio::sync::Mutex;
+ fn run(dir:&Path,args:&[&str]) { let status=Command::new("openssl").current_dir(dir).args(args).status().expect("openssl is installed in CI"); assert!(status.success(),"openssl command failed"); }
+ fn cert_fingerprint(path:&Path)->Digest {
+  let f=File::open(path).unwrap();let cert=rustls_pemfile::certs(&mut BufReader::new(f)).next().unwrap().unwrap();
+  ShaDigest::digest(cert.as_ref()).into()
+ }
+ #[tokio::test]
+ async fn quic_sync_requires_mutual_tls_and_protocol_alpn() {
+  let d=tempdir().unwrap();let p=d.path();
+  run(p,&["req","-x509","-newkey","rsa:2048","-nodes","-keyout","ca.key","-out","ca.crt","-subj","/CN=FabricTestCA","-days","1"]);
+  fs::write(p.join("server.ext"),"subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n").unwrap();
+  fs::write(p.join("client.ext"),"extendedKeyUsage=clientAuth\n").unwrap();
+  run(p,&["req","-newkey","rsa:2048","-nodes","-keyout","server.key","-out","server.csr","-subj","/CN=localhost"]);
+  run(p,&["x509","-req","-in","server.csr","-CA","ca.crt","-CAkey","ca.key","-CAcreateserial","-out","server.crt","-days","1","-extfile","server.ext"]);
+  run(p,&["req","-newkey","rsa:2048","-nodes","-keyout","client.key","-out","client.csr","-subj","/CN=fabric-client"]);
+  run(p,&["x509","-req","-in","client.csr","-CA","ca.crt","-CAkey","ca.key","-CAcreateserial","-out","client.crt","-days","1","-extfile","client.ext"]);
+  let server_fp=cert_fingerprint(&p.join("server.crt"));let client_fp=cert_fingerprint(&p.join("client.crt"));
+  let server=server_endpoint("127.0.0.1:0".parse().unwrap(),p.join("server.crt"),p.join("server.key"),p.join("ca.crt")).unwrap();
+  let addr=server.local_addr().unwrap();let mut allowed=BTreeSet::new();allowed.insert(client_fp);
+  let server_state=Arc::new(Mutex::new(StateMachine::new(BTreeSet::new())));
+  let task=tokio::spawn(serve(server,server_state,allowed));
+  let client=client_endpoint(p.join("client.crt"),p.join("client.key"),p.join("ca.crt")).unwrap();
+  let (client_wal,_)=crate::storage::DurableWal::open(p.join("client.wal")).unwrap();
+  let client_state=Arc::new(Mutex::new(StateMachine::new(BTreeSet::new())));
+  let count=sync_once(&client,addr,"localhost",server_fp,client_state,Arc::new(Mutex::new(client_wal))).await.unwrap();
+  assert_eq!(count,0);task.abort();
+ }
 }
