@@ -23,8 +23,21 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out exact pull-request head
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: dtolnay/rust-toolchain@stable
+      - name: Verify tested revision
+        id: revision
+        shell: bash
+        run: |
+          tested_sha="$(git rev-parse HEAD)"
+          echo "tested_sha=$tested_sha" >> "$GITHUB_OUTPUT"
+          if [[ "${{ github.event_name }}" == "pull_request" && "$tested_sha" != "${{ github.event.pull_request.head.sha }}" ]]; then
+            echo "Checked-out revision is not the exact pull-request head." >&2
+            exit 1
+          fi
       - name: Format
         run: cargo fmt --manifest-path crates/utopia-01101983/Cargo.toml -- --check
       - name: Test
@@ -34,11 +47,13 @@ jobs:
       - name: Label exact successful pull-request head
         if: github.event_name == 'pull_request'
         uses: actions/github-script@v7
+        env:
+          TESTED_SHA: ${{ steps.revision.outputs.tested_sha }}
         with:
           script: |
             const pr = context.payload.pull_request;
-            if (!pr || pr.head.sha !== context.sha) {
-              core.setFailed("Pull-request head SHA does not match the tested workflow SHA.");
+            if (!pr || pr.head.sha !== process.env.TESTED_SHA) {
+              core.setFailed("The tested commit is not the current pull-request head.");
               return;
             }
             try {
