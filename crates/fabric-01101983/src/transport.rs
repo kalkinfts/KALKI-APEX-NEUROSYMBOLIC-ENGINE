@@ -51,13 +51,13 @@ fn peer_fingerprint(conn:&Connection)->Result<Digest,TransportError>{
  let cert=chain.first().ok_or(TransportError::Peer)?;
  Ok(ShaDigest::digest(cert.as_ref()).into())
 }
-async fn read_frame<R:AsyncReadExt+Unpin>(r:&mut R)->Result<WireFrame,TransportError>{
+async fn read_frame<R:tokio::io::AsyncRead+Unpin>(r:&mut R)->Result<WireFrame,TransportError>{
  let mut n=[0u8;4]; r.read_exact(&mut n).await?; let len=u32::from_be_bytes(n) as usize;
  if len==0 || len>MAX_FRAME_BYTES{return Err(TransportError::Frame);}
  let mut b=vec![0u8;len]; r.read_exact(&mut b).await?;
  bincode::deserialize(&b).map_err(|_|TransportError::Protocol)
 }
-async fn write_frame<W:AsyncWriteExt+Unpin>(w:&mut W,frame:&WireFrame)->Result<(),TransportError>{
+async fn write_frame<W:tokio::io::AsyncWrite+Unpin>(w:&mut W,frame:&WireFrame)->Result<(),TransportError>{
  let b=bincode::serialize(frame).map_err(|_|TransportError::Protocol)?;
  if b.len()>MAX_FRAME_BYTES{return Err(TransportError::Frame);}
  w.write_all(&(b.len() as u32).to_be_bytes()).await?; w.write_all(&b).await?; w.flush().await?; Ok(())
