@@ -21,8 +21,8 @@ impl DurableWal{
    let size=u32::from_be_bytes(h[4..8].try_into().unwrap())as usize;if size>MAX_FRAME_BYTES{return Err(StorageError::TooLarge(size));}
    if remain<(WAL_HEADER+size)as u64{file.set_len(offset)?;file.sync_all()?;break;}
    let mut payload=vec![0u8;size];file.read_exact(&mut payload)?;
-   let crc=u32::from_be_bytes(h[8..12].try_into().unwrap());let digest:&[u8]=&h[12..44];
-   if crc32fast::hash(&payload)!=crc||blake3::hash(&payload).as_bytes()!=digest{return Err(StorageError::Corrupt(offset));}
+   let crc=u32::from_be_bytes(h[8..12].try_into().unwrap());let digest:[u8;32]=h[12..44].try_into().unwrap();
+   if crc32fast::hash(&payload)!=crc||*blake3::hash(&payload).as_bytes()!=digest{return Err(StorageError::Corrupt(offset));}
    let env:SignedEnvelope=bincode::deserialize(&payload).map_err(|e|StorageError::Codec(e.to_string()))?;
    if env.payload.protocol!=PROTOCOL_ID{return Err(StorageError::Corrupt(offset));}
    records.push(env);offset+=(WAL_HEADER+size)as u64;
@@ -56,7 +56,7 @@ pub fn load_snapshot(wal_path:impl AsRef<Path>)->Result<Option<DurableState>,Sto
  let mut f=File::open(p)?;let len=f.metadata()?.len()as usize;if len<SNAP_HEADER||len>MAX_FRAME_BYTES*16+SNAP_HEADER{return Err(StorageError::Snapshot);}
  let mut b=Vec::with_capacity(len);f.read_to_end(&mut b)?;if &b[..4]!=SNAP_MAGIC{return Err(StorageError::Snapshot);}
  let n=u32::from_be_bytes(b[4..8].try_into().unwrap())as usize;if n>MAX_FRAME_BYTES*16||b.len()!=SNAP_HEADER+n{return Err(StorageError::Snapshot);}
- if blake3::hash(&b[SNAP_HEADER..]).as_bytes()!=&b[8..40]{return Err(StorageError::Snapshot);}
+ let expected:[u8;32]=b[8..40].try_into().unwrap();if *blake3::hash(&b[SNAP_HEADER..]).as_bytes()!=expected{return Err(StorageError::Snapshot);}
  bincode::deserialize(&b[SNAP_HEADER..]).map(Some).map_err(|_|StorageError::Snapshot)
 }
 pub fn recover(path:impl AsRef<Path>,machine:&mut StateMachine)->Result<DurableWal,StorageError>{
