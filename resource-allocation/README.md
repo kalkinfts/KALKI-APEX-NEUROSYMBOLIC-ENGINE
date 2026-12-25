@@ -54,3 +54,6 @@ The migration is mounted into PostgreSQL's initialization directory and runs onl
 - There is no tenant identity/authorization model yet. Deploy behind an authenticated gateway and isolate tenant data before multi-tenant use.
 - Add rate limits, per-tenant quotas, secret rotation, backup/restore drills, metrics, traces, load tests and incident procedures before public production rollout.
 - No fixed latency or 100,000-node throughput claim is made. Benchmark representative real graphs on the target CPU and solver build before setting SLOs.
+## PWA
+
+The FastAPI service serves an installable browser shell at `/`. The service worker caches only the static shell for offline viewing; optimization requests are never cached and still require the API and its configured authorization. The API key field is held in page memory only and is not written to browser storage. Serve through HTTPS in deployed environments.
