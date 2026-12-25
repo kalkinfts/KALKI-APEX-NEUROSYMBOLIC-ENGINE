@@ -1,0 +1,110 @@
+use crate::{Digest, SignedEnvelope, StateMachine, BUCKETS, MAX_FRAME_BYTES, PROTOCOL_ID};
+use quinn::{Connection, Endpoint};
+use rustls::{pki_types::{CertificateDer, PrivateKeyDer}, RootCertStore};
+use serde::{Deserialize,Serialize};
+use std::{collections::BTreeSet, fs::File, io::BufReader, net::SocketAddr, path::Path, sync::Arc};
+use thiserror::Error;
+use tokio::{io::{AsyncReadExt,AsyncWriteExt},sync::Mutex};
+
+const ALPN:&[u8]=b"01101983";
+#[derive(Debug,Error)]
+pub enum TransportError {
+ #[error("I/O: {0}")] Io(#[from] std::io::Error),
+ #[error("TLS configuration: {0}")] Tls(String),
+ #[error("QUIC: {0}")] Quic(String),
+ #[error("wire protocol mismatch")] Protocol,
+ #[error("peer certificate fingerprint is not authorized")] Peer,
+ #[error("frame exceeds bound")] Frame,
+ #[error("state lock poisoned")] Lock,
+ #[error("WAL: {0}")] Wal(String),
+}
+#[derive(Serialize,Deserialize)]
+enum WireFrame { Roots{protocol:u32,roots:[Digest;BUCKETS]}, Buckets{protocol:u32,buckets:Vec<(u8,Vec<SignedEnvelope>)>} }
+
+fn read_certs(path:impl AsRef<Path>)->Result<Vec<CertificateDer<'static>>,TransportError>{
+ let f=File::open(path)?; rustls_pemfile::certs(&mut BufReader::new(f)).collect::<Result<Vec<_>,_>>().map_err(|e|TransportError::Tls(e.to_string()))
+}
+fn read_key(path:impl AsRef<Path>)->Result<PrivateKeyDer<'static>,TransportError>{
+ let f=File::open(path)?; rustls_pemfile::private_key(&mut BufReader::new(f)).map_err(|e|TransportError::Tls(e.to_string()))?.ok_or_else(||TransportError::Tls("no private key in PEM".into()))
+}
+pub fn server_endpoint(bind:SocketAddr,cert:impl AsRef<Path>,key:impl AsRef<Path>,client_ca:impl AsRef<Path>)->Result<Endpoint,TransportError>{
+ let mut roots=RootCertStore::empty(); for c in read_certs(client_ca)?{roots.add(c).map_err(|e|TransportError::Tls(e.to_string()))?;}
+ let verifier=rustls::server::WebPkiClientVerifier::builder(Arc::new(roots)).build().map_err(|e|TransportError::Tls(e.to_string()))?;
+ let mut tls=rustls::ServerConfig::builder().with_client_cert_verifier(verifier).with_single_cert(read_certs(cert)?,read_key(key)?).map_err(|e|TransportError::Tls(e.to_string()))?;
+ tls.alpn_protocols=vec![ALPN.to_vec()];
+ let crypto=quinn::crypto::rustls::QuicServerConfig::try_from(tls).map_err(|e|TransportError::Tls(e.to_string()))?;
+ let mut cfg=quinn::ServerConfig::with_crypto(Arc::new(crypto));
+ cfg.transport_config(Arc::new(quinn::TransportConfig::default()));
+ Endpoint::server(cfg,bind).map_err(|e|TransportError::Quic(e.to_string()))
+}
+pub fn client_endpoint(cert:impl AsRef<Path>,key:impl AsRef<Path>,server_ca:impl AsRef<Path>)->Result<Endpoint,TransportError>{
+ let mut roots=RootCertStore::empty(); for c in read_certs(server_ca)?{roots.add(c).map_err(|e|TransportError::Tls(e.to_string()))?;}
+ let tls=rustls::ClientConfig::builder().with_root_certificates(roots).with_client_auth_cert(read_certs(cert)?,read_key(key)?).map_err(|e|TransportError::Tls(e.to_string()))?;
+ let mut tls=tls; tls.alpn_protocols=vec![ALPN.to_vec()];
+ let crypto=quinn::crypto::rustls::QuicClientConfig::try_from(tls).map_err(|e|TransportError::Tls(e.to_string()))?;
+ Ok(Endpoint::client("0.0.0.0:0".parse().unwrap())?.with_default_client_config(quinn::ClientConfig::new(Arc::new(crypto))))
+}
+fn peer_fingerprint(conn:&Connection)->Result<Digest,TransportError>{
+ let identity=conn.peer_identity().ok_or(TransportError::Peer)?;
+ let chain=identity.downcast::<Vec<CertificateDer<'static>>>().map_err(|_|TransportError::Peer)?;
+ let cert=chain.first().ok_or(TransportError::Peer)?;
+ Ok(*blake3::hash(cert.as_ref()).as_bytes())
+}
+async fn read_frame<R:AsyncReadExt+Unpin>(r:&mut R)->Result<WireFrame,TransportError>{
+ let mut n=[0u8;4]; r.read_exact(&mut n).await?; let len=u32::from_be_bytes(n) as usize;
+ if len==0 || len>MAX_FRAME_BYTES{return Err(TransportError::Frame);}
+ let mut b=vec![0u8;len]; r.read_exact(&mut b).await?;
+ bincode::deserialize(&b).map_err(|_|TransportError::Protocol)
+}
+async fn write_frame<W:AsyncWriteExt+Unpin>(w:&mut W,frame:&WireFrame)->Result<(),TransportError>{
+ let b=bincode::serialize(frame).map_err(|_|TransportError::Protocol)?;
+ if b.len()>MAX_FRAME_BYTES{return Err(TransportError::Frame);}
+ w.write_all(&(b.len() as u32).to_be_bytes()).await?; w.write_all(&b).await?; w.flush().await?; Ok(())
+}
+async fn handle(conn:Connection,state:Arc<Mutex<StateMachine>>,allowed:BTreeSet<Digest>)->Result<(),TransportError>{
+ if !allowed.contains(&peer_fingerprint(&conn)?){return Err(TransportError::Peer);}
+ let (mut send,mut recv)=conn.accept_bi().await.map_err(|e|TransportError::Quic(e.to_string()))?;
+ let request=read_frame(&mut recv).await?;
+ let WireFrame::Roots{protocol,roots}=request else{return Err(TransportError::Protocol)};
+ if protocol!=PROTOCOL_ID{return Err(TransportError::Protocol);}
+ let state=state.lock().await;
+ let local=state.bucket_roots(); let mut buckets=Vec::new();
+ for i in 0..BUCKETS { if roots[i]!=local[i] { buckets.push((i as u8,state.export_bucket(i as u8))); } }
+ write_frame(&mut send,&WireFrame::Buckets{protocol:PROTOCOL_ID,buckets}).await?;
+ send.finish().map_err(|e|TransportError::Quic(e.to_string()))?;
+ Ok(())
+}
+pub async fn serve(endpoint:Endpoint,state:Arc<Mutex<StateMachine>>,allowed_client_cert_fingerprints:BTreeSet<Digest>)->Result<(),TransportError>{
+ while let Some(connecting)=endpoint.accept().await {
+  let state=state.clone(); let allowed=allowed_client_cert_fingerprints.clone();
+  tokio::spawn(async move { if let Ok(conn)=connecting.await { let _=handle(conn,state,allowed).await; }});
+ }
+ Ok(())
+}
+/// Pull all divergent Merkle buckets. Merkle roots are hints only: every envelope is
+/// rechecked locally, durably appended, then committed to in-memory state.
+pub async fn sync_once(endpoint:&Endpoint,addr:SocketAddr,server_name:&str,expected_server_cert:Digest,state:Arc<Mutex<StateMachine>>,wal:Arc<Mutex<crate::storage::DurableWal>>)->Result<usize,TransportError>{
+ let conn=endpoint.connect(addr,server_name).map_err(|e|TransportError::Quic(e.to_string()))?.await.map_err(|e|TransportError::Quic(e.to_string()))?;
+ if peer_fingerprint(&conn)?!=expected_server_cert{return Err(TransportError::Peer);}
+ let (mut send,mut recv)=conn.open_bi().await.map_err(|e|TransportError::Quic(e.to_string()))?;
+ let roots=state.lock().await.bucket_roots();
+ write_frame(&mut send,&WireFrame::Roots{protocol:PROTOCOL_ID,roots}).await?;
+ send.finish().map_err(|e|TransportError::Quic(e.to_string()))?;
+ let response=read_frame(&mut recv).await?;
+ let WireFrame::Buckets{protocol,buckets}=response else{return Err(TransportError::Protocol)};
+ if protocol!=PROTOCOL_ID{return Err(TransportError::Protocol);}
+ let mut incoming:Vec<SignedEnvelope>=buckets.into_iter().flat_map(|(_,v)|v).collect();
+ incoming.sort_by_key(|e|(e.payload.sender,e.payload.sequence));
+ let mut admitted=0;
+ for env in incoming {
+  let mut guard=state.lock().await;
+  if let Ok(id)=env.id(){if guard.durable.envelopes.contains_key(&id){continue;}}
+  let mut candidate=StateMachine::from_durable(guard.durable.clone());
+  // Rule registry is local policy and must be installed on the candidate too.
+  candidate.copy_rules_from(&guard);
+  candidate.admit(env.clone()).map_err(|e|TransportError::Wal(format!("envelope rejected: {e}")))?;
+  wal.lock().await.append(&env).map_err(|e|TransportError::Wal(e.to_string()))?;
+  guard.durable=candidate.durable; admitted+=1;
+ }
+ conn.close(0u32.into(),b"sync complete"); Ok(admitted)
+}
