@@ -9,4 +9,5 @@ pub mod wal;
 pub mod snapshot;
 pub mod governance;
 pub mod anti_entropy;
+pub mod checkpoint;
 pub const PROTOCOL_ID: u64 = 1_101_983;
