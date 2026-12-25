@@ -20,7 +20,7 @@ def request_from_csv(*, request_id: str, currency: str, unit: str,
             target=row["target"].strip(), capacity=int(row["capacity"]),
             unit_cost=int(row["unit_cost"])
         ) for row in edge_reader]
-    except (TypeError, ValueError) as exc:
+    except (AttributeError, TypeError, ValueError) as exc:
         raise ValueError("CSV contains a missing or invalid field") from exc
     return AllocationRequest(request_id=request_id, currency=currency, unit=unit,
                              nodes=nodes, edges=edges)
