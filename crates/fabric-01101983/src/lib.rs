@@ -12,6 +12,7 @@ use thiserror::Error;
 
 pub const PROTOCOL_ID: u32 = 0x0110_1983;
 pub const MAX_FRAME_BYTES: usize = 256 * 1024;
+pub const MAX_ENVELOPE_BYTES: u64 = (MAX_FRAME_BYTES - 2048) as u64;
 pub const MAX_PROOF_NODES: usize = 32;
 pub const BUCKETS: usize = 16;
 pub type PeerId = [u8; 32];
@@ -85,6 +86,7 @@ impl StateMachine {
  pub fn quarantine(&mut self,peer:PeerId){self.durable.peers.remove(&peer);self.durable.quarantined.insert(peer);}
  pub fn admit(&mut self,env:SignedEnvelope)->Result<Fact,FabricError>{
   if env.payload.protocol!=PROTOCOL_ID{return Err(FabricError::Protocol);}
+  if bincode::serialized_size(&env).map_err(|e|FabricError::Encoding(e.to_string()))?>MAX_ENVELOPE_BYTES{return Err(FabricError::Limit);}
   if env.payload.epoch!=self.durable.epoch{return Err(FabricError::Epoch{expected:self.durable.epoch,got:env.payload.epoch});}
   if !self.durable.peers.contains(&env.payload.sender)||self.durable.quarantined.contains(&env.payload.sender){return Err(FabricError::Unauthorized);}
   let expected=self.durable.sequences.get(&env.payload.sender).copied().unwrap_or(0).checked_add(1).ok_or(FabricError::Limit)?;
@@ -117,8 +119,10 @@ impl StateMachine {
   for id in self.durable.envelopes.keys(){buckets[(id[0]>>4) as usize].push(*id);}
   std::array::from_fn(|i|{let mut h=blake3::Hasher::new();h.update(&PROTOCOL_ID.to_be_bytes());h.update(&[i as u8]);for id in &buckets[i]{h.update(id);}*h.finalize().as_bytes()})
  }
- pub fn export_bucket(&self,bucket:u8)->Vec<SignedEnvelope>{
-  self.durable.envelopes.iter().filter(|(id,_)|id[0]>>4==bucket).map(|(_,e)|e.clone()).collect()
+ pub fn export_bucket_page(&self,bucket:u8,after:Option<Digest>)->(Vec<SignedEnvelope>,Option<Digest>){
+  let mut iter=self.durable.envelopes.iter().filter(|(id,_)|id[0]>>4==bucket).filter(|(id,_)|after.map(|a|**id>a).unwrap_or(true));
+  let Some((id,env))=iter.next() else{return (Vec::new(),None)};
+  let has_more=iter.next().is_some();(vec![env.clone()],if has_more{Some(*id)}else{None})
  }
  pub fn reconcile(&mut self,mut incoming:Vec<SignedEnvelope>)->(usize,Vec<FabricError>){
   incoming.sort_by_key(|e|(e.payload.sender,e.payload.sequence));let mut count=0;let mut errors=Vec::new();
