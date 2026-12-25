@@ -1,0 +1,9 @@
+{
+  "name": "KALKI Freight Allocation Engine",
+  "short_name": "KALKI Alloc",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#10151f",
+  "theme_color": "#10151f",
+  "description": "Freight resource allocation decision support"
+}
