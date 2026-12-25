@@ -20,7 +20,12 @@ pub enum TransportError {
  #[error("WAL: {0}")] Wal(String),
 }
 #[derive(Serialize,Deserialize)]
-enum WireFrame { Roots{protocol:u32,roots:[Digest;BUCKETS]}, Buckets{protocol:u32,buckets:Vec<(u8,Vec<SignedEnvelope>)>} }
+enum WireFrame {
+ Roots{protocol:u32,roots:[Digest;BUCKETS]},
+ DivergentBuckets{protocol:u32,buckets:Vec<u8>},
+ FetchBucket{protocol:u32,bucket:u8,after:Option<Digest>},
+ BucketPage{protocol:u32,bucket:u8,envelopes:Vec<SignedEnvelope>,next_after:Option<Digest>},
+}
 
 fn read_certs(path:impl AsRef<Path>)->Result<Vec<CertificateDer<'static>>,TransportError>{
  let f=File::open(path)?; rustls_pemfile::certs(&mut BufReader::new(f)).collect::<Result<Vec<_>,_>>().map_err(|e|TransportError::Tls(e.to_string()))
@@ -66,14 +71,25 @@ async fn handle(conn:Connection,state:Arc<Mutex<StateMachine>>,allowed:BTreeSet<
  if !allowed.contains(&peer_fingerprint(&conn)?){return Err(TransportError::Peer);}
  let (mut send,mut recv)=conn.accept_bi().await.map_err(|e|TransportError::Quic(e.to_string()))?;
  let request=read_frame(&mut recv).await?;
- let WireFrame::Roots{protocol,roots}=request else{return Err(TransportError::Protocol)};
- if protocol!=PROTOCOL_ID{return Err(TransportError::Protocol);}
- let state=state.lock().await;
- let local=state.bucket_roots(); let mut buckets=Vec::new();
- for i in 0..BUCKETS { if roots[i]!=local[i] { buckets.push((i as u8,state.export_bucket(i as u8))); } }
- write_frame(&mut send,&WireFrame::Buckets{protocol:PROTOCOL_ID,buckets}).await?;
- send.finish().map_err(|e|TransportError::Quic(e.to_string()))?;
- Ok(())
+ let response={
+  let state=state.lock().await;
+  match request {
+   WireFrame::Roots{protocol,roots}=>{
+    if protocol!=PROTOCOL_ID{return Err(TransportError::Protocol);}
+    let local=state.bucket_roots();
+    let buckets=(0..BUCKETS).filter(|i|roots[*i]!=local[*i]).map(|i|i as u8).collect();
+    WireFrame::DivergentBuckets{protocol:PROTOCOL_ID,buckets}
+   }
+   WireFrame::FetchBucket{protocol,bucket,after}=>{
+    if protocol!=PROTOCOL_ID||bucket as usize>=BUCKETS{return Err(TransportError::Protocol);}
+    let (envelopes,next_after)=state.export_bucket_page(bucket,after);
+    WireFrame::BucketPage{protocol:PROTOCOL_ID,bucket,envelopes,next_after}
+   }
+   _=>return Err(TransportError::Protocol),
+  }
+ };
+ write_frame(&mut send,&response).await?;
+ send.finish().map_err(|e|TransportError::Quic(e.to_string()))?;Ok(())
 }
 pub async fn serve(endpoint:Endpoint,state:Arc<Mutex<StateMachine>>,allowed_client_cert_fingerprints:BTreeSet<Digest>)->Result<(),TransportError>{
  while let Some(connecting)=endpoint.accept().await {
@@ -82,8 +98,14 @@ pub async fn serve(endpoint:Endpoint,state:Arc<Mutex<StateMachine>>,allowed_clie
  }
  Ok(())
 }
-/// Pull all divergent Merkle buckets. Merkle roots are hints only: every envelope is
-/// rechecked locally, durably appended, then committed to in-memory state.
+async fn exchange(endpoint:&Endpoint,addr:SocketAddr,server_name:&str,frame:&WireFrame)->Result<WireFrame,TransportError>{
+ let conn=endpoint.connect(addr,server_name).map_err(|e|TransportError::Quic(e.to_string()))?.await.map_err(|e|TransportError::Quic(e.to_string()))?;
+ let (mut send,mut recv)=conn.open_bi().await.map_err(|e|TransportError::Quic(e.to_string()))?;
+ write_frame(&mut send,frame).await?;send.finish().map_err(|e|TransportError::Quic(e.to_string()))?;
+ let response=read_frame(&mut recv).await?;conn.close(0u32.into(),b"frame complete");Ok(response)
+}
+/// Pull divergent buckets using one bounded envelope per page. Roots only select buckets;
+/// every complete envelope is independently verified and WAL-persisted before state commit.
 pub async fn sync_once(endpoint:&Endpoint,addr:SocketAddr,server_name:&str,expected_server_cert:Digest,state:Arc<Mutex<StateMachine>>,wal:Arc<Mutex<crate::storage::DurableWal>>)->Result<usize,TransportError>{
  let conn=endpoint.connect(addr,server_name).map_err(|e|TransportError::Quic(e.to_string()))?.await.map_err(|e|TransportError::Quic(e.to_string()))?;
  if peer_fingerprint(&conn)?!=expected_server_cert{return Err(TransportError::Peer);}
@@ -91,25 +113,33 @@ pub async fn sync_once(endpoint:&Endpoint,addr:SocketAddr,server_name:&str,expec
  let roots=state.lock().await.bucket_roots();
  write_frame(&mut send,&WireFrame::Roots{protocol:PROTOCOL_ID,roots}).await?;
  send.finish().map_err(|e|TransportError::Quic(e.to_string()))?;
- let response=read_frame(&mut recv).await?;
- let WireFrame::Buckets{protocol,buckets}=response else{return Err(TransportError::Protocol)};
+ let response=read_frame(&mut recv).await?;conn.close(0u32.into(),b"bucket list received");
+ let WireFrame::DivergentBuckets{protocol,buckets}=response else{return Err(TransportError::Protocol)};
  if protocol!=PROTOCOL_ID{return Err(TransportError::Protocol);}
- let mut incoming:Vec<SignedEnvelope>=buckets.into_iter().flat_map(|(_,v)|v).collect();
+ let mut incoming=Vec::new();
+ for bucket in buckets {
+  let mut cursor=None;
+  loop {
+   match exchange(endpoint,addr,server_name,&WireFrame::FetchBucket{protocol:PROTOCOL_ID,bucket,after:cursor}).await? {
+    WireFrame::BucketPage{protocol,bucket:got,envelopes,next_after} if protocol==PROTOCOL_ID&&got==bucket=>{
+     incoming.extend(envelopes);cursor=next_after;if cursor.is_none(){break;}
+    }
+    _=>return Err(TransportError::Protocol),
+   }
+  }
+ }
  incoming.sort_by_key(|e|(e.payload.sender,e.payload.sequence));
  let mut admitted=0;
  for env in incoming {
   let mut guard=state.lock().await;
   if let Ok(id)=env.id(){if guard.durable.envelopes.contains_key(&id){continue;}}
-  let mut candidate=StateMachine::from_durable(guard.durable.clone());
-  // Rule registry is local policy and must be installed on the candidate too.
-  candidate.copy_rules_from(&guard);
+  let mut candidate=guard.clone();
   candidate.admit(env.clone()).map_err(|e|TransportError::Wal(format!("envelope rejected: {e}")))?;
   wal.lock().await.append(&env).map_err(|e|TransportError::Wal(e.to_string()))?;
-  guard.durable=candidate.durable; admitted+=1;
+  guard.durable=candidate.durable;admitted+=1;
  }
- conn.close(0u32.into(),b"sync complete"); Ok(admitted)
+ Ok(admitted)
 }
-
 #[cfg(test)]
 mod tests {
  use super::*;
