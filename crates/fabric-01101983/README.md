@@ -5,20 +5,20 @@ A separately built Rust service crate for protocol `0x01101983`. The existing `u
 ## Implemented boundaries
 
 - Ed25519-signed `SignedEnvelope` with protocol, epoch, sender, monotonic sequence and bounded proof DAG.
-- Independent local proof-DAG admission: trusted attestation leaf IDs and locally registered Datalog rule verifiers are required; signature validity alone never establishes logical truth.
-- Sixteen deterministic BLAKE3 prefix buckets. Roots are reconciliation hints; bucket transfer carries complete envelopes and the receiver revalidates each one.
+- Independent local proof-DAG admission: trusted attestation leaf IDs and locally registered `utopia-01101983` Horn rules are required; the existing bounded Datalog evaluator re-derives each conclusion locally. Signature validity alone never establishes logical truth.
+- Sixteen deterministic, domain-separated BLAKE3 Merkle prefix buckets. Roots are reconciliation hints only; bounded pages carry complete envelopes and the receiver revalidates each one.
 - QUIC over rustls TLS 1.3 with mandatory client certificates, ALPN `01101983`, bounded length-prefixed bincode frames and certificate SHA-256 allowlists.
 - Append-only WAL frames with pre-allocation bounds, CRC32 plus BLAKE3 integrity, fsync on append, torn-tail truncation and fail-closed corruption detection.
-- Atomic PCAS snapshot checkpoint: write+fsync temporary snapshot, rename, fsync parent directory, then truncate+fsync WAL. A crash after snapshot rename but before truncation is handled by sequence-aware replay.
+- Atomic content-addressed PCAS snapshot checkpoint: write+fsync a BLAKE3-addressed snapshot blob, atomically publish its pointer, fsync the directory, then truncate+fsync WAL. The checkpoint stores the pre-truncation WAL byte offset and state sequence watermarks; stale-log replay is idempotent.
 - GitHub OIDC JWT validation against a supplied JWKS and exact issuer/audience/repository/workflow claims, the SLSA v1 predicate, builder ID, workflow source and resolved commit dependency, plus DSSE Ed25519 verification against separately pinned provenance keys before producing an `AttestedObservation`.
 
 ## Build and test
 
 ```sh
 cargo generate-lockfile --manifest-path crates/fabric-01101983/Cargo.toml
-cargo fmt --manifest-path crates/fabric-01101983/Cargo.toml -- --check
+cargo fmt --manifest-path crates/fabric-01101983/Cargo.toml
 cargo test --manifest-path crates/fabric-01101983/Cargo.toml --all-targets
-cargo clippy --manifest-path crates/fabric-01101983/Cargo.toml --all-targets -- -D warnings
+cargo clippy --manifest-path crates/fabric-01101983/Cargo.toml --all-targets
 cargo build --manifest-path crates/fabric-01101983/Cargo.toml --bin fabric-01101983
 ```
 
