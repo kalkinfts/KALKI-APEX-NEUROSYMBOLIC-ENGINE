@@ -22,7 +22,7 @@ crc32fast = "1"
 ed25519-dalek = { version = "2", features = ["serde"] }
 jsonwebtoken = "9"
 quinn = "0.11"
-rustls = { version = "0.23", features = ["ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pemfile = "2"
 serde = { version = "1", features = ["derive"] }
 serde-big-array = "0.5"
