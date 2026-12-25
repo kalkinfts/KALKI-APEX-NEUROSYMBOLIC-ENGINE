@@ -9,8 +9,8 @@ async fn main()->Result<(),Box<dyn Error>> {
  let peers=parse_ids("FABRIC_PEERS")?;
  let certs=parse_ids("FABRIC_ALLOWED_CLIENT_CERT_SHA256")?;
  let wal_path=env::var("FABRIC_WAL").unwrap_or_else(|_|"fabric-01101983.wal".into());
- let initial=StateMachine::new(peers);
- let wal=Arc::new(Mutex::new(storage::recover(&wal_path,&mut initial.clone())?));
+ let mut initial=StateMachine::new(peers);
+ let wal=Arc::new(Mutex::new(storage::recover(&wal_path,&mut initial)?));
  let endpoint=transport::server_endpoint(bind,&cert,&key,&ca)?;
  let state=Arc::new(Mutex::new(initial));
  eprintln!("protocol=01101983 listening={bind}; state recovered; TLS 1.3 mTLS and certificate fingerprint allowlist required");
