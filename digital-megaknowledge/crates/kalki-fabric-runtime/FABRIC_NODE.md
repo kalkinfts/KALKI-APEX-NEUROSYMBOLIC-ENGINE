@@ -35,9 +35,10 @@ Never commit private key files. The CLI does not generate, rotate, or escrow key
       --certificate-pem ./node-100-chain.pem --private-key-pem ./node-100-key.pem \
       --pinned-ca-pem ./fabric-ca.pem --wal ./node-100-ingress.wal
 
-The current CLI accepts one authenticated connection and commits one frame per
-process invocation. Run one instance per configured peer/session; a persistent
-multi-peer supervisor and dynamic membership management remain follow-up work.
+The server accepts one authenticated peer session and commits every bounded
+frame on that connection until the client closes it. Run one server process per
+configured remote peer; a multi-peer supervisor and dynamic membership
+management remain follow-up work.
 
 ## Send one signed frame
 
@@ -53,9 +54,10 @@ multi-peer supervisor and dynamic membership management remain follow-up work.
 
 Use the server certificate's DNS name for --server-name; it must match the
 certificate SAN. Nonces must advance monotonically and the predecessor digest
-must match the peer's durable chain. The minimal CLI uses a zero predecessor
-for its first frame, so later frames require a client-side durable signer that
-tracks the last committed digest.
+must match the peer's durable chain. The sender chains each frame to the previous signed-frame digest for the
+session. The minimal CLI starts each new session at nonce 1 with a zero
+predecessor; a durable long-running signer must persist the last nonce and
+digest across sessions before reconnecting.
 
 ## Merkle anti-entropy API
 
