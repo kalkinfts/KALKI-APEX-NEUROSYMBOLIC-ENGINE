@@ -34,9 +34,10 @@ jobs:
         with:
           python-version: '3.11'
           cache: pip
-          cache-dependency-path: resource-allocation/requirements.txt
+          cache-dependency-path: resource-allocation/requirements-dev.txt
       - run: python -m pip install --upgrade pip
-      - run: pip install -r requirements.txt
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check app tests benchmarks
       - run: pytest
         env:
           PYTHONPATH: ${{ github.workspace }}/resource-allocation
