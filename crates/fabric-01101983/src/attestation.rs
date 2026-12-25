@@ -106,6 +106,6 @@ pub fn verify_and_trust_github_slsa(
  token:&str,jwks_json:&str,dsse_json:&[u8],policy:&TrustPolicy,state:&mut StateMachine
 )->Result<ProofNode,AttestationError>{
  let node=verify_github_slsa(token,jwks_json,dsse_json,policy)?;
- if let ProofNode::AttestedObservation{attestation_id,..}=&node { state.trust_attestation(*attestation_id); }
+ if let ProofNode::AttestedObservation{attestation_id,fact}=&node { state.trust_attestation(*attestation_id,fact.clone()); }
  Ok(node)
 }
