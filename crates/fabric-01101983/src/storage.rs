@@ -208,8 +208,12 @@ fn load_checkpoint(wal_path: &Path) -> Result<Option<SnapshotCheckpoint>, Storag
     if !pointer_path.exists() {
         return Ok(None);
     }
-    let pointer = fs::read(&pointer_path)?;
-    if pointer.len() != POINTER_LEN || &pointer[..4] != POINTER_MAGIC {
+    if fs::metadata(&pointer_path)?.len() != POINTER_LEN as u64 {
+        return Err(StorageError::Snapshot);
+    }
+    let mut pointer = [0u8; POINTER_LEN];
+    File::open(&pointer_path)?.read_exact(&mut pointer)?;
+    if &pointer[..4] != POINTER_MAGIC {
         return Err(StorageError::Snapshot);
     }
     let digest: [u8; 32] = pointer[4..36].try_into().unwrap();
