@@ -60,7 +60,7 @@ pub fn load_snapshot(wal_path:impl AsRef<Path>)->Result<Option<DurableState>,Sto
  bincode::deserialize(&b[SNAP_HEADER..]).map(Some).map_err(|_|StorageError::Snapshot)
 }
 pub fn recover(path:impl AsRef<Path>,machine:&mut StateMachine)->Result<DurableWal,StorageError>{
- if let Some(snapshot)=load_snapshot(path.as_ref())?{machine.durable=snapshot;}
+ if let Some(snapshot)=load_snapshot(path.as_ref())?{\n  let bootstrap_trust=machine.durable.trusted_attestations.clone();\n  machine.durable=snapshot;machine.durable.trusted_attestations.extend(bootstrap_trust);\n }
  let(wal,mut records)=DurableWal::open(path)?;
  records.sort_by_key(|e|(e.payload.sender,e.payload.sequence));
  for env in records{
