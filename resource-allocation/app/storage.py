@@ -48,3 +48,8 @@ class AllocationStore:
                 if row[0] != digest:
                     raise ValueError("request_id already exists with a different payload")
                 return row[1]
+
+    async def ping(self) -> None:
+        async with self.pool.connection() as connection:
+            async with connection.cursor() as cursor:
+                await cursor.execute('SELECT 1')
