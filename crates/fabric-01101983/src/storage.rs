@@ -1,4 +1,4 @@
-use crate::{DurableState,FabricError,SignedEnvelope,StateMachine,MAX_FRAME_BYTES,PROTOCOL_ID};
+use crate::{DurableState,SignedEnvelope,StateMachine,MAX_FRAME_BYTES,PROTOCOL_ID};
 use std::{fs::{self,File,OpenOptions},io::{self,Read,Seek,SeekFrom,Write},path::{Path,PathBuf}};
 use thiserror::Error;
 const WAL_MAGIC:&[u8;4]=b"F11W";const SNAP_MAGIC:&[u8;4]=b"F11S";
