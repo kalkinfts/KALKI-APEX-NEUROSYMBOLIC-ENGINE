@@ -1,0 +1,33 @@
+name: 01101983 Fabric Fault Matrix
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: fabric-fault-matrix-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  fault-matrix:
+    name: Rust / crash / corruption / mTLS
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/fabric-01101983 -> target
+      - name: Resolve isolated crate lockfile
+        run: cargo generate-lockfile --manifest-path crates/fabric-01101983/Cargo.toml
+      - name: Format
+        run: cargo fmt --manifest-path crates/fabric-01101983/Cargo.toml -- --check
+      - name: Unit and deterministic fault tests
+        run: cargo test --manifest-path crates/fabric-01101983/Cargo.toml --locked --all-targets
+      - name: Clippy
+        run: cargo clippy --manifest-path crates/fabric-01101983/Cargo.toml --locked --all-targets -- -D warnings
+      - name: Build runnable QUIC daemon
+        run: cargo build --manifest-path crates/fabric-01101983/Cargo.toml --locked --bin fabric-01101983
