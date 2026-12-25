@@ -66,12 +66,16 @@ fn unify(left: &Term, right: &Term, env: &mut Substitution) -> bool {
     match (&left, &right) {
         (Term::Var(a), Term::Var(b)) if a == b => true,
         (Term::Var(a), _) => {
-            if occurs(a, &right, env) { return false; }
+            if occurs(a, &right, env) {
+                return false;
+            }
             env.insert(a.clone(), right);
             true
         }
         (_, Term::Var(b)) => {
-            if occurs(b, &left, env) { return false; }
+            if occurs(b, &left, env) {
+                return false;
+            }
             env.insert(b.clone(), left);
             true
         }
@@ -82,15 +86,26 @@ fn unify(left: &Term, right: &Term, env: &mut Substitution) -> bool {
 fn unify_fact(pattern: &Fact, ground: &Fact, env: &mut Substitution) -> bool {
     pattern.predicate == ground.predicate
         && pattern.args.len() == ground.args.len()
-        && pattern.args.iter().zip(&ground.args).all(|(a, b)| unify(a, b, env))
+        && pattern
+            .args
+            .iter()
+            .zip(&ground.args)
+            .all(|(a, b)| unify(a, b, env))
 }
 
 fn instantiate(fact: &Fact, env: &Substitution) -> Option<Fact> {
-    let args = fact.args.iter().map(|term| resolve(term, env)).collect::<Vec<_>>();
+    let args = fact
+        .args
+        .iter()
+        .map(|term| resolve(term, env))
+        .collect::<Vec<_>>();
     if args.iter().any(|term| matches!(term, Term::Var(_))) {
         return None;
     }
-    Some(Fact { predicate: fact.predicate.clone(), args })
+    Some(Fact {
+        predicate: fact.predicate.clone(),
+        args,
+    })
 }
 
 fn join_premises(
@@ -105,7 +120,10 @@ fn join_premises(
         return;
     }
     let pattern = &body[index];
-    for candidate in facts.iter().filter(|fact| fact.predicate == pattern.predicate) {
+    for candidate in facts
+        .iter()
+        .filter(|fact| fact.predicate == pattern.predicate)
+    {
         let mut next = env.clone();
         if unify_fact(pattern, candidate, &mut next) {
             join_premises(body, facts, index + 1, next, output);
@@ -127,15 +145,26 @@ pub fn evaluate(
         return Err(EvalError::FactLimitExceeded(max_facts));
     }
     for fact in &facts {
-        if fact.predicate.is_empty() { return Err(EvalError::EmptyPredicate); }
+        if fact.predicate.is_empty() {
+            return Err(EvalError::EmptyPredicate);
+        }
     }
     for rule in rules {
         if rule.head.predicate.is_empty() || rule.body.iter().any(|p| p.predicate.is_empty()) {
             return Err(EvalError::EmptyPredicate);
         }
-        let body_vars = rule.body.iter().flat_map(|p| p.args.iter()).filter_map(|t| {
-            if let Term::Var(name) = t { Some(name.clone()) } else { None }
-        }).collect::<BTreeSet<_>>();
+        let body_vars = rule
+            .body
+            .iter()
+            .flat_map(|p| p.args.iter())
+            .filter_map(|t| {
+                if let Term::Var(name) = t {
+                    Some(name.clone())
+                } else {
+                    None
+                }
+            })
+            .collect::<BTreeSet<_>>();
         for term in &rule.head.args {
             if let Term::Var(name) = term {
                 if !body_vars.contains(name) {
@@ -156,11 +185,15 @@ pub fn evaluate(
             join_premises(&rule.body, &snapshot, 0, Substitution::new(), &mut bindings);
             for env in bindings {
                 if let Some(derived) = instantiate(&rule.head, &env) {
-                    if !facts.contains(&derived) { delta.insert(derived); }
+                    if !facts.contains(&derived) {
+                        delta.insert(derived);
+                    }
                 }
             }
         }
-        if delta.is_empty() { return Ok(facts); }
+        if delta.is_empty() {
+            return Ok(facts);
+        }
         if facts.len().saturating_add(delta.len()) > max_facts {
             return Err(EvalError::FactLimitExceeded(max_facts));
         }
@@ -176,10 +209,17 @@ pub fn evaluate(
 mod tests {
     use super::*;
 
-    fn atom(value: &str) -> Term { Term::Atom(value.to_owned()) }
-    fn var(value: &str) -> Term { Term::Var(value.to_owned()) }
+    fn atom(value: &str) -> Term {
+        Term::Atom(value.to_owned())
+    }
+    fn var(value: &str) -> Term {
+        Term::Var(value.to_owned())
+    }
     fn fact(predicate: &str, args: Vec<Term>) -> Fact {
-        Fact { predicate: predicate.to_owned(), args }
+        Fact {
+            predicate: predicate.to_owned(),
+            args,
+        }
     }
 
     #[test]
@@ -237,10 +277,7 @@ mod tests {
         let rule = Rule {
             id: "same-value".into(),
             head: fact("joined", vec![var("x")]),
-            body: vec![
-                fact("left", vec![var("x")]),
-                fact("right", vec![var("x")]),
-            ],
+            body: vec![fact("left", vec![var("x")]), fact("right", vec![var("x")])],
         };
         let result = evaluate(base, &[rule], 8, 100).unwrap();
         assert!(!result.iter().any(|f| f.predicate == "joined"));
