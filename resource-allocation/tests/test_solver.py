@@ -35,6 +35,12 @@ def test_solves_feasible_network_and_respects_capacity_and_conservation():
     assert sum(route.allocated_units for route in result.routes if route.edge_id in {"e1", "e2"}) == 100
     assert all(route.allocated_units <= route.capacity for route in result.routes)
     assert all(route.allocated_units > 0 for route in result.routes)
+    assert sum(route.route_cost for route in result.routes) == result.total_cost
+    net = {node.node_id: 0 for node in sample_request().nodes}
+    for route in result.routes:
+        net[route.source] += route.allocated_units
+        net[route.target] -= route.allocated_units
+    assert net == {node.node_id: node.balance for node in sample_request().nodes}
 
 
 def test_rejects_unknown_endpoint():
