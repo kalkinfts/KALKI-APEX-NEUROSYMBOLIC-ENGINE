@@ -38,6 +38,10 @@ Requirements: Rust stable, Python 3.11+, Node.js 22+, and pip.
     ruff check --select E,F python tests
     node --test visualizer/generate_galaxy.test.js
 
+## Freight Resource Allocation Engine
+
+See [KALKI Freight Resource Allocation Engine](resource-allocation/README.md) for the bounded OR-Tools minimum-cost-flow service, CSV ingestion, PostgreSQL persistence, API authentication, container setup and test suite. This module emits allocation proposals only; it does not execute freight or financial actions.
+
 ## 01101983 Autonomous Knowledge Fabric
 
 See the [01101983 Autonomous Knowledge Fabric design](docs/01101983_AUTONOMOUS_KNOWLEDGE_FABRIC_DESIGN.md) for the proposed observation-to-evidence-to-action architecture, canonical event identity, provenance graph, deterministic knowledge evaluation, bounded replication, policy-gated execution, recovery requirements and production acceptance gates. This is an architecture proposal, not a claim that all services are implemented.
