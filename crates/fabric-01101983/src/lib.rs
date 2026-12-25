@@ -148,6 +148,14 @@ impl StateMachine {
   for id in self.durable.envelopes.keys(){buckets[(id[0]>>4) as usize].push(*id);}
   std::array::from_fn(|i|Self::merkle_bucket_root(i as u8,&buckets[i]))
  }
+ pub fn export_bucket(&self,bucket:u8)->Vec<SignedEnvelope>{
+  let mut cursor=None;let mut all=Vec::new();
+  loop{
+   let(mut page,next)=self.export_bucket_page(bucket,cursor);all.append(&mut page);
+   if let Some(id)=next{cursor=Some(id);}else{break;}
+  }
+  all
+ }
  pub fn export_bucket_page(&self,bucket:u8,after:Option<Digest>)->(Vec<SignedEnvelope>,Option<Digest>){
   let mut iter=self.durable.envelopes.iter().filter(|(id,_)|id[0]>>4==bucket).filter(|(id,_)|after.map(|a|**id>a).unwrap_or(true));
   let Some((id,env))=iter.next() else{return (Vec::new(),None)};
