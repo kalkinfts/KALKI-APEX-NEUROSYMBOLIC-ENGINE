@@ -1,6 +1,7 @@
 use crate::{Digest, DurableState, SignedEnvelope, StateMachine, MAX_FRAME_BYTES, PROTOCOL_ID};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeSet,
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -28,6 +29,8 @@ pub enum StorageError {
     Codec(String),
     #[error("replay rejected: {0}")]
     Replay(String),
+    #[error("checkpoint state does not contain every durable WAL envelope")]
+    CheckpointBehind,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -40,6 +43,7 @@ pub struct DurableWal {
     file: File,
     path: PathBuf,
     valid_len: u64,
+    pending_ids: BTreeSet<Digest>,
 }
 
 impl DurableWal {
@@ -52,6 +56,7 @@ impl DurableWal {
         let len = file.metadata()?.len();
         let mut offset = 0u64;
         let mut records = Vec::new();
+        let mut pending_ids = BTreeSet::new();
 
         while offset < len {
             let remaining = len - offset;
@@ -90,15 +95,17 @@ impl DurableWal {
             if envelope.payload.protocol != PROTOCOL_ID {
                 return Err(StorageError::Corrupt(offset));
             }
+            pending_ids.insert(envelope.id().map_err(|e| StorageError::Codec(e.to_string()))?);
             records.push(envelope);
             offset += (WAL_HEADER + size) as u64;
         }
 
         file.seek(SeekFrom::End(0))?;
-        Ok((Self { file, path, valid_len: offset }, records))
+        Ok((Self { file, path, valid_len: offset, pending_ids }, records))
     }
 
     pub fn append(&mut self, envelope: &SignedEnvelope) -> Result<(), StorageError> {
+        let id = envelope.id().map_err(|e| StorageError::Codec(e.to_string()))?;
         let payload =
             bincode::serialize(envelope).map_err(|e| StorageError::Codec(e.to_string()))?;
         if payload.len() > MAX_FRAME_BYTES {
@@ -120,6 +127,7 @@ impl DurableWal {
             return Err(StorageError::Io(error));
         }
         self.valid_len += frame.len() as u64;
+        self.pending_ids.insert(id);
         Ok(())
     }
 
@@ -128,6 +136,10 @@ impl DurableWal {
     }
 
     pub fn compact(&mut self, state: &DurableState) -> Result<(), StorageError> {
+        // Never truncate records that the supplied state has not durably admitted.
+        if self.pending_ids.iter().any(|id| !state.envelopes.contains_key(id)) {
+            return Err(StorageError::CheckpointBehind);
+        }
         // Single writer: &mut self excludes append while this checkpoint is committed.
         let checkpoint = SnapshotCheckpoint {
             wal_checkpoint_offset: self.valid_len,
@@ -183,6 +195,7 @@ impl DurableWal {
         self.file.sync_all()?;
         self.file.seek(SeekFrom::Start(0))?;
         self.valid_len = 0;
+        self.pending_ids.clear();
         Ok(())
     }
 }
