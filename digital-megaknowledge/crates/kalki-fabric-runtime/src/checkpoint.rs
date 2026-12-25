@@ -306,12 +306,13 @@ mod tests {
 
         let mut restored_keyring = PeerKeyring::default();
         restored_keyring.register_peer(peer_id, 1, peer_key.verifying_key()).unwrap();
-        let (_reopened, recovered, signed_snapshot) = FileWal::open_with_snapshot(
+        let (mut reopened, recovered, signed_snapshot) = FileWal::open_with_snapshot(
             &wal_path, &snapshot_path, &mut restored_keyring, &trusted,
         ).unwrap();
         assert!(recovered.is_empty());
         assert_eq!(signed_snapshot.body.state_root, checkpoint.body.snapshot.state_root);
-        assert_eq!(restored_keyring.last_nonce(peer_id), Some(1));
+        assert_eq!(restored_keyring.peer_epoch(peer_id), Some(1));
+        assert!(reopened.append_signed(&encode_signed_frame(&frame).unwrap(), &mut restored_keyring).is_err());
         let loaded = read_verified_pcas_checkpoint(&checkpoint_path, &trusted).unwrap();
         assert_eq!(loaded, checkpoint);
     }
