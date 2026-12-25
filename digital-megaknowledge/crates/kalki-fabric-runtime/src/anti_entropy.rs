@@ -200,6 +200,25 @@ mod tests {
     }
 
     #[test]
+    fn receiver_reconstructs_remote_root_and_resumes_after_partial_range() {
+        let source_dir = tempfile::tempdir().unwrap();
+        let target_dir = tempfile::tempdir().unwrap();
+        let source = MerkleMountainRange::open(source_dir.path().join("source.redb")).unwrap();
+        let target = MerkleMountainRange::open(target_dir.path().join("target.redb")).unwrap();
+        let values: Vec<Vec<u8>> = (0..23).map(|i| format!("durable-event-{i}").into_bytes()).collect();
+        for value in &values { source.append(value).unwrap(); }
+
+        let first = build_authenticated_range(&source, 0, 9, |i| Ok(values[i as usize].clone())).unwrap();
+        append_authenticated_range(&target, &first).unwrap();
+        assert_eq!(target.len().unwrap(), 9);
+
+        let suffix = build_authenticated_range(&source, 9, 23, |i| Ok(values[i as usize].clone())).unwrap();
+        let reconstructed = append_authenticated_range(&target, &suffix).unwrap();
+        assert_eq!(reconstructed, source.root().unwrap());
+        assert_eq!(target.root().unwrap(), source.root().unwrap());
+    }
+
+    #[test]
     fn builder_rejects_source_store_mismatch_and_oversized_ranges() {
         let dir = tempfile::tempdir().unwrap();
         let mmr = MerkleMountainRange::open(dir.path().join("range.redb")).unwrap();
