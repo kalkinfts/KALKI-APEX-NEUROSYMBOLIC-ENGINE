@@ -43,6 +43,10 @@ class AllocationRequest(BaseModel):
                 raise ValueError(f"edge {edge.edge_id} cannot be a self-loop")
         if sum(node.balance for node in self.nodes) != 0:
             raise ValueError("node balances must sum to zero")
+        if sum(abs(node.balance) for node in self.nodes) > 2**60:
+            raise ValueError("aggregate node balance exceeds the safe solver bound")
+        if sum(edge.capacity * edge.unit_cost for edge in self.edges) > 2**62:
+            raise ValueError("aggregate objective exceeds the safe integer solver bound")
         return self
 
 
