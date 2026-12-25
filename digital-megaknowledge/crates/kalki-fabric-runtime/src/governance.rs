@@ -5,7 +5,7 @@ use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-pub const GOVERNANCE_DOMAIN: &[u8] = b"KALKI-01101983-EPOCH-GOVERNANCE-V1\\0";
+pub const GOVERNANCE_DOMAIN: &[u8] = b"KALKI-01101983-EPOCH-GOVERNANCE-V1\0";
 pub const MAX_GOVERNANCE_MEMBERS: usize = 256;
 
 /// A proposal is signed by the currently active governance set. Approvals are
