@@ -70,7 +70,6 @@ pub enum FabricError {
  #[error("encoding error: {0}")] Encoding(String),
  #[error("resource limit exceeded")] Limit,
  #[error("Datalog evaluation failed: {0}")] Datalog(String),
- #[error("Datalog evaluation failed: {0}")] Datalog(String),
 }
 #[derive(Clone,Debug,Default,Serialize,Deserialize)]
 pub struct DurableState {
