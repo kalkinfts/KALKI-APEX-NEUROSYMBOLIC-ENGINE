@@ -75,3 +75,12 @@ def test_rejects_negative_costs_and_zero_capacity():
     payload["edges"][0]["capacity"] = 0
     with pytest.raises(ValueError):
         AllocationRequest.model_validate(payload)
+
+
+def test_result_binds_canonical_input_digest():
+    from app.canonical import payload_sha256
+
+    payload = sample_request()
+    result = solve_allocation(payload)
+    assert result.input_sha256 == payload_sha256(payload)
+    assert len(result.input_sha256) == 64
