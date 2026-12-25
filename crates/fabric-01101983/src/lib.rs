@@ -6,6 +6,7 @@ pub mod transport;
 
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
+use serde_big_array::BigArray;
 use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
@@ -17,7 +18,7 @@ pub type PeerId = [u8; 32];
 pub type Digest = [u8; 32];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct Sig64(pub [u8; 64]);
+pub struct Sig64(#[serde(with = "BigArray")] pub [u8; 64]);
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Term { Atom(String), Int(i64), Hash(Digest) }
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
