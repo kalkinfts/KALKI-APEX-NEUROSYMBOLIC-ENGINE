@@ -8,8 +8,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
-const WEBHOOK_DOMAIN: &[u8] = b"KALKI-01101983-GITHUB-WEBHOOK-V1\\0";
-const EVIDENCE_DOMAIN: &[u8] = b"KALKI-01101983-GITHUB-EVIDENCE-V1\\0";
+const EVIDENCE_DOMAIN: &[u8] = b"KALKI-01101983-GITHUB-EVIDENCE-V1\0";
 const MAX_WEBHOOK_BYTES: usize = 1_048_576;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
