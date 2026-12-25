@@ -153,7 +153,7 @@ The branch contains:
 Do not overstate the current boundary:
 - The webhook listener expects a private bind behind a TLS reverse proxy.
 - Push events do not assert successful CI; a separate `workflow_run` evidence path is not included.
-- Webhook delivery-ID deduplication and durable ledger/WAL append are not implemented.
+- Signed webhook claims are appended to an fsynced local JSONL ledger before HTTP 202; delivery IDs are deduplicated across restarts and an incomplete final append is truncated. This is not yet the canonical cross-repository WAL/PCAS event ledger.
 - The revocation DAG is an in-memory primitive, not yet connected to live telemetry state or durable WAL/PCAS recovery.
 - Certificate fingerprint and application signing-key mapping is by shared node ID, not SPKI key equality.
 
@@ -162,4 +162,4 @@ Verification record:
 - Dedicated CLIOM CI caught deprecated rustls builders and a mutable supervisor borrow; those were corrected.
 - Latest-head dedicated CLIOM pipeline is running after the fixes. Production verification remains blocked pending latest-head Clippy, unit tests, release build, certificate provisioning, and loopback QUIC end-to-end checks.
 
-Next gates: durable webhook idempotency, `workflow_run` ingestion, persistent governed revocation replay, and live negative QUIC tests for wrong pins and mismatched node keys.
+Next gates: adapt the local JSONL journal to the canonical event WAL/PCAS ledger, add `workflow_run` ingestion, persist governed revocation replay, and add live negative QUIC tests for wrong pins and mismatched node keys.
