@@ -1,4 +1,4 @@
-use crate::{Digest, Fact, ProofNode, Term, PROTOCOL_ID};
+use crate::{Digest, Fact, ProofNode, StateMachine, Term, PROTOCOL_ID};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use jsonwebtoken::{decode, decode_header, jwk::JwkSet, Algorithm, DecodingKey, Validation};
@@ -70,9 +70,10 @@ pub fn verify_github_slsa(
  }
  let expected_commit=claims.sha.to_ascii_lowercase();
  let workflow=statement.predicate.pointer("/buildDefinition/externalParameters/workflow");
+ let expected_path_ref=policy.workflow_ref.strip_prefix(&format!("{}/",policy.repository)).and_then(|v|v.split_once('@'));
  let workflow_matches=workflow.and_then(|v|v.get("repository")).and_then(|v|v.as_str())==Some(policy.repository.as_str())
-  && workflow.and_then(|v|v.get("path")).and_then(|v|v.as_str()).is_some()
-  && workflow.and_then(|v|v.get("ref")).and_then(|v|v.as_str()).is_some();
+  && workflow.and_then(|v|v.get("path")).and_then(|v|v.as_str())==expected_path_ref.map(|(p,_)|p)
+  && workflow.and_then(|v|v.get("ref")).and_then(|v|v.as_str())==expected_path_ref.map(|(_,r)|r);
  let commit_matches=statement.subject.iter().any(|s|s.digest.get("gitCommit").map(|v|v.to_ascii_lowercase()==expected_commit).unwrap_or(false));
  if !workflow_matches || !commit_matches {return Err(AttestationError::SubjectMismatch);}
  let message=pae(&dsse.payload_type,&payload);
@@ -93,4 +94,14 @@ pub fn verify_github_slsa(
   fact:Fact{predicate:"slsa_provenance_verified".into(),args:vec![Term::Atom(policy.repository.clone()),Term::Atom(expected_commit)]},
   attestation_id:digest,
  })
+}
+
+/// Verifies both identity and signed provenance, then installs the resulting attestation
+/// digest in the local allowlist so the returned observation can be admitted.
+pub fn verify_and_trust_github_slsa(
+ token:&str,jwks_json:&str,dsse_json:&[u8],policy:&TrustPolicy,state:&mut StateMachine
+)->Result<ProofNode,AttestationError>{
+ let node=verify_github_slsa(token,jwks_json,dsse_json,policy)?;
+ if let ProofNode::AttestedObservation{attestation_id,..}=&node { state.trust_attestation(*attestation_id); }
+ Ok(node)
 }
