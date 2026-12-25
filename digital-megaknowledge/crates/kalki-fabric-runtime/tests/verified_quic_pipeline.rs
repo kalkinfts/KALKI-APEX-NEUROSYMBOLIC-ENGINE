@@ -80,7 +80,7 @@ async fn authenticated_quic_to_durable_provenance_survives_snapshot_restart() {
     }, &peer_signing).unwrap();
     let frame_digest = frame.digest().unwrap();
     let peer_public_key = peer_signing.verifying_key();
-    let server_peer_public_key = peer_public_key.clone();
+    let server_peer_public_key = peer_public_key;
     let source_public_key = source_signing.verifying_key().to_bytes();
     let server_wal_path = wal_path.clone();
     let server_snapshot_path = snapshot_path.clone();
