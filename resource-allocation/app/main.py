@@ -8,6 +8,7 @@ from typing import Annotated
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
 from app.csv_import import request_from_csv
 from app.schemas import AllocationRequest, AllocationResult
@@ -84,3 +85,6 @@ async def optimize_csv(request: Request, request_id: Annotated[str, Form()],
     except (ValueError, UnicodeDecodeError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return await optimize(payload, request, None)
+
+
+app.mount('/', StaticFiles(directory='web', html=True), name='web')
