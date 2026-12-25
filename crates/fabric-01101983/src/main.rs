@@ -9,9 +9,7 @@ async fn main()->anyhow::Result<()> {
  let peers=parse_ids("FABRIC_PEERS")?;
  let certs=parse_ids("FABRIC_ALLOWED_CLIENT_CERT_SHA256")?;
  let wal_path=env::var("FABRIC_WAL").unwrap_or_else(|_|"fabric-01101983.wal".into());
- let trusted=parse_ids("FABRIC_TRUSTED_ATTESTATION_IDS")?;
- let mut initial=StateMachine::new(peers);
- for id in trusted{initial.trust_attestation(id);}
+ let initial=StateMachine::new(peers);
  let wal=Arc::new(Mutex::new(storage::recover(&wal_path,&mut initial)?));
  let endpoint=transport::server_endpoint(bind,&cert,&key,&ca)?;
  let state=Arc::new(Mutex::new(initial));
