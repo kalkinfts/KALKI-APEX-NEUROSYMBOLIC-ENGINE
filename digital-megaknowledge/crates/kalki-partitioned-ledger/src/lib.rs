@@ -42,6 +42,19 @@ pub struct ActorHead {
     pub digest: [u8; 32],
 }
 
+/// Safe one-way synchronization direction for two verified actor streams.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ActorSyncPlan {
+    InSync { head: ActorHead },
+    Pull { first_sequence: u64, last_sequence: u64 },
+    Push { first_sequence: u64, last_sequence: u64 },
+    Diverged {
+        common_prefix: u64,
+        local_head: ActorHead,
+        remote_head: ActorHead,
+    },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ApplyOutcome {
     Applied(ActorHead),
@@ -271,6 +284,75 @@ impl PartitionedLedger {
     }
 }
 
+
+impl PartitionedLedger {
+    /// Compare two verified hash-chained actor streams and return a safe sync direction.
+    ///
+    /// Both ledgers must be in the same epoch. Full ledger verification is performed
+    /// before comparing the actor's prefix, so corrupt local or remote history fails closed.
+    /// A fork is reported, never automatically overwritten or merged.
+    pub fn plan_sync(&self, remote: &Self, actor: &str) -> Result<ActorSyncPlan> {
+        validate_actor(actor)?;
+        ensure!(self.epoch == remote.epoch, "cannot reconcile ledgers from different epochs");
+        self.verify_all()?;
+        remote.verify_all()?;
+
+        let local_head = self.head(actor)?;
+        let remote_head = remote.head(actor)?;
+        let limit = local_head.sequence.min(remote_head.sequence);
+        let mut low = 0_u64;
+        let mut high = limit;
+
+        // Hash-chain equality is monotonic: once two prefixes differ, later
+        // chained digests cannot become equal without a hash collision.
+        while low < high {
+            let span = high - low;
+            let middle = low + span / 2 + span % 2;
+            let local_digest = self.actor_digest_at(actor, middle)?;
+            let remote_digest = remote.actor_digest_at(actor, middle)?;
+            if local_digest == remote_digest {
+                low = middle;
+            } else {
+                high = middle - 1;
+            }
+        }
+
+        if low < limit {
+            return Ok(ActorSyncPlan::Diverged {
+                common_prefix: low,
+                local_head,
+                remote_head,
+            });
+        }
+
+        if local_head.sequence < remote_head.sequence {
+            return Ok(ActorSyncPlan::Pull {
+                first_sequence: local_head.sequence + 1,
+                last_sequence: remote_head.sequence,
+            });
+        }
+        if local_head.sequence > remote_head.sequence {
+            return Ok(ActorSyncPlan::Push {
+                first_sequence: remote_head.sequence + 1,
+                last_sequence: local_head.sequence,
+            });
+        }
+
+        Ok(ActorSyncPlan::InSync { head: local_head })
+    }
+
+    fn actor_digest_at(&self, actor: &str, sequence: u64) -> Result<[u8; 32]> {
+        if sequence == 0 {
+            return Ok([0; 32]);
+        }
+        let event = self
+            .read_range(actor, sequence, sequence)?
+            .pop()
+            .context("actor event missing while comparing verified prefixes")?;
+        Ok(event.digest)
+    }
+}
+
 fn validate_actor(actor: &str) -> Result<()> {
     ensure!(!actor.is_empty() && actor.trim() == actor, "invalid actor identifier");
     ensure!(actor.len() <= MAX_ACTOR_BYTES, "actor identifier exceeds limit");
@@ -402,4 +484,73 @@ mod tests {
         assert_eq!(left.verify_all().unwrap(), right.verify_all().unwrap());
     }
 
+}
+
+
+#[cfg(test)]
+mod actor_anti_entropy_plan_tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn identifies_a_remote_suffix_that_the_local_actor_must_pull() {
+        let dir = tempdir().unwrap();
+        let local = PartitionedLedger::open(dir.path().join("local.redb"), 71).unwrap();
+        let remote = PartitionedLedger::open(dir.path().join("remote.redb"), 71).unwrap();
+        let first = remote.append("actor-a", b"event-1").unwrap();
+        local.apply_remote(&first).unwrap();
+        remote.append("actor-a", b"event-2").unwrap();
+
+        assert_eq!(
+            local.plan_sync(&remote, "actor-a").unwrap(),
+            ActorSyncPlan::Pull { first_sequence: 2, last_sequence: 2 }
+        );
+    }
+
+    #[test]
+    fn identifies_a_local_suffix_that_the_remote_must_pull() {
+        let dir = tempdir().unwrap();
+        let local = PartitionedLedger::open(dir.path().join("local.redb"), 72).unwrap();
+        let remote = PartitionedLedger::open(dir.path().join("remote.redb"), 72).unwrap();
+        local.append("actor-a", b"event-1").unwrap();
+        local.append("actor-a", b"event-2").unwrap();
+        remote.append("actor-a", b"event-1").unwrap();
+
+        assert_eq!(
+            local.plan_sync(&remote, "actor-a").unwrap(),
+            ActorSyncPlan::Push { first_sequence: 2, last_sequence: 2 }
+        );
+    }
+
+    #[test]
+    fn detects_a_fork_and_reports_the_verified_common_prefix() {
+        let dir = tempdir().unwrap();
+        let local = PartitionedLedger::open(dir.path().join("local.redb"), 73).unwrap();
+        let remote = PartitionedLedger::open(dir.path().join("remote.redb"), 73).unwrap();
+        local.append("actor-a", b"shared").unwrap();
+        remote.append("actor-a", b"shared").unwrap();
+        local.append("actor-a", b"local-fork").unwrap();
+        remote.append("actor-a", b"remote-fork").unwrap();
+
+        let plan = local.plan_sync(&remote, "actor-a").unwrap();
+        assert!(matches!(plan, ActorSyncPlan::Diverged {
+            common_prefix: 1,
+            local_head: ActorHead { sequence: 2, .. },
+            remote_head: ActorHead { sequence: 2, .. },
+        }));
+    }
+
+    #[test]
+    fn identical_streams_are_already_in_sync() {
+        let dir = tempdir().unwrap();
+        let local = PartitionedLedger::open(dir.path().join("local.redb"), 74).unwrap();
+        let remote = PartitionedLedger::open(dir.path().join("remote.redb"), 74).unwrap();
+        local.append("actor-a", b"same").unwrap();
+        remote.append("actor-a", b"same").unwrap();
+
+        assert!(matches!(
+            local.plan_sync(&remote, "actor-a").unwrap(),
+            ActorSyncPlan::InSync { head: ActorHead { sequence: 1, .. } }
+        ));
+    }
 }
