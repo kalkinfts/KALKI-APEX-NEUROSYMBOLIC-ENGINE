@@ -348,7 +348,7 @@ mod tests {
         let mut peers = BTreeSet::new();
         peers.insert(peer);
         let mut state = StateMachine::new(peers);
-        state.trust_attestation([5; 32]);
+        state.trust_attestation([5; 32], crate::Fact { predicate: "observation".into(), args: vec![] });
         let record = envelope(&key, 1);
         state.admit(record.clone()).unwrap();
 
@@ -368,7 +368,7 @@ mod tests {
         fs::copy(path.with_extension("snapshot"), stale_wal.with_extension("snapshot")).unwrap();
 
         let mut recovered = StateMachine::new(BTreeSet::from([peer]));
-        recovered.trust_attestation([5; 32]);
+        recovered.trust_attestation([5; 32], crate::Fact { predicate: "observation".into(), args: vec![] });
         let _wal = recover(&stale_wal, &mut recovered).unwrap();
         assert_eq!(recovered.durable.sequences.get(&peer), Some(&1));
         assert!(checkpoint_offset > 0);
