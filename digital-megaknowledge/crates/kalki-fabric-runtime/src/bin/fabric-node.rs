@@ -54,6 +54,8 @@ struct Args {
     payload: String,
     #[arg(long, default_value_t = 1)]
     nonce: u64,
+    #[arg(long, default_value_t = 1)]
+    frames: u32,
 }
 
 fn read_hex32(path: &PathBuf) -> Result<[u8; 32]> {
@@ -91,6 +93,8 @@ async fn main() -> Result<()> {
     let args = Args::parse();
     anyhow::ensure!(args.local_epoch > 0 && args.remote_epoch > 0, "peer epochs must be non-zero");
     anyhow::ensure!(args.nonce > 0, "frame nonce must be non-zero");
+    anyhow::ensure!(args.frames > 0 && args.frames <= 4_096, "frame count must be between 1 and 4096");
+    args.nonce.checked_add(args.frames as u64 - 1).context("frame nonce range overflow")?;
     let local_seed = read_hex32(&args.local_key_hex_file)?;
     let remote_public = read_hex32(&args.remote_public_key_hex_file)?;
     let signing_key = SigningKey::from_bytes(&local_seed);
@@ -116,13 +120,19 @@ async fn main() -> Result<()> {
             anyhow::ensure!(peer_id == args.remote_peer_id && epoch == args.remote_epoch,
                 "authenticated peer does not match configured peer identity/epoch");
             let mut budget = ReplicationBudget::default();
-            let (offset, committed) = receive_and_commit(
-                &connection, &mut keyring, &mut budget, &mut wal,
-            ).await.context("receive and durably commit signed peer frame")?;
-            println!("committed peer={} epoch={} nonce={} wal_offset={} digest={}",
-                committed.peer_id, committed.key_epoch, committed.nonce, offset, hex::encode(committed.digest));
-            connection.close(0_u32.into(), b"frame committed");
-            endpoint.close(0_u32.into(), b"one-shot server complete");
+            loop {
+                match receive_and_commit(&connection, &mut keyring, &mut budget, &mut wal).await {
+                    Ok((offset, committed)) => println!(
+                        "committed peer={} epoch={} nonce={} wal_offset={} digest={}",
+                        committed.peer_id, committed.key_epoch, committed.nonce, offset, hex::encode(committed.digest)),
+                    Err(error) => {
+                        eprintln!("peer session ended or frame rejected: {error:#}");
+                        break;
+                    }
+                }
+            }
+            connection.close(0_u32.into(), b"peer session complete");
+            endpoint.close(0_u32.into(), b"server session complete");
         }
         Mode::Send => {
             let remote = args.peer.context("--peer is required in send mode")?;
@@ -136,25 +146,30 @@ async fn main() -> Result<()> {
             let now_ms = SystemTime::now().duration_since(UNIX_EPOCH)
                 .context("system clock precedes Unix epoch")?.as_millis()
                 .try_into().context("system timestamp exceeds u64")?;
-            let frame = SignedFrame::sign(FrameBody {
-                protocol: PROTOCOL_ID,
-                peer_id: args.local_peer_id,
-                key_epoch: args.local_epoch,
-                nonce: args.nonce,
-                timestamp: HlcTimestamp {
-                    wall_time_ms: now_ms,
-                    logical_counter: 0,
-                    node_id: peer_node_id(args.local_peer_id),
-                },
-                previous_digest: [0; 32],
-                payload: args.payload.into_bytes(),
-            }, &signing_key).context("sign outbound application frame")?;
             let mut budget = ReplicationBudget::default();
-            send_signed_frame(&connection, &frame, &mut budget).await
-                .context("send signed frame over authenticated QUIC")?;
-            println!("sent peer={} epoch={} nonce={}", args.local_peer_id, args.local_epoch, args.nonce);
-            connection.close(0_u32.into(), b"frame sent");
-            endpoint.close(0_u32.into(), b"one-shot client complete");
+            let mut previous_digest = [0u8; 32];
+            for index in 0..args.frames {
+                let nonce = args.nonce + index as u64;
+                let frame = SignedFrame::sign(FrameBody {
+                    protocol: PROTOCOL_ID,
+                    peer_id: args.local_peer_id,
+                    key_epoch: args.local_epoch,
+                    nonce,
+                    timestamp: HlcTimestamp {
+                        wall_time_ms: now_ms,
+                        logical_counter: index,
+                        node_id: peer_node_id(args.local_peer_id),
+                    },
+                    previous_digest,
+                    payload: args.payload.as_bytes().to_vec(),
+                }, &signing_key).context("sign outbound application frame")?;
+                previous_digest = frame.digest().context("compute signed frame predecessor digest")?;
+                send_signed_frame(&connection, &frame, &mut budget).await
+                    .context("send signed frame over authenticated QUIC")?;
+                println!("sent peer={} epoch={} nonce={}", args.local_peer_id, args.local_epoch, nonce);
+            }
+            connection.close(0_u32.into(), b"frames sent");
+            endpoint.close(0_u32.into(), b"client session complete");
         }
     }
     Ok(())
