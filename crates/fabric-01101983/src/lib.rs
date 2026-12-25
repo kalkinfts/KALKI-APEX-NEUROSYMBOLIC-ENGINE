@@ -181,6 +181,14 @@ mod tests{
   let bad=ProofNode::Derived{rule_id:"approve".into(),conclusion:Fact{predicate:"approved".into(),args:vec![Term::Atom("repo-b".into())]},premises:vec![obs.digest()]};
   assert!(matches!(sm.admit(signed(&sk,vec![obs,bad],1)),Err(FabricError::InvalidDerivation(_))));
  }
+ #[test]fn trusted_attestation_digest_is_bound_to_exact_observation(){
+  let sk=SigningKey::from_bytes(&[11;32]);let peer=sk.verifying_key().to_bytes();let mut peers=BTreeSet::new();peers.insert(peer);
+  let mut sm=StateMachine::new(peers);let att=[0xA5;32];
+  let trusted=Fact{predicate:"slsa_provenance_verified".into(),args:vec![Term::Atom("trusted/repo".into()),Term::Atom("commit-a".into())]};
+  sm.trust_attestation(att,trusted);
+  let forged=ProofNode::AttestedObservation{fact:Fact{predicate:"slsa_provenance_verified".into(),args:vec![Term::Atom("attacker/repo".into()),Term::Atom("commit-b".into())]},attestation_id:att};
+  assert_eq!(sm.admit(signed(&sk,vec![forged],1)),Err(FabricError::AttestationFactMismatch));
+ }
  #[test]fn envelope_reconciliation_requires_full_local_validation(){
   let sk=SigningKey::from_bytes(&[8;32]);let peer=sk.verifying_key().to_bytes();let mut peers=BTreeSet::new();peers.insert(peer);
   let mut a=StateMachine::new(peers.clone());let mut b=StateMachine::new(peers);a.register_rule(approve_rule());b.register_rule(approve_rule());
