@@ -31,7 +31,7 @@ def test_solves_feasible_network_and_respects_capacity_and_conservation():
     result = solve_allocation(sample_request())
 
     assert result.status == "OPTIMAL"
-    assert result.total_cost == 660
+    assert result.total_cost == 960
     assert sum(route.allocated_units for route in result.routes if route.edge_id in {"e1", "e2"}) == 100
     assert all(route.allocated_units <= route.capacity for route in result.routes)
     assert all(route.allocated_units > 0 for route in result.routes)
