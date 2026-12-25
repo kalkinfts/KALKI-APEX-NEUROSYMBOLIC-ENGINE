@@ -71,7 +71,6 @@ pub async fn send_authenticated_range(
     connection: &quinn::Connection,
     range: &AuthenticatedMerkleRange,
 ) -> Result<()> {
-    use tokio::io::AsyncWriteExt;
     let bytes = range.encode_canonical()?;
     let len = u32::try_from(bytes.len()).context("Merkle range frame length overflow")?;
     let mut stream = connection.open_uni().await.context("open Merkle range QUIC stream")?;
@@ -85,7 +84,6 @@ pub async fn send_authenticated_range(
 pub async fn receive_authenticated_range(
     connection: &quinn::Connection,
 ) -> Result<AuthenticatedMerkleRange> {
-    use tokio::io::AsyncReadExt;
     let mut stream = connection.accept_uni().await.context("accept Merkle range QUIC stream")?;
     let mut header = [0u8; 4];
     stream.read_exact(&mut header).await.context("read Merkle range length")?;
@@ -117,7 +115,7 @@ pub fn append_authenticated_range(
     if range.end_exclusive == range.total_leaves {
         ensure!(mmr.root()? == range.root, "completed anti-entropy range did not reconstruct remote root");
     }
-    Ok(mmr.root()?)
+    mmr.root()
 }
 
 /// Build a bounded contiguous range. Values are fetched from the caller's
