@@ -199,6 +199,64 @@ mod tests {
         assert!(wrong_root.validate().is_err());
     }
 
+    #[tokio::test]
+    async fn authenticated_quic_peer_transfers_and_reconstructs_merkle_range() {
+        use crate::identity::{CertificateBinding, PeerKeyring};
+        use crate::transport::{accept_authenticated_peer_any, client_endpoint, connect_authenticated_peer, server_endpoint};
+        use ed25519_dalek::SigningKey;
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+        use std::time::Duration;
+
+        let source_dir = tempfile::tempdir().unwrap();
+        let source = MerkleMountainRange::open(source_dir.path().join("source.redb")).unwrap();
+        let values: Vec<Vec<u8>> = (0..12).map(|i| format!("quic-event-{i}").into_bytes()).collect();
+        for value in &values { source.append(value).unwrap(); }
+        let range = build_authenticated_range(&source, 0, 12, |i| Ok(values[i as usize].clone())).unwrap();
+        let expected_root = source.root().unwrap();
+
+        let server_cert = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+        let client_cert = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+        let server_der: CertificateDer<'static> = server_cert.cert.der().clone();
+        let client_der: CertificateDer<'static> = client_cert.cert.der().clone();
+        let server_key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(server_cert.key_pair.serialize_der()));
+        let client_key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(client_cert.key_pair.serialize_der()));
+        let server_ep = server_endpoint(
+            "127.0.0.1:0".parse().unwrap(), vec![server_der.clone()], server_key, client_der.clone(),
+        ).unwrap();
+        let client_ep = client_endpoint(
+            "127.0.0.1:0".parse().unwrap(), server_der.clone(), vec![client_der.clone()], client_key,
+        ).unwrap();
+        let server_addr = server_ep.local_addr().unwrap();
+        let server_signing = SigningKey::from_bytes(&[0x31; 32]);
+        let client_signing = SigningKey::from_bytes(&[0x32; 32]);
+        let server_binding = CertificateBinding::sign(11, 1, server_der.as_ref(), &server_signing);
+        let client_binding = CertificateBinding::sign(22, 1, client_der.as_ref(), &client_signing);
+        let mut server_keyring = PeerKeyring::default();
+        server_keyring.register_peer(22, 1, client_signing.verifying_key()).unwrap();
+        let mut client_keyring = PeerKeyring::default();
+        client_keyring.register_peer(11, 1, server_signing.verifying_key()).unwrap();
+
+        let server_task = tokio::spawn(async move {
+            let (connection, peer_id, epoch) =
+                accept_authenticated_peer_any(&server_ep, &server_binding, &mut server_keyring).await?;
+            anyhow::ensure!((peer_id, epoch) == (22, 1), "unexpected anti-entropy peer");
+            let received = receive_authenticated_range(&connection).await?;
+            let target_dir = tempfile::tempdir()?;
+            let target = MerkleMountainRange::open(target_dir.path().join("target.redb"))?;
+            let root = append_authenticated_range(&target, &received)?;
+            Ok::<_, anyhow::Error>(root)
+        });
+
+        let connection = connect_authenticated_peer(
+            &client_ep, server_addr, "localhost", &client_binding, 11, 1, &mut client_keyring,
+        ).await.unwrap();
+        send_authenticated_range(&connection, &range).await.unwrap();
+        connection.close(0_u32.into(), b"range sent");
+        let reconstructed = tokio::time::timeout(Duration::from_secs(10), server_task)
+            .await.unwrap().unwrap().unwrap();
+        assert_eq!(reconstructed, expected_root);
+    }
+
     #[test]
     fn receiver_reconstructs_remote_root_and_resumes_after_partial_range() {
         let source_dir = tempfile::tempdir().unwrap();
