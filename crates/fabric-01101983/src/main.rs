@@ -1,16 +1,16 @@
 use fabric_01101983::{storage,transport,PeerId,StateMachine};
-use std::{collections::BTreeSet,env,net::SocketAddr,sync::Arc,time::Duration};
+use std::{collections::BTreeSet,env,net::SocketAddr,sync::Arc,time::Duration,error::Error,io::{Error as IoError,ErrorKind}};
 use tokio::sync::Mutex;
 
 #[tokio::main]
-async fn main()->anyhow::Result<()> {
+async fn main()->Result<(),Box<dyn Error>> {
  let bind:SocketAddr=env::var("FABRIC_BIND").unwrap_or_else(|_|"0.0.0.0:4433".into()).parse()?;
  let cert=env::var("FABRIC_CERT")?;let key=env::var("FABRIC_KEY")?;let ca=env::var("FABRIC_CLIENT_CA")?;
  let peers=parse_ids("FABRIC_PEERS")?;
  let certs=parse_ids("FABRIC_ALLOWED_CLIENT_CERT_SHA256")?;
  let wal_path=env::var("FABRIC_WAL").unwrap_or_else(|_|"fabric-01101983.wal".into());
  let initial=StateMachine::new(peers);
- let wal=Arc::new(Mutex::new(storage::recover(&wal_path,&mut initial)?));
+ let wal=Arc::new(Mutex::new(storage::recover(&wal_path,&mut initial.clone())?));
  let endpoint=transport::server_endpoint(bind,&cert,&key,&ca)?;
  let state=Arc::new(Mutex::new(initial));
  eprintln!("protocol=01101983 listening={bind}; state recovered; TLS 1.3 mTLS and certificate fingerprint allowlist required");
@@ -32,11 +32,11 @@ async fn main()->anyhow::Result<()> {
  server.await??;
  Ok(())
 }
-fn parse_ids(name:&str)->anyhow::Result<BTreeSet<PeerId>> {
+fn parse_ids(name:&str)->Result<BTreeSet<PeerId>,Box<dyn Error>> {
  let value=env::var(name).unwrap_or_default();
  value.split(',').filter(|s|!s.is_empty()).map(hex32).collect()
 }
-fn hex32(s:&str)->anyhow::Result<[u8;32]> {
- if s.len()!=64{return Err(anyhow::anyhow!("expected 64 hex characters"));}
+fn hex32(s:&str)->Result<[u8;32],Box<dyn Error>> {
+ if s.len()!=64{return Err(IoError::new(ErrorKind::InvalidInput,"expected 64 hex characters").into());}
  let mut out=[0u8;32];for i in 0..32{out[i]=u8::from_str_radix(&s[i*2..i*2+2],16)?;}Ok(out)
 }
