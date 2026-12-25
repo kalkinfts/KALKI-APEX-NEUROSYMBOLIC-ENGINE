@@ -46,7 +46,7 @@ impl DurableWal{
   if payload.len()>MAX_FRAME_BYTES*16{return Err(StorageError::TooLarge(payload.len()));}
   let mut b=Vec::with_capacity(SNAP_HEADER+payload.len());b.extend(SNAP_MAGIC);b.extend((payload.len()as u32).to_be_bytes());b.extend(blake3::hash(&payload).as_bytes());b.extend(payload);
   let tmp=self.path.with_extension("snapshot.tmp");{let mut f=OpenOptions::new().create(true).truncate(true).write(true).open(&tmp)?;f.write_all(&b)?;f.sync_all()?;}
-  fs::rename(&tmp,self.path.with_extension("snapshot"))?;if let Some(p)=self.path.parent(){File::open(p)?.sync_all()?;}
+  fs::rename(&tmp,self.path.with_extension("snapshot"))?;if let Some(p)=self.path.parent().filter(|p|!p.as_os_str().is_empty()){File::open(p)?.sync_all()?;}
   // Snapshot rename is durable before WAL truncation. Stale WAL replay is sequence-idempotent.
   self.file.set_len(0)?;self.file.sync_all()?;self.file.seek(SeekFrom::Start(0))?;self.valid_len=0;Ok(())
  }
@@ -61,7 +61,7 @@ pub fn load_snapshot(wal_path:impl AsRef<Path>)->Result<Option<DurableState>,Sto
 }
 pub fn recover(path:impl AsRef<Path>,machine:&mut StateMachine)->Result<DurableWal,StorageError>{
  if let Some(snapshot)=load_snapshot(path.as_ref())?{machine.durable=snapshot;}
- let(wal,records)=DurableWal::open(path)?;let mut records:Vec<_>=records.into_iter().filter(|e|e.payload.sequence>machine.durable.sequences.get(&e.payload.sender).copied().unwrap_or(0)).collect();
+ let(wal,mut records)=DurableWal::open(path)?;
  records.sort_by_key(|e|(e.payload.sender,e.payload.sequence));
  for env in records{
   let last=machine.durable.sequences.get(&env.payload.sender).copied().unwrap_or(0);
