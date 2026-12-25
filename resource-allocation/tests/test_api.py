@@ -30,6 +30,7 @@ def test_optimize_returns_proposal_not_execution():
     assert data["status"] == "OPTIMAL"
     assert data["total_cost"] == 70
     assert data["execution_state"] == "PROPOSAL_ONLY"
+    assert len(data["input_sha256"]) == 64
     assert data["routes"][0]["allocated_units"] == 10
 
 
