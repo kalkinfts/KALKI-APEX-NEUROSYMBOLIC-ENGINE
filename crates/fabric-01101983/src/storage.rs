@@ -353,6 +353,19 @@ mod tests {
     }
 
     #[test]
+    fn checkpoint_refuses_to_truncate_unadmitted_wal_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("behind.wal");
+        let key = SigningKey::from_bytes(&[12; 32]);
+        let envelope = envelope(&key, 1);
+        let (mut wal, _) = DurableWal::open(&path).unwrap();
+        wal.append(&envelope).unwrap();
+        let state = StateMachine::new(BTreeSet::from([key.verifying_key().to_bytes()]));
+        assert!(matches!(wal.compact(&state.durable), Err(StorageError::CheckpointBehind)));
+        assert!(wal.valid_len() > 0);
+    }
+
+    #[test]
     fn checkpoint_is_content_addressed_and_recovery_skips_pre_truncation_records() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.wal");
