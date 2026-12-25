@@ -1,3 +1,4 @@
+use anyhow::Context;
 use ed25519_dalek::SigningKey;
 use kalki_fabric_runtime::{
     identity::{peer_node_id, CertificateBinding, FrameBody, HlcTimestamp, PeerKeyring, SignedFrame},
