@@ -34,6 +34,7 @@ async def lifespan(app: FastAPI):
             await app.state.store.close()
 
 app = FastAPI(title='KALKI Freight Resource Allocation Engine', version='0.1.0', lifespan=lifespan)
+app.state.store = None
 origins = [x.strip() for x in os.getenv('CORS_ALLOWED_ORIGINS', '').split(',') if x.strip()]
 if origins:
     app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=['GET', 'POST'],
