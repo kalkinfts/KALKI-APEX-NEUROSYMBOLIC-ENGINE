@@ -1,9 +1,12 @@
 //! Signed model/tool/artifact provenance and reproducible-build verification.
+
 //!
 //! Manifests bind exact bytes, source revision, toolchain and build recipe.
 //! Reproducibility requires independent trusted builders to sign attestations
 //! for the same artifact digest and build inputs; a self-asserted boolean is
 //! never accepted as proof.
+
+pub mod github_bridge;
 
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use std::collections::{BTreeMap, BTreeSet};
