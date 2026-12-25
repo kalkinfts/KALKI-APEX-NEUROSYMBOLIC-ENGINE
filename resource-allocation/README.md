@@ -57,3 +57,7 @@ The migration is mounted into PostgreSQL's initialization directory and runs onl
 ## PWA
 
 The FastAPI service serves an installable browser shell at `/`. The service worker caches only the static shell for offline viewing; optimization requests are never cached and still require the API and its configured authorization. The API key field is held in page memory only and is not written to browser storage. Serve through HTTPS in deployed environments.
+
+## Benchmarking
+
+Run `python benchmarks/benchmark_solver.py --sizes 100 1000 5000` from this directory to measure local solver latency on deterministic sparse star graphs. This is a reproducible smoke benchmark, not a representative freight workload or an SLA guarantee; benchmark real topology, cost distributions and target hardware before making latency claims.
