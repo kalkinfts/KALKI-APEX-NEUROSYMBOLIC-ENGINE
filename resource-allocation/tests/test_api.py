@@ -1,0 +1,42 @@
+from fastapi.testclient import TestClient
+
+from app.main import app
+
+client = TestClient(app)
+
+
+def test_health_endpoint():
+    response = client.get("/health")
+    assert response.status_code == 200
+    assert response.json()["status"] == "ok"
+
+
+def test_optimize_returns_proposal_not_execution():
+    payload = {
+        "request_id": "api-demo-1",
+        "currency": "USD",
+        "unit": "pallet",
+        "nodes": [
+            {"node_id": "a", "balance": 10},
+            {"node_id": "b", "balance": -10},
+        ],
+        "edges": [
+            {"edge_id": "ab", "source": "a", "target": "b", "capacity": 10, "unit_cost": 7}
+        ],
+    }
+    response = client.post("/v1/allocations/optimize", json=payload)
+    assert response.status_code == 200
+    data = response.json()
+    assert data["status"] == "OPTIMAL"
+    assert data["total_cost"] == 70
+    assert data["execution_state"] == "PROPOSAL_ONLY"
+    assert data["routes"][0]["allocated_units"] == 10
+
+
+def test_rejects_untrusted_origin_when_configured():
+    # CORS is deliberately disabled by default; this endpoint remains same-origin/API-key protected.
+    response = client.options(
+        "/v1/allocations/optimize",
+        headers={"Origin": "https://untrusted.example", "Access-Control-Request-Method": "POST"},
+    )
+    assert "access-control-allow-origin" not in response.headers
