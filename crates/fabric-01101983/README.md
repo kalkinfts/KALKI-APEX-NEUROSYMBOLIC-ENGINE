@@ -22,7 +22,7 @@ cargo clippy --manifest-path crates/fabric-01101983/Cargo.toml --all-targets -- 
 cargo build --manifest-path crates/fabric-01101983/Cargo.toml --bin fabric-01101983
 ```
 
-The crate is intentionally excluded from the root Cargo workspace and has its own lockfile, like the existing isolated runtime crates.
+The crate is intentionally excluded from the root Cargo workspace. Its lockfile is resolved independently in the fault-matrix workflow.
 
 ## Daemon environment
 
