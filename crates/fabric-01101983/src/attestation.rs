@@ -19,8 +19,7 @@ pub struct TrustPolicy {
 }
 #[derive(Debug,Deserialize)]
 struct OidcClaims {
- iss:String, aud:Audience, exp:usize, iat:Option<usize>, sub:String,
- repository:String, workflow_ref:String, sha:String,
+ iss:String, aud:Audience, sub:String, repository:String, workflow_ref:String, sha:String,
 }
 #[derive(Debug,Deserialize)]
 #[serde(untagged)]
@@ -30,9 +29,9 @@ struct DsseEnvelope { payload_type:String, payload:String, signatures:Vec<DsseSi
 #[derive(Debug,Deserialize)]
 struct DsseSignature { keyid:String, sig:String }
 #[derive(Debug,Deserialize)]
-struct Statement { #[serde(rename="_type")] statement_type:String, subject:Vec<Subject> }
+struct Statement { #[serde(rename="_type")] statement_type:String, subject:Vec<Subject>, predicate:serde_json::Value }
 #[derive(Debug,Deserialize)]
-struct Subject { name:String, digest:BTreeMap<String,String> }
+struct Subject { digest:BTreeMap<String,String> }
 
 fn pae(typ:&str,payload:&[u8])->Vec<u8>{
  let mut out=format!("DSSEv1 {} {} {} ",typ.len(),typ,payload.len()).into_bytes(); out.extend(payload); out
@@ -58,7 +57,8 @@ pub fn verify_github_slsa(
  if claims.iss!=policy.issuer || !aud_ok || claims.repository!=policy.repository || claims.workflow_ref!=policy.workflow_ref {
   return Err(AttestationError::Oidc("issuer/audience/repository/workflow claim mismatch".into()));
  }
- if claims.sub.is_empty() || claims.sha.len()!=40 || !claims.sha.bytes().all(|b|b.is_ascii_hexdigit()) {
+ let expected_sub=format!("repo:{}:ref:{}",policy.repository,policy.workflow_ref.rsplit_once('@').map(|(_,r)|r).unwrap_or(""));
+ if claims.sub!=expected_sub || claims.sha.len()!=40 || !claims.sha.bytes().all(|b|b.is_ascii_hexdigit()) {
   return Err(AttestationError::Oidc("invalid subject or commit SHA claim".into()));
  }
  let dsse:DsseEnvelope=serde_json::from_slice(dsse_json).map_err(|e|AttestationError::Dsse(e.to_string()))?;
@@ -69,8 +69,12 @@ pub fn verify_github_slsa(
   return Err(AttestationError::Dsse("not an in-toto Statement v1 with subjects".into()));
  }
  let expected_commit=claims.sha.to_ascii_lowercase();
- let matching=statement.subject.iter().any(|s|s.digest.get("gitCommit").map(|v|v.to_ascii_lowercase()==expected_commit).unwrap_or(false));
- if !matching {return Err(AttestationError::SubjectMismatch);}
+ let workflow=statement.predicate.pointer("/buildDefinition/externalParameters/workflow");
+ let workflow_matches=workflow.and_then(|v|v.get("repository")).and_then(|v|v.as_str())==Some(policy.repository.as_str())
+  && workflow.and_then(|v|v.get("path")).and_then(|v|v.as_str()).is_some()
+  && workflow.and_then(|v|v.get("ref")).and_then(|v|v.as_str()).is_some();
+ let commit_matches=statement.subject.iter().any(|s|s.digest.get("gitCommit").map(|v|v.to_ascii_lowercase()==expected_commit).unwrap_or(false));
+ if !workflow_matches || !commit_matches {return Err(AttestationError::SubjectMismatch);}
  let message=pae(&dsse.payload_type,&payload);
  let mut verified=false;
  for sig in &dsse.signatures {
