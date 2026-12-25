@@ -152,7 +152,7 @@ mod tests {
  fn run(dir:&Path,args:&[&str]) { let status=Command::new("openssl").current_dir(dir).args(args).status().expect("openssl is installed in CI"); assert!(status.success(),"openssl command failed"); }
  fn cert_fingerprint(path:&Path)->Digest {
   let f=File::open(path).unwrap();let cert=rustls_pemfile::certs(&mut BufReader::new(f)).next().unwrap().unwrap();
-  ShaDigest::digest(cert.as_ref()).into()
+  Sha256::digest(cert.as_ref()).into()
  }
  #[tokio::test]
  async fn quic_sync_requires_mutual_tls_and_protocol_alpn() {
