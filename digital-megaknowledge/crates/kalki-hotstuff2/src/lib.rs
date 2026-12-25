@@ -9,6 +9,7 @@
 
 mod wal;
 pub mod pacemaker;
+pub mod status;
 
 pub use wal::{ConsensusWal, WalRecord};
 
