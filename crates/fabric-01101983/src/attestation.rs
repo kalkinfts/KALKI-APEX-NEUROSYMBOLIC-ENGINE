@@ -19,7 +19,7 @@ pub struct TrustPolicy {
 }
 #[derive(Debug,Deserialize)]
 struct OidcClaims {
- iss:String, aud:Audience, sub:String, repository:String, workflow_ref:String, sha:String,
+ iss:String, aud:Audience, #[serde(rename="exp")] _exp:usize, sub:String, repository:String, workflow_ref:String, sha:String,
 }
 #[derive(Debug,Deserialize)]
 #[serde(untagged)]
