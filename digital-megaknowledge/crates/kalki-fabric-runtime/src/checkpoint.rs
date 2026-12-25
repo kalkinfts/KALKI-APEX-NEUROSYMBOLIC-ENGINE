@@ -126,9 +126,10 @@ pub fn write_pcas_checkpoint_atomic(path: &Path, checkpoint: &PcasCheckpoint) ->
     }
     let len = u32::try_from(bytes.len()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "PCAS checkpoint length overflow"))?;
     let crc = crc32c::crc32c(&bytes);
+    if path.exists() { return Err(io::Error::new(io::ErrorKind::AlreadyExists, "PCAS checkpoint generation already exists")); }
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let name = path.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "checkpoint path has no file name"))?;
-    let temp = parent.join(format!(".{}.tmp-{}", name.to_string_lossy(), std::process::id()));
+    let temp = parent.join(format!(".{}.tmp-{}-{}", name.to_string_lossy(), std::process::id(), checkpoint.body.snapshot.generation));
     let mut file = OpenOptions::new().write(true).create_new(true).open(&temp)?;
     if let Err(error) = file.write_all(&len.to_le_bytes())
         .and_then(|_| file.write_all(&crc.to_le_bytes()))
@@ -247,6 +248,72 @@ mod tests {
         loaded.restore_into(&trusted, &mut restored, &[]).unwrap();
         assert_eq!(proof_store_root(&restored.proofs()).unwrap(), checkpoint.body.snapshot.state_root);
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn pcas_checkpoint_is_durable_before_wal_compaction_and_restores_watermarks() {
+        use crate::identity::{peer_node_id, FrameBody, HlcTimestamp, PeerKeyring, SignedFrame};
+        use crate::transport::encode_signed_frame;
+        use crate::wal::FileWal;
+        use std::collections::BTreeMap;
+
+        let dir = tempfile::tempdir().unwrap();
+        let peer_key = SigningKey::from_bytes(&[0x71; 32]);
+        let authority = SigningKey::from_bytes(&[0x72; 32]);
+        let peer_id = 77u64;
+        let timestamp = HlcTimestamp { wall_time_ms: 1234, logical_counter: 0, node_id: peer_node_id(peer_id) };
+        let frame = SignedFrame::sign(FrameBody {
+            protocol: PROTOCOL_ID,
+            peer_id,
+            key_epoch: 1,
+            nonce: 1,
+            timestamp,
+            previous_digest: [0; 32],
+            payload: b"durable-ingress".to_vec(),
+        }, &peer_key).unwrap();
+        let frame_digest = frame.digest().unwrap();
+        let mut keyring = PeerKeyring::default();
+        keyring.register_peer(peer_id, 1, peer_key.verifying_key()).unwrap();
+        let wal_path = dir.path().join("ingress.wal");
+        let (mut wal, _) = FileWal::open_and_recover(&wal_path, &mut keyring).unwrap();
+        wal.append_signed(&encode_signed_frame(&frame).unwrap(), &mut keyring).unwrap();
+
+        let source_key = SigningKey::from_bytes(&[0x73; 32]);
+        let mut engine = PcasEngine::default();
+        engine.register_source_authority(source_key.verifying_key().to_bytes());
+        engine.insert_signed_base(SignedBaseFact::sign(
+            Fact { predicate: "node".into(), terms: vec![FactValue::from("checkpointed")] },
+            1, &source_key,
+        )).unwrap();
+        let snapshot = SnapshotBody {
+            protocol: PROTOCOL_ID,
+            generation: 42,
+            state_root: [0; 32],
+            covered_wal_offset: 0,
+            nonce_watermarks: BTreeMap::from([(peer_id, 1)]),
+            last_digests: BTreeMap::from([(peer_id, frame_digest)]),
+            last_hlcs: BTreeMap::from([(peer_id, timestamp)]),
+            peer_epochs: BTreeMap::from([(peer_id, 1)]),
+        };
+        let trusted = BTreeSet::from([authority.verifying_key().to_bytes()]);
+        let checkpoint_path = dir.path().join("pcas-42.bin");
+        let snapshot_path = dir.path().join("wal-42.snapshot");
+        let checkpoint = checkpoint_and_compact(
+            &engine, snapshot, &authority, &checkpoint_path, &snapshot_path, &mut wal, &trusted,
+        ).unwrap();
+        assert!(checkpoint_path.exists());
+        assert_eq!(wal.valid_offset(), 0);
+
+        let mut restored_keyring = PeerKeyring::default();
+        restored_keyring.register_peer(peer_id, 1, peer_key.verifying_key()).unwrap();
+        let (_reopened, recovered, signed_snapshot) = FileWal::open_with_snapshot(
+            &wal_path, &snapshot_path, &mut restored_keyring, &trusted,
+        ).unwrap();
+        assert!(recovered.is_empty());
+        assert_eq!(signed_snapshot.body.state_root, checkpoint.body.snapshot.state_root);
+        assert_eq!(restored_keyring.last_nonce(peer_id), Some(1));
+        let loaded = read_verified_pcas_checkpoint(&checkpoint_path, &trusted).unwrap();
+        assert_eq!(loaded, checkpoint);
     }
 
     #[test]
