@@ -81,7 +81,7 @@ pub fn client_endpoint(bind: SocketAddr, identity: &TlsIdentity) -> Result<Endpo
     let certs = load_certificates(&identity.certificate_chain_pem)?;
     let key = load_private_key(&identity.private_key_pem)?;
     let roots = load_roots(&identity.trusted_ca_pem)?;
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = ring_provider();
     let mut tls = rustls::ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|e| TransportError::Tls(e.to_string()))?
@@ -243,19 +243,27 @@ pub async fn run_peer_server(
         let service = Arc::clone(&service);
         tokio::spawn(async move {
             let _permit = permit;
-            let Ok(Ok(peer)) = timeout(Duration::from_secs(10), authenticate_incoming(incoming, &allowed)).await else {
-                return;
+            let peer = match timeout(Duration::from_secs(10), authenticate_incoming(incoming, &allowed)).await {
+                Ok(Ok(peer)) => peer,
+                Ok(Err(error)) => { eprintln!("fabric peer authentication failed: {error}"); return; }
+                Err(_) => { eprintln!("fabric peer authentication timed out"); return; }
             };
-            let Ok(Ok(mut stream)) = timeout(Duration::from_secs(10), accept_bidi(&peer)).await else {
-                return;
+            let mut stream = match timeout(Duration::from_secs(10), accept_bidi(&peer)).await {
+                Ok(Ok(stream)) => stream,
+                Ok(Err(error)) => { eprintln!("fabric peer stream accept failed: {error}"); return; }
+                Err(_) => { eprintln!("fabric peer stream accept timed out"); return; }
             };
-            let Ok(Ok(frame)) = timeout(Duration::from_secs(10), read_frame(&mut stream.recv)).await else {
-                return;
+            let frame = match timeout(Duration::from_secs(10), read_frame(&mut stream.recv)).await {
+                Ok(Ok(frame)) => frame,
+                Ok(Err(error)) => { eprintln!("fabric peer frame read failed: {error}"); return; }
+                Err(_) => { eprintln!("fabric peer frame read timed out"); return; }
             };
             let Ok(request) = serde_json::from_slice::<SyncRequest>(&frame) else {
                 let response = SyncResponse::Rejected("invalid sync request".into());
                 if let Ok(bytes) = serde_json::to_vec(&response) {
-                    let _ = write_frame(&mut stream.send, &bytes).await;
+                    if let Err(error) = write_frame(&mut stream.send, &bytes).await {
+                        eprintln!("fabric peer rejection write failed: {error}");
+                    }
                 }
                 return;
             };
@@ -272,7 +280,9 @@ pub async fn run_peer_server(
                 }
             };
             if let Ok(bytes) = serde_json::to_vec(&response) {
-                let _ = write_frame(&mut stream.send, &bytes).await;
+                if let Err(error) = write_frame(&mut stream.send, &bytes).await {
+                    eprintln!("fabric peer response write failed: {error}");
+                }
             }
         });
     }
