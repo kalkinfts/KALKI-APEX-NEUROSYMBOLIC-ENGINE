@@ -152,3 +152,59 @@ async fn quic_tls13_mtls_alpn_and_peer_pin_are_enforced() {
     client.close(0u32.into(), b"test complete");
     server_task.abort();
 }
+
+
+use fabric_01101983::wal::{PartitionedWal, WalError};
+use std::io::{Seek, SeekFrom, Write};
+
+#[test]
+fn wal_snapshot_watermarks_replay_only_post_checkpoint_records_and_truncate_torn_tail() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut wal = PartitionedWal::open(dir.path()).unwrap();
+    assert!(matches!(wal.append(0, b"must-recover-first"), Err(WalError::RecoveryRequired)));
+    wal.recover().unwrap();
+
+    assert_eq!(wal.append(0, b"record-one").unwrap(), 1);
+    wal.checkpoint_and_compact(b"snapshot-v1").unwrap();
+    assert_eq!(wal.append(0, b"record-two").unwrap(), 2);
+    assert_eq!(wal.append(0, b"record-three").unwrap(), 3);
+
+    let log_path = dir.path().join("wal_part_00.log");
+    let clean_len = std::fs::metadata(&log_path).unwrap().len();
+    {
+        let mut file = std::fs::OpenOptions::new().append(true).open(&log_path).unwrap();
+        file.write_all(&[0xAA, 0xBB, 0xCC, 0xDD, 0xEE]).unwrap();
+        file.sync_all().unwrap();
+    }
+
+    let mut reopened = PartitionedWal::open(dir.path()).unwrap();
+    let recovered = reopened.recover().unwrap();
+    assert_eq!(recovered.snapshot_state.as_deref(), Some(&b"snapshot-v1"[..]));
+    assert_eq!(recovered.replay_records.len(), 2);
+    assert_eq!(recovered.replay_records[0].offset, 2);
+    assert_eq!(recovered.replay_records[0].payload, b"record-two");
+    assert_eq!(recovered.replay_records[1].offset, 3);
+    assert_eq!(recovered.replay_records[1].payload, b"record-three");
+    assert_eq!(std::fs::metadata(&log_path).unwrap().len(), clean_len);
+}
+
+#[test]
+fn wal_complete_crc_corruption_halts_recovery_instead_of_truncating() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut wal = PartitionedWal::open(dir.path()).unwrap();
+    wal.recover().unwrap();
+    wal.append(4, b"first-complete-record").unwrap();
+    wal.append(4, b"second-complete-record").unwrap();
+
+    let log_path = dir.path().join("wal_part_04.log");
+    {
+        let mut file = std::fs::OpenOptions::new().read(true).write(true).open(&log_path).unwrap();
+        file.seek(SeekFrom::Start(16)).unwrap();
+        file.write_all(&[0xFF]).unwrap();
+        file.sync_all().unwrap();
+    }
+
+    let mut reopened = PartitionedWal::open(dir.path()).unwrap();
+    let error = reopened.recover().unwrap_err();
+    assert!(matches!(error, WalError::Corruption { partition: 4, offset: 0 }));
+}
