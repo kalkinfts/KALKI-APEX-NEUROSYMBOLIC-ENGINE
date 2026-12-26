@@ -191,6 +191,7 @@ mod tests {
 
     fn fixture() -> (WorkflowIdentityReceipt, serde_json::Value) {
         let receipt = WorkflowIdentityReceipt {
+            oidc_verified: (),
             repository: "kalkinfts/example".into(),
             workflow_ref: "kalkinfts/example/.github/workflows/release.yml@refs/heads/main".into(),
             commit_sha: "0123456789abcdef".into(),
