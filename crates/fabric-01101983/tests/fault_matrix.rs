@@ -415,6 +415,7 @@ fn governance_epoch_rotation_rejects_tampered_and_duplicate_votes() {
         GovernanceAction, GovernanceError, GovernanceProposal, GovernanceState,
         PubKeyBytes as GovernanceKey,
     };
+    use fabric_01101983::wal::PartitionedWal;
     use ed25519_dalek::SigningKey;
     use rand::rngs::OsRng;
     use std::collections::BTreeSet;
