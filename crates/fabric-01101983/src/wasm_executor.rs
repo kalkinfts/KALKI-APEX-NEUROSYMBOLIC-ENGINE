@@ -25,6 +25,7 @@ pub enum WasmExecutionError {
     #[error("Wasm execution exhausted its fuel budget or trapped: {0}")] Trap(String),
     #[error("Wasm attempted an action without an admitted authorization fact")] UnauthorizedAction,
     #[error("Wasm module is missing the required run(i32) -> i32 export")] MissingEntryPoint,
+    #[error("Wasm module returned a non-zero failure code: {0}")] NonZeroExit(i32),
     #[error("Wasm execution configuration is invalid: {0}")] Configuration(String),
 }
 
@@ -85,6 +86,7 @@ pub fn execute_authorized_wasm(
         .map_err(|_| WasmExecutionError::MissingEntryPoint)?;
     let return_code = run.call(&mut store, 0)
         .map_err(|e| WasmExecutionError::Trap(e.to_string()))?;
+    if return_code != 0 { return Err(WasmExecutionError::NonZeroExit(return_code)); }
     if store.data().denied_action { return Err(WasmExecutionError::UnauthorizedAction); }
 
     let requested_actions = store.data().requested_actions.clone();
