@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 axum = { version = "0.7", features = ["json"] }
+axum-server = { version = "0.7", features = ["tls-rustls"] }
 base64 = "0.22"
 crc32c = "0.6"
 hex = "0.4"
