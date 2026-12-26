@@ -22,6 +22,10 @@ pub enum TransportError {
     FrameTooLarge(usize),
     #[error("invalid frame encoding")]
     InvalidFrame,
+    #[error("QUIC frame I/O failed: {0}")]
+    FrameIo(String),
+    #[error("sync response decoding failed: {0}")]
+    ResponseDecode(String),
     #[error("QUIC connection failed: {0}")]
     Connection(String),
 }
@@ -52,7 +56,7 @@ pub fn server_endpoint(
     let certs = load_certificates(&identity.certificate_chain_pem)?;
     let key = load_private_key(&identity.private_key_pem)?;
     let roots = load_roots(&identity.trusted_ca_pem)?;
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = ring_provider();
     let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
         Arc::new(roots),
         Arc::clone(&provider),
@@ -151,10 +155,10 @@ pub fn validate_frame_size(len: usize) -> Result<(), TransportError> {
 
 /// Read a length-prefixed frame with a pre-allocation bound.
 pub async fn read_frame(recv: &mut RecvStream) -> Result<Vec<u8>, TransportError> {
-    let len = recv.read_u32().await.map_err(|_| TransportError::InvalidFrame)? as usize;
+    let len = recv.read_u32().await.map_err(|e| TransportError::FrameIo(e.to_string()))? as usize;
     validate_frame_size(len)?;
     let mut frame = vec![0u8; len];
-    recv.read_exact(&mut frame).await.map_err(|_| TransportError::InvalidFrame)?;
+    recv.read_exact(&mut frame).await.map_err(|e| TransportError::FrameIo(e.to_string()))?;
     Ok(frame)
 }
 
@@ -290,5 +294,12 @@ pub async fn request_sync(
     write_frame(&mut send, &bytes).await?;
     let response = read_frame(&mut recv).await?;
     serde_json::from_slice(&response)
-        .map_err(|_| TransportError::InvalidFrame)
+        .map_err(|e| TransportError::ResponseDecode(e.to_string()))
+}
+
+
+#[allow(deprecated)]
+fn ring_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    // rustls-ring is selected explicitly for QUIC; it does not claim PQ TLS.
+    Arc::new(rustls::crypto::ring::default_provider())
 }
