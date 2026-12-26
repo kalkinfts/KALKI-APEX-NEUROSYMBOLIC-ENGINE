@@ -2,9 +2,9 @@ use base64::{engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD}, Engine as _};
 use fabric_01101983::{
     oidc::{ArtifactAttestationRequest, OidcError, OidcPolicy, OidcVerifier},
     transport::{
-        accept_bidi, authenticate_incoming, authenticate_outgoing, client_endpoint,
-        read_frame, request_sync, server_endpoint, validate_frame_size, write_frame,
-        SyncRequest, SyncResponse, TlsIdentity, TransportError,
+        authenticate_outgoing, client_endpoint, request_sync, run_peer_server,
+        server_endpoint, validate_frame_size, SyncRequest, SyncResponse, SyncService,
+        TlsIdentity, TransportError,
     },
     MAX_FRAME_BYTES, PROTOCOL_DOMAIN,
 };
@@ -56,9 +56,23 @@ fn transport_domain_is_the_exact_protocol_alpn() {
 }
 
 
+use async_trait::async_trait;
 use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyPair};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeSet, net::SocketAddr};
+use std::{collections::BTreeSet, net::SocketAddr, sync::Arc};
+
+struct TestSyncService;
+
+#[async_trait]
+impl SyncService for TestSyncService {
+    async fn build_sync_summary(&self) -> Result<Vec<u8>, String> {
+        Ok(b"deterministic-summary".to_vec())
+    }
+
+    async fn ingest_envelope_batch(&self, batch: &[u8]) -> Result<Vec<u8>, String> {
+        Ok(Sha256::digest(batch).to_vec())
+    }
+}
 
 fn test_identity(
     dir: &std::path::Path,
@@ -109,18 +123,11 @@ async fn quic_tls13_mtls_alpn_and_peer_pin_are_enforced() {
     ).unwrap();
     let server_addr = server.local_addr().unwrap();
 
-    let server_task = tokio::spawn(async move {
-        let incoming = server.accept().await.expect("server endpoint closed");
-        let peer = authenticate_incoming(incoming, &allowed_clients).await.unwrap();
-        let mut stream = accept_bidi(&peer).await.unwrap();
-        let frame = read_frame(&mut stream.recv).await.unwrap();
-        let request: SyncRequest = serde_json::from_slice(&frame).unwrap();
-        assert!(matches!(request, SyncRequest::Summary));
-        let response = serde_json::to_vec(&SyncResponse::Summary(
-            b"deterministic-summary".to_vec(),
-        )).unwrap();
-        write_frame(&mut stream.send, &response).await.unwrap();
-    });
+    let server_task = tokio::spawn(run_peer_server(
+        server,
+        allowed_clients,
+        Arc::new(TestSyncService),
+    ));
 
     let client = client_endpoint(
         "127.0.0.1:0".parse::<SocketAddr>().unwrap(),
@@ -135,19 +142,10 @@ async fn quic_tls13_mtls_alpn_and_peer_pin_are_enforced() {
         &authorized_servers,
     ).await.unwrap();
 
-    let response = match tokio::time::timeout(
+    let response = tokio::time::timeout(
         std::time::Duration::from_secs(5),
         request_sync(&peer, SyncRequest::Summary),
-    ).await {
-        Ok(Ok(response)) => response,
-        failure => {
-            let server_result = tokio::time::timeout(
-                std::time::Duration::from_secs(1),
-                server_task,
-            ).await;
-            panic!("QUIC request failed: {failure:?}; server task: {server_result:?}");
-        }
-    };
+    ).await.unwrap().unwrap();
     assert!(matches!(
         response,
         SyncResponse::Summary(ref bytes) if bytes == b"deterministic-summary"
@@ -155,7 +153,7 @@ async fn quic_tls13_mtls_alpn_and_peer_pin_are_enforced() {
 
     peer.connection.close(0u32.into(), b"test complete");
     client.close(0u32.into(), b"test complete");
-    server_task.await.unwrap();
+    server_task.abort();
 }
 
 
