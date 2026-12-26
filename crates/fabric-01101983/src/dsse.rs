@@ -26,7 +26,8 @@ pub struct DsseEnvelope {
 pub struct DsseSignature { pub keyid: String, pub sig: String }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct VerifiedBuildEvidence {
+pub struct EvidenceLeaf {
+    pub leaf_id: String,
     pub predicate: String,
     pub repository: String,
     pub commit_sha: String,
@@ -78,7 +79,7 @@ pub fn verify_slsa_dsse(
     envelope_bytes: &[u8],
     trusted_attestors: &BTreeMap<String, [u8; 32]>,
     allowed_builders: &[String],
-) -> Result<VerifiedBuildEvidence, DsseError> {
+) -> Result<EvidenceLeaf, DsseError> {
     if envelope_bytes.len() > MAX_DSSE_BYTES { return Err(DsseError::TooLarge); }
     let envelope: DsseEnvelope = serde_json::from_slice(envelope_bytes)
         .map_err(|e| DsseError::Envelope(e.to_string()))?;
@@ -142,7 +143,8 @@ pub fn verify_slsa_dsse(
         return Err(DsseError::BuilderDenied);
     }
 
-    Ok(VerifiedBuildEvidence {
+    Ok(EvidenceLeaf {
+        leaf_id: hex::encode(Sha256::digest(&payload)),
         predicate: SLSA_PREDICATE_TYPE.into(),
         repository: receipt.repository.clone(),
         commit_sha: receipt.commit_sha.clone(),
