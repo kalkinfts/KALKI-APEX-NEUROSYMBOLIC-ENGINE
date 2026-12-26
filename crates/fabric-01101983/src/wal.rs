@@ -261,4 +261,13 @@ fn checksum(offset: u64, len: u32, payload: &[u8]) -> u32 {
     crc.update(payload);
     crc.finalize()
 }
-\nfn snapshot_digest(version: u32, state: &[u8], offsets: &[u64; PARTITION_COUNT]) -> [u8; 32] {\n    let mut hash = Sha256::new();\n    hash.update(b"FABRIC-01101983-PCAS-SNAPSHOT-V1");\n    hash.update(version.to_be_bytes());\n    hash.update((state.len() as u64).to_be_bytes());\n    hash.update(state);\n    for offset in offsets { hash.update(offset.to_be_bytes()); }\n    hash.finalize().into()\n}\n
+
+fn snapshot_digest(version: u32, state: &[u8], offsets: &[u64; PARTITION_COUNT]) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.update(b"FABRIC-01101983-PCAS-SNAPSHOT-V1");
+    hash.update(version.to_be_bytes());
+    hash.update((state.len() as u64).to_be_bytes());
+    hash.update(state);
+    for offset in offsets { hash.update(offset.to_be_bytes()); }
+    hash.finalize().into()
+}
