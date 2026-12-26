@@ -2,6 +2,7 @@
 //! The existing utopia-01101983 crate remains the bounded Datalog evaluator.
 pub mod ingress;
 pub mod oidc;
+pub mod sync;
 pub mod transport;
 pub mod wal;
 
