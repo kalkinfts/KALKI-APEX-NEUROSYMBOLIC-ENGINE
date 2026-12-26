@@ -155,7 +155,7 @@ async fn quic_tls13_mtls_alpn_and_peer_pin_are_enforced() {
 
     peer.connection.close(0u32.into(), b"test complete");
     client.close(0u32.into(), b"test complete");
-    // The one-shot server must finish after writing the response.
+    server_task.await.unwrap();
 }
 
 
