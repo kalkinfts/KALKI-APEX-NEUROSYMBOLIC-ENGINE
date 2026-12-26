@@ -22,6 +22,8 @@ pub enum WalError {
     OversizedFrame { partition: usize, len: usize },
     #[error("WAL corruption in partition {partition} at byte offset {offset}")]
     Corruption { partition: usize, offset: u64 },
+    #[error("WAL must be recovered before append or compaction")]
+    RecoveryRequired,
     #[error("WAL sequence discontinuity in partition {partition}: expected {expected}, got {got}")]
     SequenceGap { partition: usize, expected: u64, got: u64 },
 }
@@ -53,6 +55,7 @@ pub struct PartitionedWal {
     snapshot_state: Option<Vec<u8>>,
     base_offsets: [u64; PARTITION_COUNT],
     current_offsets: [u64; PARTITION_COUNT],
+    recovered: bool,
 }
 
 impl PartitionedWal {
@@ -81,10 +84,12 @@ impl PartitionedWal {
             snapshot_state,
             base_offsets,
             current_offsets: base_offsets,
+            recovered: false,
         })
     }
 
     pub fn append(&mut self, partition: usize, payload: &[u8]) -> Result<u64, WalError> {
+        if !self.recovered { return Err(WalError::RecoveryRequired); }
         if partition >= PARTITION_COUNT {
             return Err(WalError::InvalidPartition(partition));
         }
@@ -122,6 +127,7 @@ impl PartitionedWal {
     /// then truncates the logs. If a crash occurs after rename but before every
     /// truncate, recovery skips all records covered by the snapshot.
     pub fn checkpoint_and_compact(&mut self, state: &[u8]) -> Result<(), WalError> {
+        if !self.recovered { return Err(WalError::RecoveryRequired); }
         let snapshot = SnapshotFile {
             state: state.to_vec(),
             applied_offsets: self.current_offsets,
@@ -154,6 +160,8 @@ impl PartitionedWal {
     /// final header/payload is a torn tail and is truncated. A complete frame
     /// with a bad CRC, an invalid sequence, or an oversized length halts recovery.
     pub fn recover(&mut self) -> Result<Recovery, WalError> {
+        self.current_offsets = self.base_offsets;
+        self.recovered = false;
         let mut replay_records = Vec::new();
         for partition in 0..PARTITION_COUNT {
             let path = wal_path(&self.root, partition);
@@ -210,6 +218,7 @@ impl PartitionedWal {
             }
         }
 
+        self.recovered = true;
         Ok(Recovery {
             snapshot_state: self.snapshot_state.clone(),
             replay_records,
