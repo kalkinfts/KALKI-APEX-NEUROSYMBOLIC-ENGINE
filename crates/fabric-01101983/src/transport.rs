@@ -243,45 +243,79 @@ pub async fn run_peer_server(
         let service = Arc::clone(&service);
         tokio::spawn(async move {
             let _permit = permit;
-            let peer = match timeout(Duration::from_secs(10), authenticate_incoming(incoming, &allowed)).await {
+            let peer = match timeout(
+                Duration::from_secs(10),
+                authenticate_incoming(incoming, &allowed),
+            ).await {
                 Ok(Ok(peer)) => peer,
-                Ok(Err(error)) => { eprintln!("fabric peer authentication failed: {error}"); return; }
-                Err(_) => { eprintln!("fabric peer authentication timed out"); return; }
-            };
-            let mut stream = match timeout(Duration::from_secs(10), accept_bidi(&peer)).await {
-                Ok(Ok(stream)) => stream,
-                Ok(Err(error)) => { eprintln!("fabric peer stream accept failed: {error}"); return; }
-                Err(_) => { eprintln!("fabric peer stream accept timed out"); return; }
-            };
-            let frame = match timeout(Duration::from_secs(10), read_frame(&mut stream.recv)).await {
-                Ok(Ok(frame)) => frame,
-                Ok(Err(error)) => { eprintln!("fabric peer frame read failed: {error}"); return; }
-                Err(_) => { eprintln!("fabric peer frame read timed out"); return; }
-            };
-            let Ok(request) = serde_json::from_slice::<SyncRequest>(&frame) else {
-                let response = SyncResponse::Rejected("invalid sync request".into());
-                if let Ok(bytes) = serde_json::to_vec(&response) {
-                    if let Err(error) = write_frame(&mut stream.send, &bytes).await {
-                        eprintln!("fabric peer rejection write failed: {error}");
-                    }
+                Ok(Err(error)) => {
+                    eprintln!("fabric peer authentication failed: {error}");
+                    return;
                 }
-                return;
-            };
-            let response = match request {
-                SyncRequest::Summary => match service.build_sync_summary().await {
-                    Ok(summary) => SyncResponse::Summary(summary),
-                    Err(error) => SyncResponse::Rejected(error),
-                },
-                SyncRequest::EnvelopeBatch(batch) => {
-                    match service.ingest_envelope_batch(&batch).await {
-                        Ok(ack) => SyncResponse::BatchAccepted(ack),
-                        Err(error) => SyncResponse::Rejected(error),
-                    }
+                Err(_) => {
+                    eprintln!("fabric peer authentication timed out");
+                    return;
                 }
             };
-            if let Ok(bytes) = serde_json::to_vec(&response) {
-                if let Err(error) = write_frame(&mut stream.send, &bytes).await {
-                    eprintln!("fabric peer response write failed: {error}");
+
+            // Keep the authenticated Connection alive across streams. Dropping
+            // the last Connection handle immediately after one response can
+            // terminate the QUIC connection before the remote reads that reply.
+            loop {
+                let mut stream = match timeout(
+                    Duration::from_secs(300),
+                    accept_bidi(&peer),
+                ).await {
+                    Ok(Ok(stream)) => stream,
+                    Ok(Err(_)) | Err(_) => break,
+                };
+                let frame = match timeout(
+                    Duration::from_secs(10),
+                    read_frame(&mut stream.recv),
+                ).await {
+                    Ok(Ok(frame)) => frame,
+                    Ok(Err(error)) => {
+                        eprintln!("fabric peer frame read failed: {error}");
+                        break;
+                    }
+                    Err(_) => break,
+                };
+                let request = match serde_json::from_slice::<SyncRequest>(&frame) {
+                    Ok(request) => request,
+                    Err(_) => {
+                        let rejected = SyncResponse::Rejected("invalid sync request".into());
+                        if let Ok(bytes) = serde_json::to_vec(&rejected) {
+                            if write_frame(&mut stream.send, &bytes).await.is_err() {
+                                break;
+                            }
+                        }
+                        continue;
+                    }
+                };
+                let response = match request {
+                    SyncRequest::Summary => {
+                        match timeout(Duration::from_secs(30), service.build_sync_summary()).await {
+                            Ok(Ok(summary)) => SyncResponse::Summary(summary),
+                            Ok(Err(error)) => SyncResponse::Rejected(error),
+                            Err(_) => SyncResponse::Rejected("summary operation timed out".into()),
+                        }
+                    }
+                    SyncRequest::EnvelopeBatch(batch) => {
+                        match timeout(
+                            Duration::from_secs(30),
+                            service.ingest_envelope_batch(&batch),
+                        ).await {
+                            Ok(Ok(ack)) => SyncResponse::BatchAccepted(ack),
+                            Ok(Err(error)) => SyncResponse::Rejected(error),
+                            Err(_) => SyncResponse::Rejected("envelope ingestion timed out".into()),
+                        }
+                    }
+                };
+                let Ok(bytes) = serde_json::to_vec(&response) else {
+                    break;
+                };
+                if write_frame(&mut stream.send, &bytes).await.is_err() {
+                    break;
                 }
             }
         });
