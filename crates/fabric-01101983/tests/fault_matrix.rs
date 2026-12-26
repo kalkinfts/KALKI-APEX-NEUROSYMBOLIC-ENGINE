@@ -259,6 +259,7 @@ async fn valid_rs256_jwks_token_returns_identity_and_computed_artifact_digest() 
         aud: "fabric-01101983".into(),
         sub: "repo:kalkinfts/KALKI-APEX-NEUROSYMBOLIC-ENGINE:ref:refs/heads/main".into(),
         exp: now + 600,
+        nbf: Some(now.saturating_sub(5)),
         repository: "kalkinfts/KALKI-APEX-NEUROSYMBOLIC-ENGINE".into(),
         workflow_ref: "kalkinfts/KALKI-APEX-NEUROSYMBOLIC-ENGINE/.github/workflows/fault-matrix.yml@refs/heads/main".into(),
         sha: "0123456789abcdef".into(),
