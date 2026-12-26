@@ -99,3 +99,56 @@ keys are no longer trusted. Failed refreshes do not extend stale-key validity.
   deterministic multi-node fork resolution are not implemented.
 - Live production CA/HSM provisioning and external GitHub JWKS availability
   remain deployment responsibilities.
+
+
+## Persistent peer inventory and disk-backed PKI
+
+The peer mesh already provides a versioned JSON PeerAddressBook with atomic
+file replacement, file fsync, rename, and parent-directory fsync. Every entry
+contains a socket address, TLS server name, and SHA-256 leaf-certificate pin.
+The address book is discovery/configuration data only; it does not grant trust
+without successful CA validation and the independent certificate pin check.
+
+The QUIC transport already loads a PEM certificate chain, PKCS#8/private-key
+PEM, and trusted CA bundle from disk through TlsIdentity. The transport is
+TLS 1.3-only and enforces ALPN 01101983. Certificate rotation is performed by
+atomically replacing the configured PEM files and recreating the QUIC endpoint;
+the current endpoint does not hot-reload certificates in-place. Keep private
+keys outside the repository and restrict filesystem permissions. The test-only
+rcgen dependency remains under dev-dependencies and is not the production PKI
+loader.
+
+## DSSE / SLSA provenance boundary
+
+The dsse module verifies DSSEv1 pre-authentication encoding and Ed25519
+signatures from an explicit key-ID-to-public-key trust map. It accepts only an
+in-toto Statement v1 with the SLSA provenance v1 predicate, and binds the
+subject SHA-256 digest, repository URI, Git commit, and workflow ref to the
+separately OIDC-verified WorkflowIdentityReceipt. The builder ID must also
+match an explicit allowlist. Only this successful path returns an EvidenceLeaf
+marked as verified provenance.
+
+This is a pinned-key DSSE verifier, not a complete Sigstore keyless verifier.
+It does not yet validate Fulcio certificate chains, OIDC certificate identity
+extensions, Rekor inclusion proofs, or transparency-log checkpoints. Do not
+label key-pinned DSSE verification as full Sigstore verification. OIDC alone
+continues to produce workflow identity plus an artifact digest, not certified
+provenance. Trusted attestor keys and builder IDs must be provisioned out of
+band and rotated under a reviewed policy.
+
+## Bouned Wasm execution boundary
+
+The wasm_executor module compiles and runs WebAssembly with Wasmtime fuel
+metering, a 2 MiB module-input cap, a 16 MiB linear-memory cap, one instance,
+four tables, one memory, and at most 64 host action requests. No WASI, network,
+filesystem, clock, or ambient environment imports are linked. The sole host
+function accepts an integer action ID only when it maps to a caller-supplied
+already-admitted authorization fact; any denied request fails the invocation.
+
+The executor returns a receipt containing the module digest, fuel limit,
+return code, and authorized action requests. It does not itself perform a
+deployment or mutate production infrastructure. A deployment adapter must
+revalidate the admission receipt and authorization state immediately before
+performing an external side effect, and must implement idempotency, audit
+logging, and rollback policy. Never treat a Wasm return code as governance
+approval or as a substitute for admission.
