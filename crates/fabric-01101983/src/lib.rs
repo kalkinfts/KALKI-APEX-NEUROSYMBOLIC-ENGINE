@@ -3,6 +3,7 @@ pub mod attestation;
 pub mod governance;
 pub mod ingress;
 pub mod mesh;
+pub mod network_sim;
 pub mod oidc;
 pub mod signer;
 pub mod snapshot;
