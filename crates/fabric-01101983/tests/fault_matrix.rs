@@ -394,6 +394,19 @@ fn governance_requires_distinct_strict_majority_and_wal_first_quarantine_replays
     assert!(recovered_state.quarantined.contains(
         &GovernanceKey(keys[3].verifying_key().to_bytes())
     ));
+
+    // Governance state itself survives PCAS compaction with the WAL watermark.
+    recovered_wal.checkpoint_and_compact(&recovered_state.snapshot_bytes().unwrap()).unwrap();
+    drop(recovered_wal);
+    let mut compacted_wal = PartitionedWal::open(dir.path()).unwrap();
+    let compacted = compacted_wal.recover().unwrap();
+    assert!(compacted.replay_records.is_empty());
+    let restored = GovernanceState::from_snapshot(compacted.snapshot_state.as_deref().unwrap()).unwrap();
+    assert_eq!(restored.epoch, 7);
+    assert_eq!(restored.next_sequence, 2);
+    assert!(restored.quarantined.contains(
+        &GovernanceKey(keys[3].verifying_key().to_bytes())
+    ));
 }
 
 #[test]
@@ -415,7 +428,7 @@ fn governance_epoch_rotation_rejects_tampered_and_duplicate_votes() {
     let next_roster: Vec<GovernanceKey> = next.iter()
         .map(|key| GovernanceKey(key.verifying_key().to_bytes()))
         .collect();
-    let state = GovernanceState::new(11, roster, 3).unwrap();
+    let mut state = GovernanceState::new(11, roster, 3).unwrap();
     let action = GovernanceAction::RotateEpoch {
         next_epoch: 12,
         authorities: next_roster.clone(),
@@ -438,6 +451,14 @@ fn governance_epoch_rotation_rejects_tampered_and_duplicate_votes() {
     // Proposal digest is stable and independent of approval ordering.
     proposal.approvals.reverse();
     state.validate(&proposal).unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut wal = PartitionedWal::open(dir.path()).unwrap();
+    wal.recover().unwrap();
+    state.apply_durable(proposal, &mut wal).unwrap();
+    assert_eq!(state.epoch, 12);
+    assert_eq!(state.threshold, 3);
+    assert_eq!(state.authorities, next_roster.into_iter().collect());
 }
 
 
