@@ -13,19 +13,23 @@ QUIC transport boundaries.
   OIDC identity token does not itself bind an artifact digest or prove build success.
 - Axum ingestion endpoint accepts bounded JSON requests and rejects oversized
   artifact payloads before decoding.
-- Quinn transport configuration uses TLS 1.3, ALPN `01101983`, trusted client
-  certificates, and an explicit certificate-fingerprint allowlist for peer
-  authorization. The transport API exposes bounded framed streams.
+- Quinn transport uses TLS 1.3, ALPN `01101983`, mutual certificate
+  authentication, CA validation, a second certificate-fingerprint authorization
+  check, bounded frames, a 64-peer concurrency cap, and handshake/stream timeouts.
+- The QUIC server loop exchanges summary requests and complete opaque envelope
+  batches through an explicit `SyncService` adapter.
+- A 16-partition CRC32 WAL implements durable append, monotonic offsets, bounded
+  records, snapshot watermarks, atomic checkpoint replacement, compaction,
+  torn-tail truncation, and hard failure on complete-frame CRC corruption.
 
 ## Explicit boundary
 
-This phase does not claim to implement a consensus protocol, production
-hardware-attestation root, full proof-DAG admission engine, WAL, or a running
-multi-peer anti-entropy daemon. The transport primitives and peer request loop are real and configurable. The
-SyncService adapter must be connected to a separately verified state machine;
-this crate does not yet provide that proof-DAG/WAL implementation. Those
-state-machine and persistence components must be added and tested before
-actuation is enabled. No actuator is exposed by this crate.
+This phase does not claim to implement a consensus protocol, a production
+hardware-attestation root, or the proof-DAG admission engine. The WAL is a
+verified storage primitive but is not yet transactionally integrated with a
+proof-DAG state machine. The QUIC loop is executable, but its `SyncService`
+adapter must be connected to a separately verified envelope admission engine
+before it can provide end-to-end anti-entropy. No actuator is exposed. No actuator is exposed by this crate.
 
 ## Configuration
 
