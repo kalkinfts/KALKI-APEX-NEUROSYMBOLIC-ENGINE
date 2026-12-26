@@ -1,6 +1,7 @@
 //! Fuel-metered WebAssembly policy/action module.
 //! No WASI or ambient filesystem/network imports are linked. The only host
 //! capability is a bounded, authorization-gated action request.
+use sha2::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 use wasmtime::{Caller, Config, Engine, Linker, Module, Store, StoreLimits, StoreLimitsBuilder};
@@ -8,6 +9,7 @@ use wasmtime::{Caller, Config, Engine, Linker, Module, Store, StoreLimits, Store
 pub const DEFAULT_FUEL: u64 = 1_000_000;
 pub const MAX_MEMORY_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_WASM_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_ACTION_REQUESTS: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WasmExecutionReceipt {
@@ -65,6 +67,10 @@ pub fn execute_authorized_wasm(
 
     let mut linker = Linker::new(&engine);
     linker.func_wrap("fabric", "request_action", |mut caller: Caller<'_, HostState>, action_id: i32| -> i32 {
+        if caller.data().requested_actions.len() >= MAX_ACTION_REQUESTS {
+            caller.data_mut().denied_action = true;
+            return 0;
+        }
         let Some(name) = caller.data().authorized_actions.get(&action_id).cloned() else {
             caller.data_mut().denied_action = true;
             return 0;
