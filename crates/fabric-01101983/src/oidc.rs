@@ -170,6 +170,36 @@ impl OidcVerifier {
         Ok(keys)
     }
 
+    /// Starts a process-lifetime refresher. It polls the current key set and
+    /// refreshes after the issuer cache TTL expires. Removed keys are not kept
+    /// in a grace cache: a successful rotation takes effect immediately, and a
+    /// failed refresh never authorizes use of expired keys.
+    pub fn start_background_refresh(
+        &self,
+        interval: Duration,
+    ) -> tokio::task::JoinHandle<()> {
+        let verifier = self.clone();
+        let interval = interval.max(Duration::from_secs(1));
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(interval);
+            ticker.tick().await;
+            loop {
+                ticker.tick().await;
+                let kid = {
+                    let cache = verifier.cache.lock().await;
+                    cache
+                        .as_ref()
+                        .and_then(|entry| entry.keys.keys.first())
+                        .and_then(|key| key.common.key_id.clone())
+                        .unwrap_or_default()
+                };
+                if let Err(error) = verifier.jwks_for(&kid).await {
+                    eprintln!("fabric JWKS background refresh failed closed: {error}");
+                }
+            }
+        })
+    }
+
     /// Authenticates GitHub workflow identity and computes an artifact digest.
     /// This receipt is not a signed CI build-provenance attestation.
     pub async fn verify_artifact(
