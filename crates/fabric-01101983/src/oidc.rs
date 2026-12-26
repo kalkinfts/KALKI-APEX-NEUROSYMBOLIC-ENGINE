@@ -193,6 +193,9 @@ impl OidcVerifier {
         let mut validation = Validation::new(Algorithm::RS256);
         validation.set_issuer(&[self.policy.issuer.as_str()]);
         validation.set_audience(&[self.policy.audience.as_str()]);
+        // GitHub OIDC expiry is a hard boundary for this admission path.
+        // jsonwebtoken's default 60-second leeway would accept an already-expired token.
+        validation.leeway = 0;
         validation.validate_exp = true;
         validation.validate_nbf = true;
 
