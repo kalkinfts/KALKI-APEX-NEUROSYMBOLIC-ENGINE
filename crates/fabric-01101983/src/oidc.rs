@@ -37,6 +37,8 @@ pub struct ArtifactAttestationRequest {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct WorkflowIdentityReceipt {
+    #[serde(skip)]
+    pub(crate) oidc_verified: (),
     pub repository: String,
     pub workflow_ref: String,
     pub commit_sha: String,
@@ -246,6 +248,7 @@ impl OidcVerifier {
 
         let digest = Sha256::digest(&artifact);
         Ok(WorkflowIdentityReceipt {
+            oidc_verified: (),
             repository: claims.repository,
             workflow_ref: claims.workflow_ref,
             commit_sha: claims.sha,
