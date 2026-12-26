@@ -183,3 +183,96 @@ fn load_roots(path: &Path) -> Result<RootCertStore, TransportError> {
     }
     Ok(roots)
 }
+
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", content = "payload")]
+pub enum SyncRequest {
+    /// Request the remote peer's current reconciliation summary.
+    Summary,
+    /// Submit a bounded, serialized batch of complete signed envelopes.
+    EnvelopeBatch(Vec<u8>),
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", content = "payload")]
+pub enum SyncResponse {
+    Summary(Vec<u8>),
+    BatchAccepted(Vec<u8>),
+    Rejected(String),
+}
+
+/// Application state adapter for the QUIC synchronization loop. Implementations
+/// must serialize their complete summary and accept only complete signed
+/// envelopes; they must not accept unauthenticated fact-only updates.
+#[async_trait::async_trait]
+pub trait SyncService: Send + Sync + 'static {
+    async fn build_sync_summary(&self) -> Result<Vec<u8>, String>;
+    async fn ingest_envelope_batch(&self, batch: &[u8]) -> Result<Vec<u8>, String>;
+}
+
+/// Accepts authenticated peers continuously and serves one framed sync request
+/// per bidirectional stream. Every connection is mTLS-authenticated, then
+/// checked against the explicit peer certificate fingerprint allowlist.
+pub async fn run_peer_server(
+    endpoint: Endpoint,
+    authorized_peer_fingerprints: BTreeSet<[u8; 32]>,
+    service: Arc<dyn SyncService>,
+) -> Result<(), TransportError> {
+    while let Some(incoming) = endpoint.accept().await {
+        let allowed = authorized_peer_fingerprints.clone();
+        let service = Arc::clone(&service);
+        tokio::spawn(async move {
+            let Ok(peer) = authenticate_incoming(incoming, &allowed).await else {
+                return;
+            };
+            let Ok(mut stream) = accept_bidi(&peer).await else {
+                return;
+            };
+            let Ok(frame) = read_frame(&mut stream.recv).await else {
+                return;
+            };
+            let Ok(request) = serde_json::from_slice::<SyncRequest>(&frame) else {
+                let response = SyncResponse::Rejected("invalid sync request".into());
+                if let Ok(bytes) = serde_json::to_vec(&response) {
+                    let _ = write_frame(&mut stream.send, &bytes).await;
+                }
+                return;
+            };
+            let response = match request {
+                SyncRequest::Summary => match service.build_sync_summary().await {
+                    Ok(summary) => SyncResponse::Summary(summary),
+                    Err(error) => SyncResponse::Rejected(error),
+                },
+                SyncRequest::EnvelopeBatch(batch) => {
+                    match service.ingest_envelope_batch(&batch).await {
+                        Ok(ack) => SyncResponse::BatchAccepted(ack),
+                        Err(error) => SyncResponse::Rejected(error),
+                    }
+                }
+            };
+            if let Ok(bytes) = serde_json::to_vec(&response) {
+                let _ = write_frame(&mut stream.send, &bytes).await;
+            }
+        });
+    }
+    Ok(())
+}
+
+/// Sends one request over an already authenticated QUIC peer connection.
+pub async fn request_sync(
+    peer: &AuthenticatedPeer,
+    request: SyncRequest,
+) -> Result<SyncResponse, TransportError> {
+    let bytes = serde_json::to_vec(&request)
+        .map_err(|e| TransportError::Tls(format!("sync request encoding: {e}")))?;
+    if bytes.len() > MAX_FRAME_BYTES {
+        return Err(TransportError::FrameTooLarge(bytes.len()));
+    }
+    let (mut send, mut recv) = peer.connection.open_bi().await
+        .map_err(|e| TransportError::Connection(e.to_string()))?;
+    write_frame(&mut send, &bytes).await?;
+    let response = read_frame(&mut recv).await?;
+    serde_json::from_slice(&response)
+        .map_err(|_| TransportError::InvalidFrame)
+}
