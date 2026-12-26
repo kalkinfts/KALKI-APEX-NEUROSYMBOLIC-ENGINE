@@ -665,6 +665,9 @@ fn keyed_snapshot_authentication_rejects_wrong_key_and_tampering() {
         wal.recover().unwrap();
         wal.append(3, b"authenticated-record").unwrap();
         wal.checkpoint_and_compact(b"authenticated-state").unwrap();
+        // Leave a post-checkpoint WAL record so failed snapshot authentication
+        // can be shown not to mutate or truncate the durable tail.
+        wal.append(3, b"post-checkpoint-record").unwrap();
     }
 
     // A keyed snapshot must never be accepted by the legacy unkeyed opener.
@@ -677,12 +680,17 @@ fn keyed_snapshot_authentication_rejects_wrong_key_and_tampering() {
         Err(WalError::SnapshotAuth)
     ));
 
-    let mut bytes = std::fs::read(dir.path().join("state.snapshot.json")).unwrap();
-    let last = bytes.len() - 1;
-    bytes[last] ^= 0x01;
-    std::fs::write(dir.path().join("state.snapshot.json"), bytes).unwrap();
+    let snapshot_path = dir.path().join("state.snapshot.json");
+    let mut snapshot: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&snapshot_path).unwrap()).unwrap();
+    snapshot["state"][0] = serde_json::json!(0xFF);
+    std::fs::write(&snapshot_path, serde_json::to_vec(&snapshot).unwrap()).unwrap();
+
+    let wal_path = dir.path().join("wal_part_03.log");
+    let wal_len_before = std::fs::metadata(&wal_path).unwrap().len();
     assert!(matches!(
         PartitionedWal::open_authenticated(dir.path(), key),
         Err(WalError::SnapshotAuth)
     ));
+    assert_eq!(std::fs::metadata(&wal_path).unwrap().len(), wal_len_before);
 }
