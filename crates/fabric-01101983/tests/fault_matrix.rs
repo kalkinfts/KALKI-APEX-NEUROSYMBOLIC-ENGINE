@@ -1,0 +1,329 @@
+use base64::{engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD}, Engine as _};
+use fabric_01101983::{
+    oidc::{ArtifactAttestationRequest, OidcError, OidcPolicy, OidcVerifier},
+    transport::{
+        authenticate_outgoing, client_endpoint, request_sync, run_peer_server,
+        server_endpoint, validate_frame_size, SyncRequest, SyncResponse, SyncService,
+        TlsIdentity, TransportError,
+    },
+    MAX_FRAME_BYTES, PROTOCOL_DOMAIN,
+};
+
+fn verifier() -> OidcVerifier {
+    OidcVerifier::new(OidcPolicy {
+        issuer: "https://token.actions.githubusercontent.com".into(),
+        audience: "fabric-01101983".into(),
+        jwks_url: "https://token.actions.githubusercontent.com/.well-known/jwks".into(),
+        allowed_repository: "kalkinfts/KALKI-APEX-NEUROSYMBOLIC-ENGINE".into(),
+        allowed_workflow_ref: "kalkinfts/KALKI-APEX-NEUROSYMBOLIC-ENGINE/.github/workflows/fault-matrix.yml@refs/heads/main".into(),
+    })
+}
+
+#[tokio::test]
+async fn oversized_artifact_is_rejected_before_jwks_network_access() {
+    let request = ArtifactAttestationRequest {
+        id_token: "not-a-jwt".into(),
+        artifact_base64: STANDARD.encode(vec![0u8; MAX_FRAME_BYTES + 1]),
+    };
+    let error = verifier().verify_artifact(request).await.unwrap_err();
+    assert!(matches!(error, OidcError::ArtifactTooLarge));
+}
+
+#[tokio::test]
+async fn non_rs256_token_is_rejected_before_jwks_network_access() {
+    let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256","typ":"JWT","kid":"test"}"#);
+    let claims = URL_SAFE_NO_PAD.encode(br#"{"iss":"https://token.actions.githubusercontent.com"}"#);
+    let request = ArtifactAttestationRequest {
+        id_token: format!("{header}.{claims}.AA"),
+        artifact_base64: STANDARD.encode(b"artifact"),
+    };
+    let error = verifier().verify_artifact(request).await.unwrap_err();
+    assert!(matches!(error, OidcError::JwtHeader));
+}
+
+#[test]
+fn frame_length_is_bounded_before_allocation() {
+    assert!(validate_frame_size(MAX_FRAME_BYTES).is_ok());
+    assert!(matches!(
+        validate_frame_size(MAX_FRAME_BYTES + 1),
+        Err(TransportError::FrameTooLarge(_))
+    ));
+}
+
+#[test]
+fn transport_domain_is_the_exact_protocol_alpn() {
+    assert_eq!(PROTOCOL_DOMAIN.as_bytes(), b"01101983");
+}
+
+
+use async_trait::async_trait;
+use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyPair};
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeSet, net::SocketAddr, sync::Arc};
+
+struct TestSyncService;
+
+#[async_trait]
+impl SyncService for TestSyncService {
+    async fn build_sync_summary(&self) -> Result<Vec<u8>, String> {
+        Ok(b"deterministic-summary".to_vec())
+    }
+
+    async fn ingest_envelope_batch(&self, batch: &[u8]) -> Result<Vec<u8>, String> {
+        Ok(Sha256::digest(batch).to_vec())
+    }
+}
+
+fn test_identity(
+    dir: &std::path::Path,
+    name: &str,
+    ca_cert: &rcgen::Certificate,
+    ca_key: &KeyPair,
+) -> (TlsIdentity, [u8; 32]) {
+    let mut params = CertificateParams::new(vec!["localhost".to_string()]).unwrap();
+    params.distinguished_name.push(DnType::CommonName, name);
+    let key = KeyPair::generate().unwrap();
+    let cert = params.signed_by(&key, ca_cert, ca_key).unwrap();
+    let cert_path = dir.join(format!("{name}.chain.pem"));
+    let key_path = dir.join(format!("{name}.key.pem"));
+    let ca_path = dir.join("root-ca.pem");
+    std::fs::write(&cert_path, format!("{}\n{}", cert.pem(), ca_cert.pem())).unwrap();
+    std::fs::write(&key_path, key.serialize_pem()).unwrap();
+    std::fs::write(&ca_path, ca_cert.pem()).unwrap();
+    let fingerprint = Sha256::digest(cert.der().as_ref()).into();
+    (
+        TlsIdentity {
+            certificate_chain_pem: cert_path,
+            private_key_pem: key_path,
+            trusted_ca_pem: ca_path,
+        },
+        fingerprint,
+    )
+}
+
+#[tokio::test]
+async fn quic_tls13_mtls_alpn_and_peer_pin_are_enforced() {
+    let dir = tempfile::tempdir().unwrap();
+    let ca_key = KeyPair::generate().unwrap();
+    let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let ca_cert = ca_params.self_signed(&ca_key).unwrap();
+
+    let (server_identity, server_fingerprint) =
+        test_identity(dir.path(), "fabric-server", &ca_cert, &ca_key);
+    let (client_identity, client_fingerprint) =
+        test_identity(dir.path(), "fabric-client", &ca_cert, &ca_key);
+
+    let mut authorized_clients = BTreeSet::new();
+    authorized_clients.insert(client_fingerprint);
+    let (server, allowed_clients) = server_endpoint(
+        "127.0.0.1:0".parse::<SocketAddr>().unwrap(),
+        &server_identity,
+        authorized_clients,
+    ).unwrap();
+    let server_addr = server.local_addr().unwrap();
+
+    let server_task = tokio::spawn(run_peer_server(
+        server,
+        allowed_clients,
+        Arc::new(TestSyncService),
+    ));
+
+    let client = client_endpoint(
+        "127.0.0.1:0".parse::<SocketAddr>().unwrap(),
+        &client_identity,
+    ).unwrap();
+    let mut authorized_servers = BTreeSet::new();
+    authorized_servers.insert(server_fingerprint);
+    let peer = authenticate_outgoing(
+        &client,
+        server_addr,
+        "localhost",
+        &authorized_servers,
+    ).await.unwrap();
+
+    let response = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        request_sync(&peer, SyncRequest::Summary),
+    ).await.unwrap().unwrap();
+    assert!(matches!(
+        response,
+        SyncResponse::Summary(ref bytes) if bytes == b"deterministic-summary"
+    ));
+
+    peer.connection.close(0u32.into(), b"test complete");
+    client.close(0u32.into(), b"test complete");
+    server_task.abort();
+}
+
+
+use fabric_01101983::wal::{PartitionedWal, WalError};
+use std::io::{Seek, SeekFrom, Write};
+
+#[test]
+fn wal_snapshot_watermarks_replay_only_post_checkpoint_records_and_truncate_torn_tail() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut wal = PartitionedWal::open(dir.path()).unwrap();
+    assert!(matches!(wal.append(0, b"must-recover-first"), Err(WalError::RecoveryRequired)));
+    wal.recover().unwrap();
+
+    assert_eq!(wal.append(0, b"record-one").unwrap(), 1);
+    wal.checkpoint_and_compact(b"snapshot-v1").unwrap();
+    assert_eq!(wal.append(0, b"record-two").unwrap(), 2);
+    assert_eq!(wal.append(0, b"record-three").unwrap(), 3);
+
+    let log_path = dir.path().join("wal_part_00.log");
+    let clean_len = std::fs::metadata(&log_path).unwrap().len();
+    {
+        let mut file = std::fs::OpenOptions::new().append(true).open(&log_path).unwrap();
+        file.write_all(&[0xAA, 0xBB, 0xCC, 0xDD, 0xEE]).unwrap();
+        file.sync_all().unwrap();
+    }
+
+    let mut reopened = PartitionedWal::open(dir.path()).unwrap();
+    let recovered = reopened.recover().unwrap();
+    assert_eq!(recovered.snapshot_state.as_deref(), Some(&b"snapshot-v1"[..]));
+    assert_eq!(recovered.replay_records.len(), 2);
+    assert_eq!(recovered.replay_records[0].offset, 2);
+    assert_eq!(recovered.replay_records[0].payload, b"record-two");
+    assert_eq!(recovered.replay_records[1].offset, 3);
+    assert_eq!(recovered.replay_records[1].payload, b"record-three");
+    assert_eq!(std::fs::metadata(&log_path).unwrap().len(), clean_len);
+}
+
+#[test]
+fn wal_complete_crc_corruption_halts_recovery_instead_of_truncating() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut wal = PartitionedWal::open(dir.path()).unwrap();
+    wal.recover().unwrap();
+    wal.append(4, b"first-complete-record").unwrap();
+    wal.append(4, b"second-complete-record").unwrap();
+
+    let log_path = dir.path().join("wal_part_04.log");
+    {
+        let mut file = std::fs::OpenOptions::new().read(true).write(true).open(&log_path).unwrap();
+        file.seek(SeekFrom::Start(16)).unwrap();
+        file.write_all(&[0xFF]).unwrap();
+        file.sync_all().unwrap();
+    }
+
+    let mut reopened = PartitionedWal::open(dir.path()).unwrap();
+    let error = reopened.recover().unwrap_err();
+    assert!(matches!(error, WalError::Corruption { partition: 4, offset: 0 }));
+}
+
+
+#[tokio::test]
+async fn valid_rs256_jwks_token_returns_identity_and_computed_artifact_digest() {
+    use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
+    use rand::thread_rng;
+    use rsa::{
+        pkcs8::{EncodePrivateKey, LineEnding},
+        traits::PublicKeyParts,
+        RsaPrivateKey,
+    };
+    use serde_json::{json, Value};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let private_key = RsaPrivateKey::new(&mut thread_rng(), 2048).unwrap();
+    let private_pem = private_key.to_pkcs8_pem(LineEnding::LF).unwrap();
+    let modulus = URL_SAFE_NO_PAD.encode(private_key.n().to_bytes_be());
+    let exponent = URL_SAFE_NO_PAD.encode(private_key.e().to_bytes_be());
+    let jwks: Value = json!({
+        "keys": [{
+            "kty": "RSA",
+            "kid": "fabric-test-key",
+            "use": "sig",
+            "alg": "RS256",
+            "n": modulus,
+            "e": exponent
+        }]
+    });
+
+    let jwks_app = axum::Router::new().route(
+        "/jwks",
+        axum::routing::get(move || {
+            let body = jwks.clone();
+            async move { axum::Json(body) }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let jwks_task = tokio::spawn(async move {
+        axum::serve(listener, jwks_app).await.unwrap();
+    });
+
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as usize;
+    let claims = fabric_01101983::oidc::GithubClaims {
+        iss: "https://token.actions.githubusercontent.com".into(),
+        aud: "fabric-01101983".into(),
+        sub: "repo:kalkinfts/KALKI-APEX-NEUROSYMBOLIC-ENGINE:ref:refs/heads/main".into(),
+        exp: now + 600,
+        nbf: Some(now.saturating_sub(5)),
+        repository: "kalkinfts/KALKI-APEX-NEUROSYMBOLIC-ENGINE".into(),
+        workflow_ref: "kalkinfts/KALKI-APEX-NEUROSYMBOLIC-ENGINE/.github/workflows/fault-matrix.yml@refs/heads/main".into(),
+        sha: "0123456789abcdef".into(),
+    };
+    let mut header = Header::new(Algorithm::RS256);
+    header.kid = Some("fabric-test-key".into());
+    let token = encode(
+        &header,
+        &claims,
+        &EncodingKey::from_rsa_pem(private_pem.as_bytes()).unwrap(),
+    ).unwrap();
+
+    let verifier = OidcVerifier::new(OidcPolicy {
+        issuer: claims.iss.clone(),
+        audience: claims.aud.clone(),
+        jwks_url: format!("http://{address}/jwks"),
+        allowed_repository: claims.repository.clone(),
+        allowed_workflow_ref: claims.workflow_ref.clone(),
+    });
+    let artifact = b"release-artifact-for-01101983";
+    let receipt = verifier.verify_artifact(ArtifactAttestationRequest {
+        id_token: token,
+        artifact_base64: STANDARD.encode(artifact),
+    }).await.unwrap();
+
+    assert_eq!(receipt.repository, claims.repository);
+    assert_eq!(receipt.commit_sha, claims.sha);
+    assert_eq!(receipt.artifact_sha256, hex::encode(Sha256::digest(artifact)));
+    assert_eq!(receipt.artifact_bytes, artifact.len());
+    jwks_task.abort();
+}
+
+
+#[tokio::test]
+async fn quic_sync_batch_is_durably_staged_in_wal_without_claiming_admission() {
+    use fabric_01101983::sync::{EnvelopeSyncBatch, WalSyncService};
+    use fabric_01101983::transport::SyncService;
+    use fabric_01101983::wal::PartitionedWal;
+    use std::sync::Arc;
+    use tokio::sync::Mutex;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut wal = PartitionedWal::open(dir.path()).unwrap();
+    wal.recover().unwrap();
+    let shared_wal = Arc::new(Mutex::new(wal));
+    let service = WalSyncService::new(Arc::clone(&shared_wal));
+
+    let batch = EnvelopeSyncBatch {
+        envelopes: vec![STANDARD.encode(b"serialized-signed-envelope-candidate")],
+    };
+    let encoded_batch = serde_json::to_vec(&batch).unwrap();
+    let ack = service.ingest_envelope_batch(&encoded_batch).await.unwrap();
+    let receipt: serde_json::Value = serde_json::from_slice(&ack).unwrap();
+
+    assert_eq!(receipt["status"], "durably_staged_unverified");
+    assert_eq!(receipt["envelope_count"], 1);
+    assert_eq!(receipt["wal_partition"], 15);
+    assert_eq!(shared_wal.lock().await.watermarks()[15], 1);
+
+    drop(service);
+    drop(shared_wal);
+    let mut reopened = PartitionedWal::open(dir.path()).unwrap();
+    let recovery = reopened.recover().unwrap();
+    assert_eq!(recovery.replay_records.len(), 1);
+    assert_eq!(recovery.replay_records[0].partition, 15);
+    assert_eq!(recovery.replay_records[0].payload, encoded_batch);
+}
