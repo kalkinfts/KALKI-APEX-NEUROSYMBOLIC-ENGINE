@@ -415,7 +415,7 @@ fn governance_epoch_rotation_rejects_tampered_and_duplicate_votes() {
     let next_roster: Vec<GovernanceKey> = next.iter()
         .map(|key| GovernanceKey(key.verifying_key().to_bytes()))
         .collect();
-    let mut state = GovernanceState::new(11, roster, 3).unwrap();
+    let state = GovernanceState::new(11, roster, 3).unwrap();
     let action = GovernanceAction::RotateEpoch {
         next_epoch: 12,
         authorities: next_roster.clone(),
@@ -444,7 +444,6 @@ fn governance_epoch_rotation_rejects_tampered_and_duplicate_votes() {
 #[test]
 fn pcas_checkpoint_covers_all_sixteen_partitions_and_rejects_snapshot_tampering() {
     use fabric_01101983::wal::{PartitionedWal, WalError};
-    use std::io::{Seek, SeekFrom, Write};
 
     let dir = tempfile::tempdir().unwrap();
     {
@@ -470,12 +469,10 @@ fn pcas_checkpoint_covers_all_sixteen_partitions_and_rejects_snapshot_tampering(
     }
 
     let snapshot_path = dir.path().join("state.snapshot.json");
-    {
-        let mut snapshot = std::fs::OpenOptions::new().read(true).write(true).open(&snapshot_path).unwrap();
-        snapshot.seek(SeekFrom::End(-3)).unwrap();
-        snapshot.write_all(b"xxx").unwrap();
-        snapshot.sync_all().unwrap();
-    }
+    let mut snapshot: serde_json::Value = serde_json::from_slice(&std::fs::read(&snapshot_path).unwrap()).unwrap();
+    let first_digest_byte = snapshot["digest"][0].as_u64().unwrap();
+    snapshot["digest"][0] = serde_json::json!((first_digest_byte + 1) % 256);
+    std::fs::write(&snapshot_path, serde_json::to_vec(&snapshot).unwrap()).unwrap();
     assert!(matches!(
         PartitionedWal::open(dir.path()),
         Err(WalError::SnapshotIntegrity)
