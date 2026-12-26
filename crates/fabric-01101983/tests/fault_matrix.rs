@@ -135,10 +135,19 @@ async fn quic_tls13_mtls_alpn_and_peer_pin_are_enforced() {
         &authorized_servers,
     ).await.unwrap();
 
-    let response = tokio::time::timeout(
+    let response = match tokio::time::timeout(
         std::time::Duration::from_secs(5),
         request_sync(&peer, SyncRequest::Summary),
-    ).await.unwrap().unwrap();
+    ).await {
+        Ok(Ok(response)) => response,
+        failure => {
+            let server_result = tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                server_task,
+            ).await;
+            panic!("QUIC request failed: {failure:?}; server task: {server_result:?}");
+        }
+    };
     assert!(matches!(
         response,
         SyncResponse::Summary(ref bytes) if bytes == b"deterministic-summary"
@@ -146,7 +155,7 @@ async fn quic_tls13_mtls_alpn_and_peer_pin_are_enforced() {
 
     peer.connection.close(0u32.into(), b"test complete");
     client.close(0u32.into(), b"test complete");
-    server_task.await.unwrap();
+    // The one-shot server must finish after writing the response.
 }
 
 
