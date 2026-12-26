@@ -39,11 +39,19 @@ pub struct ArtifactAttestationRequest {
 pub struct WorkflowIdentityReceipt {
     #[serde(skip)]
     pub(crate) oidc_verified: (),
-    pub repository: String,
-    pub workflow_ref: String,
-    pub commit_sha: String,
-    pub artifact_sha256: String,
-    pub artifact_bytes: usize,
+    pub(crate) repository: String,
+    pub(crate) workflow_ref: String,
+    pub(crate) commit_sha: String,
+    pub(crate) artifact_sha256: String,
+    pub(crate) artifact_bytes: usize,
+}
+
+impl WorkflowIdentityReceipt {
+    pub fn repository(&self) -> &str { &self.repository }
+    pub fn workflow_ref(&self) -> &str { &self.workflow_ref }
+    pub fn commit_sha(&self) -> &str { &self.commit_sha }
+    pub fn artifact_sha256(&self) -> &str { &self.artifact_sha256 }
+    pub fn artifact_bytes(&self) -> usize { self.artifact_bytes }
 }
 
 #[derive(Debug, Error)]
