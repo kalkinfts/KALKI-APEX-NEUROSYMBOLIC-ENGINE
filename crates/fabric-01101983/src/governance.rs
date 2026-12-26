@@ -121,7 +121,7 @@ pub enum GovernanceError {
     Wal(#[from] WalError),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GovernanceState {
     pub epoch: u64,
     pub authorities: BTreeSet<PubKeyBytes>,
@@ -144,6 +144,26 @@ impl GovernanceState {
             quarantined: BTreeSet::new(),
             next_sequence: 1,
         })
+    }
+
+    /// Serialize the full governance state for inclusion in a PCAS snapshot.
+    pub fn snapshot_bytes(&self) -> Result<Vec<u8>, GovernanceError> {
+        serde_json::to_vec(self).map_err(|e| GovernanceError::Codec(e.to_string()))
+    }
+
+    /// Restore a governance state from the application snapshot bytes after the
+    /// WAL has verified the outer PCAS digest and offset watermarks.
+    pub fn from_snapshot(bytes: &[u8]) -> Result<Self, GovernanceError> {
+        let state: Self = serde_json::from_slice(bytes)
+            .map_err(|e| GovernanceError::Codec(e.to_string()))?;
+        validate_threshold(state.authorities.len(), state.threshold)?;
+        if state.next_sequence == 0
+            || !state.quarantined.is_subset(&state.authorities)
+            || state.authorities.iter().any(|key| key.verifying_key().is_err())
+        {
+            return Err(GovernanceError::InvalidAction("invalid governance snapshot state".into()));
+        }
+        Ok(state)
     }
 
     pub fn active_authorities(&self) -> BTreeSet<PubKeyBytes> {
