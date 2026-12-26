@@ -42,7 +42,7 @@ pub struct EnvelopeIndexEntry {
     pub wal_offset: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FabricStateSnapshot {
     pub schema_version: u32,
     pub governance: GovernanceState,
