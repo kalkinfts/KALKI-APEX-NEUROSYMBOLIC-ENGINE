@@ -60,7 +60,6 @@ use async_trait::async_trait;
 use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyPair};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, net::SocketAddr, sync::Arc};
-use tokio::io::AsyncWriteExt;
 
 struct TestSyncService;
 
@@ -88,7 +87,7 @@ fn test_identity(
     let cert_path = dir.join(format!("{name}.chain.pem"));
     let key_path = dir.join(format!("{name}.key.pem"));
     let ca_path = dir.join("root-ca.pem");
-    std::fs::write(&cert_path, format!("{}\\n{}", cert.pem(), ca_cert.pem())).unwrap();
+    std::fs::write(&cert_path, format!("{}\n{}", cert.pem(), ca_cert.pem())).unwrap();
     std::fs::write(&key_path, key.serialize_pem()).unwrap();
     std::fs::write(&ca_path, ca_cert.pem()).unwrap();
     let fingerprint = Sha256::digest(cert.der().as_ref()).into();
