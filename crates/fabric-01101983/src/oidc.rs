@@ -1,11 +1,12 @@
 use crate::MAX_FRAME_BYTES;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
-use reqwest::Client;
+use reqwest::{header::{CACHE_CONTROL, ETAG, IF_NONE_MATCH}, Client};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{sync::Arc, time::Duration};
+use std::{sync::Arc, time::{Duration, Instant}};
 use thiserror::Error;
+use tokio::sync::Mutex;
 
 #[derive(Debug, Clone)]
 pub struct OidcPolicy {
@@ -31,8 +32,6 @@ pub struct GithubClaims {
 #[derive(Debug, Clone, Deserialize)]
 pub struct ArtifactAttestationRequest {
     pub id_token: String,
-    /// Base64-encoded artifact bytes. The digest is computed locally; a caller-
-    /// supplied digest is never accepted as proof of artifact contents.
     pub artifact_base64: String,
 }
 
@@ -61,28 +60,105 @@ pub enum OidcError {
     ArtifactEncoding,
 }
 
+struct CachedJwks {
+    keys: Arc<jsonwebtoken::jwk::JwkSet>,
+    expires_at: Instant,
+    etag: Option<String>,
+}
+
 #[derive(Clone)]
 pub struct OidcVerifier {
     policy: Arc<OidcPolicy>,
     client: Client,
+    cache: Arc<Mutex<Option<CachedJwks>>>,
 }
 
 impl OidcVerifier {
     pub fn new(policy: OidcPolicy) -> Self {
         Self {
             policy: Arc::new(policy),
-            client: Client::new(),
+            client: Client::builder()
+                .connect_timeout(Duration::from_secs(3))
+                .timeout(Duration::from_secs(5))
+                .build()
+                .expect("static reqwest client configuration is valid"),
+            cache: Arc::new(Mutex::new(None)),
         }
     }
 
-    /// Fetches the issuer's current JWKS and verifies an RS256-signed GitHub
-    /// Actions identity token. A valid token proves workflow identity only.
+    fn cache_ttl(headers: &reqwest::header::HeaderMap) -> Duration {
+        let max_age = headers.get(CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split(',').map(str::trim)
+                .find_map(|directive| directive.strip_prefix("max-age="))
+                .and_then(|value| value.parse::<u64>().ok()))
+            .unwrap_or(300)
+            .clamp(30, 3600);
+        Duration::from_secs(max_age)
+    }
+
+    /// Single-flight JWKS refresh. Fresh keys are reused; expired keys are
+    /// conditionally revalidated with ETag. Unknown kid forces a refresh.
+    /// Stale keys are never used after a failed refresh.
+    async fn jwks_for(&self, kid: &str) -> Result<Arc<jsonwebtoken::jwk::JwkSet>, OidcError> {
+        let mut cache = self.cache.lock().await;
+        if let Some(current) = cache.as_ref() {
+            if Instant::now() < current.expires_at && current.keys.find(kid).is_some() {
+                return Ok(Arc::clone(&current.keys));
+            }
+        }
+
+        let old = cache.as_ref();
+        let mut request = self.client.get(&self.policy.jwks_url);
+        if let Some(etag) = old.and_then(|entry| entry.etag.as_ref()) {
+            request = request.header(IF_NONE_MATCH, etag);
+        }
+        let response = request.send().await
+            .map_err(|e| OidcError::JwksFetch(e.to_string()))?;
+
+        if response.status() == reqwest::StatusCode::NOT_MODIFIED {
+            let ttl = Self::cache_ttl(response.headers());
+            let current = cache.as_mut().ok_or_else(|| OidcError::JwksFetch(
+                "issuer returned 304 without a cached JWKS".into()
+            ))?;
+            current.expires_at = Instant::now() + ttl;
+            if current.keys.find(kid).is_some() {
+                return Ok(Arc::clone(&current.keys));
+            }
+            return Err(OidcError::JwtHeader);
+        }
+
+        let response = response.error_for_status()
+            .map_err(|e| OidcError::JwksFetch(e.to_string()))?;
+        let ttl = Self::cache_ttl(response.headers());
+        let etag = response.headers().get(ETAG)
+            .and_then(|v| v.to_str().ok()).map(str::to_owned);
+        let keys: jsonwebtoken::jwk::JwkSet = response.json().await
+            .map_err(|e| OidcError::JwksFetch(e.to_string()))?;
+        if keys.find(kid).is_none() {
+            *cache = Some(CachedJwks {
+                keys: Arc::new(keys),
+                expires_at: Instant::now() + ttl,
+                etag,
+            });
+            return Err(OidcError::JwtHeader);
+        }
+        let keys = Arc::new(keys);
+        *cache = Some(CachedJwks {
+            keys: Arc::clone(&keys),
+            expires_at: Instant::now() + ttl,
+            etag,
+        });
+        Ok(keys)
+    }
+
+    /// Authenticates GitHub workflow identity and computes an artifact digest.
+    /// This receipt is not a signed CI build-provenance attestation.
     pub async fn verify_artifact(
         &self,
         request: ArtifactAttestationRequest,
     ) -> Result<WorkflowIdentityReceipt, OidcError> {
-        let artifact = STANDARD
-            .decode(request.artifact_base64.as_bytes())
+        let artifact = STANDARD.decode(request.artifact_base64.as_bytes())
             .map_err(|_| OidcError::ArtifactEncoding)?;
         if artifact.len() > MAX_FRAME_BYTES {
             return Err(OidcError::ArtifactTooLarge);
@@ -93,20 +169,7 @@ impl OidcVerifier {
             return Err(OidcError::JwtHeader);
         }
         let kid = header.kid.as_deref().ok_or(OidcError::JwtHeader)?;
-
-        let jwks: jsonwebtoken::jwk::JwkSet = self
-            .client
-            .get(&self.policy.jwks_url)
-            .timeout(Duration::from_secs(5))
-            .send()
-            .await
-            .map_err(|e| OidcError::JwksFetch(e.to_string()))?
-            .error_for_status()
-            .map_err(|e| OidcError::JwksFetch(e.to_string()))?
-            .json()
-            .await
-            .map_err(|e| OidcError::JwksFetch(e.to_string()))?;
-
+        let jwks = self.jwks_for(kid).await?;
         let jwk = jwks.find(kid).ok_or(OidcError::JwtHeader)?;
         let key = DecodingKey::from_jwk(jwk).map_err(|e| OidcError::Jwt(e.to_string()))?;
         let mut validation = Validation::new(Algorithm::RS256);
@@ -116,15 +179,16 @@ impl OidcVerifier {
         validation.validate_nbf = true;
 
         let claims = decode::<GithubClaims>(&request.id_token, &key, &validation)
-            .map_err(|e| OidcError::Jwt(e.to_string()))?
-            .claims;
+            .map_err(|e| OidcError::Jwt(e.to_string()))?.claims;
 
+        let expected_subject_prefix = format!("repo:{}:", self.policy.allowed_repository);
         if claims.iss != self.policy.issuer
             || claims.aud != self.policy.audience
             || claims.repository != self.policy.allowed_repository
-            || !claims.sub.starts_with(&format!("repo:{}:", claims.repository))
+            || !claims.sub.starts_with(&expected_subject_prefix)
             || claims.workflow_ref != self.policy.allowed_workflow_ref
             || claims.sha.is_empty()
+            || claims.sha.len() > 64
         {
             return Err(OidcError::PolicyDenied);
         }
