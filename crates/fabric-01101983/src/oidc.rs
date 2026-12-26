@@ -87,13 +87,20 @@ impl OidcVerifier {
     }
 
     fn cache_ttl(headers: &reqwest::header::HeaderMap) -> Duration {
-        let max_age = headers.get(CACHE_CONTROL)
-            .and_then(|v| v.to_str().ok())
+        let cache_control = headers.get(CACHE_CONTROL).and_then(|v| v.to_str().ok());
+        if cache_control.is_some_and(|value| {
+            value.split(',').map(str::trim)
+                .any(|directive| directive.eq_ignore_ascii_case("no-store")
+                    || directive.eq_ignore_ascii_case("no-cache"))
+        }) {
+            return Duration::ZERO;
+        }
+        let max_age = cache_control
             .and_then(|v| v.split(',').map(str::trim)
                 .find_map(|directive| directive.strip_prefix("max-age="))
                 .and_then(|value| value.parse::<u64>().ok()))
             .unwrap_or(300)
-            .clamp(30, 3600);
+            .min(3600);
         Duration::from_secs(max_age)
     }
 
