@@ -5,6 +5,7 @@ pub mod ingress;
 pub mod mesh;
 pub mod oidc;
 pub mod signer;
+pub mod snapshot;
 pub mod sync;
 pub mod transport;
 pub mod wal;
