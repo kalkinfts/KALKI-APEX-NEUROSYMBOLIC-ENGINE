@@ -10,7 +10,12 @@ fn required(name: &str) -> Result<String, Box<dyn Error>> {
     env::var(name).map_err(|_| format!("required environment variable {name} is missing").into())
 }
 
-fn key32(value: &str) -> Result<[u8; 32], Box<dyn Error>> {\n    let bytes = hex::decode(value)?;\n    Ok(bytes.try_into().map_err(|_| "FABRIC_SNAPSHOT_MAC_KEY_HEX must encode exactly 32 bytes")?)\n}\n\nfn fingerprint_set(value: &str) -> Result<BTreeSet<[u8; 32]>, Box<dyn Error>> {
+fn key32(value: &str) -> Result<[u8; 32], Box<dyn Error>> {
+    let bytes = hex::decode(value)?;
+    Ok(bytes.try_into().map_err(|_| "FABRIC_SNAPSHOT_MAC_KEY_HEX must encode exactly 32 bytes")?)
+}
+
+fn fingerprint_set(value: &str) -> Result<BTreeSet<[u8; 32]>, Box<dyn Error>> {
     let mut pins = BTreeSet::new();
     for item in value.split(';').map(str::trim).filter(|s| !s.is_empty()) {
         let bytes = hex::decode(item)?;
