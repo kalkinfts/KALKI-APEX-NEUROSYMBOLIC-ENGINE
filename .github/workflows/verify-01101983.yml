@@ -1,0 +1,38 @@
+name: Verify 01101983
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+    paths:
+      - "crates/fabric-01101983/**"
+      - ".github/workflows/verify-01101983.yml"
+permissions:
+  contents: read
+concurrency:
+  group: verify-01101983-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  rust-fault-matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/fabric-01101983 -> target
+      - name: Resolve isolated crate lockfile
+        run: |
+          if [ ! -f crates/fabric-01101983/Cargo.lock ]; then
+            cargo generate-lockfile --manifest-path crates/fabric-01101983/Cargo.toml
+          fi
+      - name: Format check
+        run: cargo fmt --manifest-path crates/fabric-01101983/Cargo.toml -- --check
+      - name: Compile and run deterministic fault tests
+        run: cargo test --manifest-path crates/fabric-01101983/Cargo.toml --all-targets --locked
+      - name: Strict Clippy
+        run: cargo clippy --manifest-path crates/fabric-01101983/Cargo.toml --all-targets --locked -- -D warnings
+      - name: Execute deterministic runtime self-check
+        run: cargo run --manifest-path crates/fabric-01101983/Cargo.toml --bin verify-01101983 --locked -- --self-test
