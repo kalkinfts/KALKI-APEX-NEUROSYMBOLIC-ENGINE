@@ -36,7 +36,7 @@ async fn ingest_attestation(
         .await
         .map(Json)
         .map_err(|error| {
-            let status = match error {
+            let status = match &error {
                 crate::oidc::OidcError::ArtifactTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
                 crate::oidc::OidcError::JwksFetch(_) => StatusCode::BAD_GATEWAY,
                 _ => StatusCode::UNAUTHORIZED,
