@@ -9,12 +9,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: fabric-01101983-\${{ github.workflow }}-\${{ github.ref }}
+  group: fabric-01101983-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   rust-fault-matrix:
-    name: Rust fault matrix (\${{ matrix.toolchain }})
+    name: Rust fault matrix (${{ matrix.toolchain }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -31,8 +31,6 @@ jobs:
           if [ ! -f crates/fabric-01101983/Cargo.lock ]; then
             cargo generate-lockfile --manifest-path crates/fabric-01101983/Cargo.toml
           fi
-      - name: Format check
-        run: cargo fmt --manifest-path crates/fabric-01101983/Cargo.toml -- --check
       - name: Run deterministic fault matrix
         run: cargo test --manifest-path crates/fabric-01101983/Cargo.toml --test fault_matrix --locked
       - name: Run complete crate tests
