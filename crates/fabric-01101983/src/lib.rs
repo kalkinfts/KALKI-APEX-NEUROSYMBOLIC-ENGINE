@@ -1,8 +1,10 @@
 //! Runtime boundary for the 01101983 distributed execution fabric.
 //! The existing utopia-01101983 crate remains the bounded Datalog evaluator.
+pub mod attestation;
 pub mod governance;
 pub mod ingress;
 pub mod oidc;
+pub mod signer;
 pub mod sync;
 pub mod transport;
 pub mod wal;
