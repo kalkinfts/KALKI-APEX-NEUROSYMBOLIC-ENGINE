@@ -52,9 +52,16 @@ pub fn server_endpoint(
     let certs = load_certificates(&identity.certificate_chain_pem)?;
     let key = load_private_key(&identity.private_key_pem)?;
     let roots = load_roots(&identity.trusted_ca_pem)?;
-    let verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(roots))
-        .build().map_err(|e| TransportError::Tls(e.to_string()))?;
-    let mut tls = rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+        Arc::new(roots),
+        Arc::clone(&provider),
+    )
+    .build()
+    .map_err(|e| TransportError::Tls(e.to_string()))?;
+    let mut tls = rustls::ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|e| TransportError::Tls(e.to_string()))?
         .with_client_cert_verifier(verifier)
         .with_single_cert(certs, key).map_err(|e| TransportError::Tls(e.to_string()))?;
     tls.alpn_protocols = vec![PROTOCOL_DOMAIN.as_bytes().to_vec()];
@@ -70,7 +77,10 @@ pub fn client_endpoint(bind: SocketAddr, identity: &TlsIdentity) -> Result<Endpo
     let certs = load_certificates(&identity.certificate_chain_pem)?;
     let key = load_private_key(&identity.private_key_pem)?;
     let roots = load_roots(&identity.trusted_ca_pem)?;
-    let mut tls = rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|e| TransportError::Tls(e.to_string()))?
         .with_root_certificates(roots)
         .with_client_auth_cert(certs, key).map_err(|e| TransportError::Tls(e.to_string()))?;
     tls.alpn_protocols = vec![PROTOCOL_DOMAIN.as_bytes().to_vec()];
@@ -152,7 +162,7 @@ pub async fn write_frame(send: &mut SendStream, frame: &[u8]) -> Result<(), Tran
     validate_frame_size(frame.len())?;
     let len = u32::try_from(frame.len()).map_err(|_| TransportError::FrameTooLarge(frame.len()))?;
     send.write_u32(len).await.map_err(|e| TransportError::Connection(e.to_string()))?;
-    send.write_all(frame).await?;
+    send.write_all(frame).await.map_err(|e| TransportError::Connection(e.to_string()))?;
     send.finish().map_err(|e| TransportError::Connection(e.to_string()))?;
     Ok(())
 }
