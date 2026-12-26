@@ -16,6 +16,8 @@ pub enum WalError {
     Io(#[from] std::io::Error),
     #[error("snapshot encoding or decoding failed: {0}")]
     Snapshot(String),
+    #[error("snapshot exceeds the configured size limit")]
+    SnapshotTooLarge,
     #[error("partition index {0} is outside 0..16")]
     InvalidPartition(usize),
     #[error("WAL frame in partition {partition} exceeds the maximum: {len}")]
@@ -109,6 +111,7 @@ impl PartitionedWal {
             len: payload.len(),
         })?;
         let checksum = checksum(offset, len, payload);
+        self.recovered = false;
         let mut file = OpenOptions::new()
             .create(true)
             .append(true)
@@ -120,6 +123,7 @@ impl PartitionedWal {
         file.write_all(payload)?;
         file.sync_data()?;
         self.current_offsets[partition] = offset;
+        self.recovered = true;
         Ok(offset)
     }
 
@@ -128,6 +132,7 @@ impl PartitionedWal {
     /// truncate, recovery skips all records covered by the snapshot.
     pub fn checkpoint_and_compact(&mut self, state: &[u8]) -> Result<(), WalError> {
         if !self.recovered { return Err(WalError::RecoveryRequired); }
+        if state.len() > MAX_FRAME_BYTES { return Err(WalError::SnapshotTooLarge); }
         let snapshot = SnapshotFile {
             state: state.to_vec(),
             applied_offsets: self.current_offsets,
@@ -206,7 +211,9 @@ impl PartitionedWal {
                 }
 
                 if offset > self.base_offsets[partition] {
-                    let expected = self.current_offsets[partition] + 1;
+                    let expected = self.current_offsets[partition].checked_add(1).ok_or(
+                        WalError::SequenceGap { partition, expected: u64::MAX, got: offset }
+                    )?;
                     if offset != expected {
                         return Err(WalError::SequenceGap { partition, expected, got: offset });
                     }
