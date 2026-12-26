@@ -7,6 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 use thiserror::Error;
+use sha2::{Digest, Sha256};
 
 const HEADER_BYTES: u64 = 16;
 
@@ -18,6 +19,8 @@ pub enum WalError {
     Snapshot(String),
     #[error("snapshot exceeds the configured size limit")]
     SnapshotTooLarge,
+    #[error("snapshot version or SHA-256 integrity check failed")]
+    SnapshotIntegrity,
     #[error("partition index {0} is outside 0..16")]
     InvalidPartition(usize),
     #[error("WAL frame in partition {partition} exceeds the maximum: {len}")]
@@ -32,8 +35,10 @@ pub enum WalError {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SnapshotFile {
+    version: u32,
     state: Vec<u8>,
     applied_offsets: [u64; PARTITION_COUNT],
+    digest: [u8; 32],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,6 +74,9 @@ impl PartitionedWal {
             let bytes = fs::read(&snapshot_path)?;
             let snapshot: SnapshotFile = serde_json::from_slice(&bytes)
                 .map_err(|e| WalError::Snapshot(e.to_string()))?;
+            if snapshot.version != 1 || snapshot.digest != snapshot_digest(snapshot.version, &snapshot.state, &snapshot.applied_offsets) {
+                return Err(WalError::SnapshotIntegrity);
+            }
             (Some(snapshot.state), snapshot.applied_offsets)
         } else {
             (None, [0; PARTITION_COUNT])
@@ -133,9 +141,14 @@ impl PartitionedWal {
     pub fn checkpoint_and_compact(&mut self, state: &[u8]) -> Result<(), WalError> {
         if !self.recovered { return Err(WalError::RecoveryRequired); }
         if state.len() > MAX_FRAME_BYTES { return Err(WalError::SnapshotTooLarge); }
+        let version = 1;
+        let state_bytes = state.to_vec();
+        let digest = snapshot_digest(version, &state_bytes, &self.current_offsets);
         let snapshot = SnapshotFile {
-            state: state.to_vec(),
+            version,
+            state: state_bytes,
             applied_offsets: self.current_offsets,
+            digest,
         };
         let bytes = serde_json::to_vec(&snapshot)
             .map_err(|e| WalError::Snapshot(e.to_string()))?;
@@ -248,3 +261,4 @@ fn checksum(offset: u64, len: u32, payload: &[u8]) -> u32 {
     crc.update(payload);
     crc.finalize()
 }
+\nfn snapshot_digest(version: u32, state: &[u8], offsets: &[u64; PARTITION_COUNT]) -> [u8; 32] {\n    let mut hash = Sha256::new();\n    hash.update(b"FABRIC-01101983-PCAS-SNAPSHOT-V1");\n    hash.update(version.to_be_bytes());\n    hash.update((state.len() as u64).to_be_bytes());\n    hash.update(state);\n    for offset in offsets { hash.update(offset.to_be_bytes()); }\n    hash.finalize().into()\n}\n
