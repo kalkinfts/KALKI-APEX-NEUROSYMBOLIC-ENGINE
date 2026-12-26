@@ -1,45 +1,38 @@
-# Hardware signing and three-node harness
+# Hardware signing and three-node mesh
 
-## Signer integration
-`signer::Ed25519Signer` is the common boundary for envelope and governor signing.
-`Pkcs11Signer` requires a provider implementation of `Pkcs11Ed25519Session`; the
-implementation must use a non-exportable Ed25519 object and the token's EdDSA mechanism.
-`CloudKmsSigner` requires a provider implementation of `CloudKmsEd25519Client` and
-rejects key versions whose reported algorithm is not exactly `ED25519`. Many managed
-KMS products do not offer Ed25519; RSA/ECDSA keys cannot be substituted into this protocol.
-Both adapters verify the returned signature locally before releasing it.
+## Signing boundary
+The Ed25519 signer contract supports non-exporting PKCS#11 and remote Cloud KMS adapters.
+The runtime does not silently create an ephemeral production key. Until a concrete
+vendor SDK/session adapter is installed, leave FABRIC_SIGNER_BACKEND=disabled; selecting
+pkcs11 or cloud-kms fails startup. Cloud KMS must expose Ed25519; RSA/ECDSA substitution
+is prohibited. Provider credentials and HSM hardware tests remain deployment-specific.
 
-This commit provides provider contracts and tested adapter policy, not a vendor-specific
-PKCS#11 module or cloud KMS REST client. Credentials, session pinning, key rotation,
-provider error mapping and operational HSM tests remain vendor integration work.
+## TPM 2.0 / AMD SEV-SNP
+The runtime strictly parses TPM2 TPMS_ATTEST quote bodies (magic, quote type, nonce,
+clock, PCR selection and digest framing) and AMD SEV-SNP reports through the sev-snp
+ABI parser. Both parsers reject malformed framing. Parsing does not authenticate
+evidence: HardwareQuoteVerifier must validate the TPM AK signature/chain and PCR
+digest, or the SNP ECDSA signature, VCEK/VLEK chain, reported TCB and revocation state.
+The policy additionally binds report_data to the exact domain-separated leaf payload,
+checks nonce/freshness, allowlists measurements and rejects debug mode.
 
-## TPM 2.0 / SEV-SNP
-`attestation::AttestationPolicy` binds vendor-verified quote report_data to a domain-separated
-hash of the exact leaf signing payload, then enforces nonce equality, quote size, freshness,
-measurement allowlisting and debug-mode rejection. Implement `HardwareQuoteVerifier` with
-a TPM2 AK quote verifier or AMD SEV-SNP verifier. For SEV-SNP, that backend must validate
-the report signature and VCEK/VLEK chain, TCB and revocation policy. For TPM2 it must validate
-the AK chain, quote signature, PCR selection/digests and nonce.
-
-No fake verifier is shipped as a production backend. Unit tests use a clearly named fake
-to test policy binding only. Until a vendor verifier is installed and its trust roots and
-measurement allowlist are provisioned, hardware attestation is unavailable and must fail closed.
+## Outbound peer mesh
+Configure FABRIC_PEERS as semicolon-separated address|server_name|sha256_pin entries.
+The scheduler maintains one retry loop per peer, validates CA trust plus the pinned
+leaf certificate, uses ALPN 01101983, polls summaries every five seconds and applies
+capped exponential retry backoff. A summary mismatch is reported, not auto-repaired:
+the present WalSyncService stores received batches in an untrusted quarantine partition.
+No state is admitted or consensus convergence claimed until a signed-envelope verifier,
+causal dependency validator and durable admission path are connected.
 
 ## Three-node Docker harness
-Copy `.env.cluster.example` to `.env.cluster`, provision a unique certificate/key pair for
-each node under `cluster-pki/node-{a,b,c}/`, and set the SHA-256 fingerprint allowlist to
-the other peers. Start with:
+Provision a unique certificate/key pair for each node under cluster-pki/node-{a,b,c}/,
+and pin the other peers' leaf certificate SHA-256 fingerprints. Start with:
 
 ```sh
 docker compose -f docker-compose.cluster.yml up --build -d
 ```
 
-The compose file starts three isolated WAL volumes and three TLS/QUIC listeners. The
-`cluster-partition.sh isolate node-b` / `heal node-b` commands disconnect/reconnect a
-container to the compose bridge network for deterministic partition exercises.
-
-Important limitation: the current `sync::WalSyncService` is explicitly an untrusted
-staging endpoint, and `main.rs` does not yet run an outbound peer dial/reconciliation
-scheduler. Therefore this harness exercises three independently running mTLS nodes and
-network isolation, not automatic three-way replication or consensus. Do not interpret
-container health or a successful TLS handshake as peer state convergence.
+Use cluster-partition.sh isolate node-b and cluster-partition.sh heal node-b for
+repeatable network partition exercises. Container health and successful TLS handshakes
+are not evidence of replicated state convergence.
