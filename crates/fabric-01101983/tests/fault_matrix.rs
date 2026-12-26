@@ -327,3 +327,182 @@ async fn quic_sync_batch_is_durably_staged_in_wal_without_claiming_admission() {
     assert_eq!(recovery.replay_records[0].partition, 15);
     assert_eq!(recovery.replay_records[0].payload, encoded_batch);
 }
+
+
+#[test]
+fn governance_requires_distinct_strict_majority_and_wal_first_quarantine_replays() {
+    use fabric_01101983::governance::{
+        GovernanceAction, GovernanceError, GovernanceProposal, GovernanceState,
+        PubKeyBytes as GovernanceKey, GOVERNANCE_WAL_PARTITION,
+    };
+    use fabric_01101983::wal::PartitionedWal;
+    use ed25519_dalek::SigningKey;
+    use rand::rngs::OsRng;
+    use std::collections::BTreeSet;
+
+    let mut rng = OsRng;
+    let keys: Vec<SigningKey> = (0..4).map(|_| SigningKey::generate(&mut rng)).collect();
+    let roster: BTreeSet<GovernanceKey> = keys.iter()
+        .map(|key| GovernanceKey(key.verifying_key().to_bytes()))
+        .collect();
+    let mut state = GovernanceState::new(7, roster.clone(), 3).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut wal = PartitionedWal::open(dir.path()).unwrap();
+    wal.recover().unwrap();
+
+    let mut under_quorum = GovernanceProposal::new(
+        7, 1,
+        GovernanceAction::QuarantineSigner {
+            signer: GovernanceKey(keys[3].verifying_key().to_bytes()),
+            reason_code: "test-compromise".into(),
+        },
+    );
+    under_quorum.approve(&keys[0]).unwrap();
+    under_quorum.approve(&keys[1]).unwrap();
+    assert!(matches!(
+        state.apply_durable(under_quorum, &mut wal),
+        Err(GovernanceError::QuorumNotMet)
+    ));
+    assert_eq!(wal.watermarks()[GOVERNANCE_WAL_PARTITION], 0);
+
+    let mut decision = GovernanceProposal::new(
+        7, 1,
+        GovernanceAction::QuarantineSigner {
+            signer: GovernanceKey(keys[3].verifying_key().to_bytes()),
+            reason_code: "test-compromise".into(),
+        },
+    );
+    decision.approve(&keys[0]).unwrap();
+    decision.approve(&keys[1]).unwrap();
+    decision.approve(&keys[2]).unwrap();
+    state.apply_durable(decision.clone(), &mut wal).unwrap();
+    assert!(state.quarantined.contains(&GovernanceKey(keys[3].verifying_key().to_bytes())));
+    assert_eq!(wal.watermarks()[GOVERNANCE_WAL_PARTITION], 1);
+
+    // The exact same signed decision cannot be replayed as a second command.
+    assert!(matches!(
+        state.validate(&decision),
+        Err(GovernanceError::SequenceMismatch { .. })
+    ));
+
+    drop(wal);
+    let mut recovered_wal = PartitionedWal::open(dir.path()).unwrap();
+    let recovery = recovered_wal.recover().unwrap();
+    let mut recovered_state = GovernanceState::new(7, roster, 3).unwrap();
+    assert_eq!(recovered_state.replay(&recovery.replay_records).unwrap(), 1);
+    assert_eq!(recovered_state.epoch, 7);
+    assert!(recovered_state.quarantined.contains(
+        &GovernanceKey(keys[3].verifying_key().to_bytes())
+    ));
+
+    // Governance state itself survives PCAS compaction with the WAL watermark.
+    recovered_wal.checkpoint_and_compact(&recovered_state.snapshot_bytes().unwrap()).unwrap();
+    drop(recovered_wal);
+    let mut compacted_wal = PartitionedWal::open(dir.path()).unwrap();
+    let compacted = compacted_wal.recover().unwrap();
+    assert!(compacted.replay_records.is_empty());
+    let restored = GovernanceState::from_snapshot(compacted.snapshot_state.as_deref().unwrap()).unwrap();
+    assert_eq!(restored.epoch, 7);
+    assert_eq!(restored.next_sequence, 2);
+    assert!(restored.quarantined.contains(
+        &GovernanceKey(keys[3].verifying_key().to_bytes())
+    ));
+}
+
+#[test]
+fn governance_epoch_rotation_rejects_tampered_and_duplicate_votes() {
+    use fabric_01101983::governance::{
+        GovernanceAction, GovernanceError, GovernanceProposal, GovernanceState,
+        PubKeyBytes as GovernanceKey,
+    };
+    use fabric_01101983::wal::PartitionedWal;
+    use ed25519_dalek::SigningKey;
+    use rand::rngs::OsRng;
+    use std::collections::BTreeSet;
+
+    let mut rng = OsRng;
+    let current: Vec<SigningKey> = (0..4).map(|_| SigningKey::generate(&mut rng)).collect();
+    let next: Vec<SigningKey> = (0..4).map(|_| SigningKey::generate(&mut rng)).collect();
+    let roster: BTreeSet<GovernanceKey> = current.iter()
+        .map(|key| GovernanceKey(key.verifying_key().to_bytes()))
+        .collect();
+    let next_roster: Vec<GovernanceKey> = next.iter()
+        .map(|key| GovernanceKey(key.verifying_key().to_bytes()))
+        .collect();
+    let mut state = GovernanceState::new(11, roster, 3).unwrap();
+    let action = GovernanceAction::RotateEpoch {
+        next_epoch: 12,
+        authorities: next_roster.clone(),
+        threshold: 3,
+    };
+    let mut proposal = GovernanceProposal::new(11, 1, action);
+    proposal.approve(&current[0]).unwrap();
+    proposal.approve(&current[1]).unwrap();
+    proposal.approve(&current[2]).unwrap();
+
+    let mut tampered = proposal.clone();
+    tampered.approvals[0].signature[0] ^= 0x80;
+    assert!(matches!(state.validate(&tampered), Err(GovernanceError::InvalidApproval)));
+
+    let mut duplicate = proposal.clone();
+    duplicate.approvals.push(duplicate.approvals[0].clone());
+    assert!(matches!(state.validate(&duplicate), Err(GovernanceError::DuplicateApproval)));
+
+    state.validate(&proposal).unwrap();
+    // Proposal digest is stable and independent of approval ordering.
+    proposal.approvals.reverse();
+    state.validate(&proposal).unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut wal = PartitionedWal::open(dir.path()).unwrap();
+    wal.recover().unwrap();
+    state.apply_durable(proposal, &mut wal).unwrap();
+    assert_eq!(state.epoch, 12);
+    assert_eq!(state.threshold, 3);
+    assert_eq!(state.authorities, next_roster.into_iter().collect());
+}
+
+
+#[test]
+fn pcas_checkpoint_covers_all_sixteen_partitions_and_rejects_snapshot_tampering() {
+    use fabric_01101983::wal::{PartitionedWal, WalError};
+
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let mut wal = PartitionedWal::open(dir.path()).unwrap();
+        wal.recover().unwrap();
+        for partition in 0..16 {
+            assert_eq!(wal.append(partition, format!("before-{partition}").as_bytes()).unwrap(), 1);
+        }
+        wal.checkpoint_and_compact(b"pcas-state-at-sixteen-watermarks").unwrap();
+        for partition in 0..16 {
+            assert_eq!(wal.append(partition, format!("after-{partition}").as_bytes()).unwrap(), 2);
+        }
+    }
+
+    let mut reopened = PartitionedWal::open(dir.path()).unwrap();
+    let recovery = reopened.recover().unwrap();
+    assert_eq!(recovery.snapshot_state.as_deref(), Some(&b"pcas-state-at-sixteen-watermarks"[..]));
+    assert_eq!(recovery.replay_records.len(), 16);
+    for (partition, record) in recovery.replay_records.iter().enumerate() {
+        assert_eq!(record.partition, partition);
+        assert_eq!(record.offset, 2);
+        assert_eq!(record.payload, format!("after-{partition}").as_bytes());
+    }
+
+    let snapshot_path = dir.path().join("state.snapshot.json");
+    let mut snapshot: serde_json::Value = serde_json::from_slice(&std::fs::read(&snapshot_path).unwrap()).unwrap();
+    let first_digest_byte = snapshot["digest"][0].as_u64().unwrap();
+    snapshot["digest"][0] = serde_json::json!((first_digest_byte + 1) % 256);
+    std::fs::write(&snapshot_path, serde_json::to_vec(&snapshot).unwrap()).unwrap();
+    assert!(matches!(
+        PartitionedWal::open(dir.path()),
+        Err(WalError::SnapshotIntegrity)
+    ));
+}
+
+
+#[test]
+fn wal_uses_castagnoli_crc32c_known_vector() {
+    assert_eq!(crc32c::crc32c(b"123456789"), 0xe306_9283);
+}
