@@ -478,3 +478,9 @@ fn pcas_checkpoint_covers_all_sixteen_partitions_and_rejects_snapshot_tampering(
         Err(WalError::SnapshotIntegrity)
     ));
 }
+
+
+#[test]
+fn wal_uses_castagnoli_crc32c_known_vector() {
+    assert_eq!(crc32c::crc32c(b"123456789"), 0xe306_9283);
+}
