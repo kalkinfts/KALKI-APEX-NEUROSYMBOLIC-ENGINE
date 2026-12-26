@@ -131,21 +131,25 @@ fn peer_certificate_fingerprint(connection: &Connection) -> Result<[u8; 32], Tra
     Ok(Sha256::digest(leaf.as_ref()).into())
 }
 
-/// Read a length-prefixed frame with a pre-allocation bound.
-pub async fn read_frame(recv: &mut RecvStream) -> Result<Vec<u8>, TransportError> {
-    let len = recv.read_u32().await.map_err(|_| TransportError::InvalidFrame)? as usize;
+/// Validate a frame length before allocating its payload buffer.
+pub fn validate_frame_size(len: usize) -> Result<(), TransportError> {
     if len > MAX_FRAME_BYTES {
         return Err(TransportError::FrameTooLarge(len));
     }
+    Ok(())
+}
+
+/// Read a length-prefixed frame with a pre-allocation bound.
+pub async fn read_frame(recv: &mut RecvStream) -> Result<Vec<u8>, TransportError> {
+    let len = recv.read_u32().await.map_err(|_| TransportError::InvalidFrame)? as usize;
+    validate_frame_size(len)?;
     let mut frame = vec![0u8; len];
     recv.read_exact(&mut frame).await.map_err(|_| TransportError::InvalidFrame)?;
     Ok(frame)
 }
 
 pub async fn write_frame(send: &mut SendStream, frame: &[u8]) -> Result<(), TransportError> {
-    if frame.len() > MAX_FRAME_BYTES {
-        return Err(TransportError::FrameTooLarge(frame.len()));
-    }
+    validate_frame_size(frame.len())?;
     let len = u32::try_from(frame.len()).map_err(|_| TransportError::FrameTooLarge(frame.len()))?;
     send.write_u32(len).await.map_err(|e| TransportError::Io(io::Error::other(e)))?;
     send.write_all(frame).await?;
