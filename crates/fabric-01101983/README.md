@@ -34,7 +34,7 @@ hardware-attestation root, or the proof-DAG admission engine. The WAL is a
 verified storage primitive but is not yet transactionally integrated with a
 proof-DAG state machine. The QUIC loop is executable, but its `SyncService`
 adapter must be connected to a separately verified envelope admission engine
-before it can provide end-to-end anti-entropy. No actuator is exposed. No actuator is exposed by this crate.
+before it can provide end-to-end anti-entropy. No actuator is exposed by this crate.
 
 ## Configuration
 
