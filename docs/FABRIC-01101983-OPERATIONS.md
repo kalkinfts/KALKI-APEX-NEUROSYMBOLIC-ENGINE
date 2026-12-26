@@ -136,7 +136,7 @@ continues to produce workflow identity plus an artifact digest, not certified
 provenance. Trusted attestor keys and builder IDs must be provisioned out of
 band and rotated under a reviewed policy.
 
-## Bouned Wasm execution boundary
+## Bounded Wasm execution boundary
 
 The wasm_executor module compiles and runs WebAssembly with Wasmtime fuel
 metering, a 2 MiB module-input cap, a 16 MiB linear-memory cap, one instance,
