@@ -36,7 +36,7 @@ pub struct ArtifactAttestationRequest {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct VerifiedArtifact {
+pub struct WorkflowIdentityReceipt {
     pub repository: String,
     pub workflow_ref: String,
     pub commit_sha: String,
@@ -79,7 +79,7 @@ impl OidcVerifier {
     pub async fn verify_artifact(
         &self,
         request: ArtifactAttestationRequest,
-    ) -> Result<VerifiedArtifact, OidcError> {
+    ) -> Result<WorkflowIdentityReceipt, OidcError> {
         let artifact = STANDARD
             .decode(request.artifact_base64.as_bytes())
             .map_err(|_| OidcError::ArtifactEncoding)?;
@@ -111,6 +111,7 @@ impl OidcVerifier {
         validation.set_issuer(&[self.policy.issuer.as_str()]);
         validation.set_audience(&[self.policy.audience.as_str()]);
         validation.validate_exp = true;
+        validation.validate_nbf = true;
 
         let claims = decode::<GithubClaims>(&request.id_token, &key, &validation)
             .map_err(|e| OidcError::Jwt(e.to_string()))?
@@ -126,7 +127,7 @@ impl OidcVerifier {
         }
 
         let digest = Sha256::digest(&artifact);
-        Ok(VerifiedArtifact {
+        Ok(WorkflowIdentityReceipt {
             repository: claims.repository,
             workflow_ref: claims.workflow_ref,
             commit_sha: claims.sha,
