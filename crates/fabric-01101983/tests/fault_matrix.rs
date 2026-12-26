@@ -652,3 +652,37 @@ fn wal_recovery_rejects_out_of_order_sync_offsets_instead_of_skipping_a_gap() {
     let mut reopened = PartitionedWal::open(dir.path()).unwrap();
     assert!(matches!(reopened.recover(), Err(WalError::SequenceGap { partition: 0, expected: 1, got: 2 })));
 }
+
+
+#[test]
+fn keyed_snapshot_authentication_rejects_wrong_key_and_tampering() {
+    use fabric_01101983::wal::{PartitionedWal, WalError};
+
+    let dir = tempfile::tempdir().unwrap();
+    let key = [0xA7; 32];
+    {
+        let mut wal = PartitionedWal::open_authenticated(dir.path(), key).unwrap();
+        wal.recover().unwrap();
+        wal.append(3, b"authenticated-record").unwrap();
+        wal.checkpoint_and_compact(b"authenticated-state").unwrap();
+    }
+
+    // A keyed snapshot must never be accepted by the legacy unkeyed opener.
+    assert!(matches!(
+        PartitionedWal::open(dir.path()),
+        Err(WalError::SnapshotAuth)
+    ));
+    assert!(matches!(
+        PartitionedWal::open_authenticated(dir.path(), [0xB8; 32]),
+        Err(WalError::SnapshotAuth)
+    ));
+
+    let mut bytes = std::fs::read(dir.path().join("state.snapshot.json")).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0x01;
+    std::fs::write(dir.path().join("state.snapshot.json"), bytes).unwrap();
+    assert!(matches!(
+        PartitionedWal::open_authenticated(dir.path(), key),
+        Err(WalError::SnapshotAuth)
+    ));
+}
