@@ -8,8 +8,9 @@ QUIC transport boundaries.
 
 - GitHub OIDC RS256 verification against a fetched JWKS set, selecting by JWT
   `kid`, and enforcing issuer, audience, expiry, repository and workflow policy.
-- Artifact provenance binds the verified token's repository, workflow and
-  commit claims to the SHA-256 digest computed from the received artifact bytes.
+- The endpoint returns a workflow-identity receipt and a SHA-256 digest computed
+  from received bytes. This is not a signed artifact provenance attestation: GitHub's
+  OIDC identity token does not itself bind an artifact digest or prove build success.
 - Axum ingestion endpoint accepts bounded JSON requests and rejects oversized
   artifact payloads before decoding.
 - Quinn transport configuration uses TLS 1.3, ALPN `01101983`, trusted client
@@ -20,8 +21,9 @@ QUIC transport boundaries.
 
 This phase does not claim to implement a consensus protocol, production
 hardware-attestation root, full proof-DAG admission engine, WAL, or a running
-multi-peer anti-entropy daemon. The transport primitives are real and
-configurable; they are not presented as an already-deployed cluster. Those
+multi-peer anti-entropy daemon. The transport primitives and peer request loop are real and configurable. The
+SyncService adapter must be connected to a separately verified state machine;
+this crate does not yet provide that proof-DAG/WAL implementation. Those
 state-machine and persistence components must be added and tested before
 actuation is enabled. No actuator is exposed by this crate.
 
