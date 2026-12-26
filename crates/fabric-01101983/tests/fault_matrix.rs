@@ -439,3 +439,45 @@ fn governance_epoch_rotation_rejects_tampered_and_duplicate_votes() {
     proposal.approvals.reverse();
     state.validate(&proposal).unwrap();
 }
+
+
+#[test]
+fn pcas_checkpoint_covers_all_sixteen_partitions_and_rejects_snapshot_tampering() {
+    use fabric_01101983::wal::{PartitionedWal, WalError};
+    use std::io::{Seek, SeekFrom, Write};
+
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let mut wal = PartitionedWal::open(dir.path()).unwrap();
+        wal.recover().unwrap();
+        for partition in 0..16 {
+            assert_eq!(wal.append(partition, format!("before-{partition}").as_bytes()).unwrap(), 1);
+        }
+        wal.checkpoint_and_compact(b"pcas-state-at-sixteen-watermarks").unwrap();
+        for partition in 0..16 {
+            assert_eq!(wal.append(partition, format!("after-{partition}").as_bytes()).unwrap(), 2);
+        }
+    }
+
+    let mut reopened = PartitionedWal::open(dir.path()).unwrap();
+    let recovery = reopened.recover().unwrap();
+    assert_eq!(recovery.snapshot_state.as_deref(), Some(&b"pcas-state-at-sixteen-watermarks"[..]));
+    assert_eq!(recovery.replay_records.len(), 16);
+    for (partition, record) in recovery.replay_records.iter().enumerate() {
+        assert_eq!(record.partition, partition);
+        assert_eq!(record.offset, 2);
+        assert_eq!(record.payload, format!("after-{partition}").as_bytes());
+    }
+
+    let snapshot_path = dir.path().join("state.snapshot.json");
+    {
+        let mut snapshot = std::fs::OpenOptions::new().read(true).write(true).open(&snapshot_path).unwrap();
+        snapshot.seek(SeekFrom::End(-3)).unwrap();
+        snapshot.write_all(b"xxx").unwrap();
+        snapshot.sync_all().unwrap();
+    }
+    assert!(matches!(
+        PartitionedWal::open(dir.path()),
+        Err(WalError::SnapshotIntegrity)
+    ));
+}
