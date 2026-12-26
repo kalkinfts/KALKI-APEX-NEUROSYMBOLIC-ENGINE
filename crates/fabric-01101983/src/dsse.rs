@@ -37,6 +37,8 @@ pub struct EvidenceLeaf {
     pub attestor_key_id: String,
     pub attestor_pubkey_hex: String,
     pub dsse_payload_sha256: String,
+    pub dsse_payload_base64: String,
+    pub attestor_signature_base64: String,
 }
 
 #[derive(Debug, Error)]
@@ -89,7 +91,7 @@ pub fn verify_slsa_dsse(
     if payload.len() > MAX_DSSE_BYTES { return Err(DsseError::TooLarge); }
 
     let signing_input = pae(&envelope.payload_type, &payload);
-    let mut verified: Option<(String, [u8; 32])> = None;
+    let mut verified: Option<(String, [u8; 32], String)> = None;
     for signature in &envelope.signatures {
         let Some(public_key) = trusted_attestors.get(&signature.keyid) else { continue; };
         let signature_bytes = STANDARD.decode(signature.sig.as_bytes())
@@ -98,11 +100,11 @@ pub fn verify_slsa_dsse(
             .try_into().map_err(|_| DsseError::InvalidSignature)?;
         let key = VerifyingKey::from_bytes(public_key).map_err(|_| DsseError::InvalidSignature)?;
         if key.verify(&signing_input, &Signature::from_bytes(&signature_array)).is_ok() {
-            verified = Some((signature.keyid.clone(), *public_key));
+            verified = Some((signature.keyid.clone(), *public_key, signature.sig.clone()));
             break;
         }
     }
-    let (attestor_key_id, attestor_key) = verified.ok_or(DsseError::UntrustedAttestor)?;
+    let (attestor_key_id, attestor_key, attestor_signature_base64) = verified.ok_or(DsseError::UntrustedAttestor)?;
 
     let statement: serde_json::Value = serde_json::from_slice(&payload)
         .map_err(|e| DsseError::Envelope(e.to_string()))?;
@@ -161,6 +163,8 @@ pub fn verify_slsa_dsse(
         attestor_key_id,
         attestor_pubkey_hex: hex::encode(attestor_key),
         dsse_payload_sha256: hex::encode(Sha256::digest(&payload)),
+        dsse_payload_base64: STANDARD.encode(&payload),
+        attestor_signature_base64,
     })
 }
 
