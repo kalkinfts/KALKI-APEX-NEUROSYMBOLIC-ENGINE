@@ -101,6 +101,17 @@ impl OidcVerifier {
     /// conditionally revalidated with ETag. Unknown kid forces a refresh.
     /// Stale keys are never used after a failed refresh.
     async fn jwks_for(&self, kid: &str) -> Result<Arc<jsonwebtoken::jwk::JwkSet>, OidcError> {
+        let url = reqwest::Url::parse(&self.policy.jwks_url)
+            .map_err(|e| OidcError::JwksFetch(e.to_string()))?;
+        let loopback_host = url.host_str().is_some_and(|host| {
+            host.eq_ignore_ascii_case("localhost")
+                || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+        });
+        if url.scheme() != "https" && !loopback_host {
+            return Err(OidcError::JwksFetch(
+                "JWKS endpoint must use HTTPS outside loopback-only tests".into(),
+            ));
+        }
         let mut cache = self.cache.lock().await;
         if let Some(current) = cache.as_ref() {
             if Instant::now() < current.expires_at && current.keys.find(kid).is_some() {
@@ -111,7 +122,7 @@ impl OidcVerifier {
         let old = cache.as_ref();
         let mut request = self.client.get(&self.policy.jwks_url);
         if let Some(etag) = old.and_then(|entry| entry.etag.as_ref()) {
-            request = request.header(IF_NONE_MATCH, etag);
+            request = request.header(IF_NONE_MATCH, etag.as_str());
         }
         let response = request.send().await
             .map_err(|e| OidcError::JwksFetch(e.to_string()))?;
