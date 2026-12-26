@@ -4,7 +4,7 @@ use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 use thiserror::Error;
 
 #[derive(Debug, Clone)]
@@ -96,6 +96,7 @@ impl OidcVerifier {
         let jwks: jsonwebtoken::jwk::JwkSet = self
             .client
             .get(&self.policy.jwks_url)
+            .timeout(Duration::from_secs(5))
             .send()
             .await
             .map_err(|e| OidcError::JwksFetch(e.to_string()))?
@@ -120,6 +121,7 @@ impl OidcVerifier {
         if claims.iss != self.policy.issuer
             || claims.aud != self.policy.audience
             || claims.repository != self.policy.allowed_repository
+            || !claims.sub.starts_with(&format!("repo:{}:", claims.repository))
             || claims.workflow_ref != self.policy.allowed_workflow_ref
             || claims.sha.is_empty()
         {
