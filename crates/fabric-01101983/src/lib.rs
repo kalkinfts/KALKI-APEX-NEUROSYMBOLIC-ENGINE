@@ -3,6 +3,7 @@
 pub mod ingress;
 pub mod oidc;
 pub mod transport;
+pub mod wal;
 
 pub const PROTOCOL_DOMAIN: &str = "01101983";
 pub const MAX_FRAME_BYTES: usize = 256 * 1024;
