@@ -36,10 +36,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let bind: SocketAddr = env::var("FABRIC_QUIC_BIND")
         .unwrap_or_else(|_| "0.0.0.0:9443".to_owned()).parse()?;
     let pins = fingerprint_set(&required("FABRIC_AUTHORIZED_PEER_SHA256")?)?;
-    let data_dir = PathBuf::from(required("FABRIC_WAL_DIR")?);
+    let data_dir = PathBuf::from(required("FABRIC_WAL_DIR")?);\n    let snapshot_key = key32(&required("FABRIC_SNAPSHOT_MAC_KEY_HEX")?)?;
 
     // Recovery is mandatory before the staging service can append any peer batch.
-    let mut wal = PartitionedWal::open(data_dir)?;
+    let mut wal = PartitionedWal::open_authenticated(data_dir, snapshot_key)?;
     let recovery = wal.recover()?;
     eprintln!(
         "01101983 QUIC peer ingress recovered {} WAL records; incoming envelopes remain unverified staging",
