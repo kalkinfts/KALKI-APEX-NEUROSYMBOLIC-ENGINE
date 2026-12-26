@@ -191,7 +191,6 @@ impl GovernanceState {
         if self.next_sequence == u64::MAX {
             return Err(GovernanceError::InvalidAction("governance sequence exhausted".into()));
         }
-        if self.next_sequence == u64::MAX { return Err(GovernanceError::InvalidAction("governance sequence exhausted".into())); }
         if proposal.sequence != self.next_sequence {
             return Err(GovernanceError::SequenceMismatch {
                 expected: self.next_sequence,
