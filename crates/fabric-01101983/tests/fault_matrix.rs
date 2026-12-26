@@ -285,10 +285,10 @@ async fn valid_rs256_jwks_token_returns_identity_and_computed_artifact_digest() 
         artifact_base64: STANDARD.encode(artifact),
     }).await.unwrap();
 
-    assert_eq!(receipt.repository, claims.repository);
-    assert_eq!(receipt.commit_sha, claims.sha);
-    assert_eq!(receipt.artifact_sha256, hex::encode(Sha256::digest(artifact)));
-    assert_eq!(receipt.artifact_bytes, artifact.len());
+    assert_eq!(receipt.repository(), claims.repository);
+    assert_eq!(receipt.commit_sha(), claims.sha);
+    assert_eq!(receipt.artifact_sha256(), hex::encode(Sha256::digest(artifact)));
+    assert_eq!(receipt.artifact_bytes(), artifact.len());
     jwks_task.abort();
 }
 
