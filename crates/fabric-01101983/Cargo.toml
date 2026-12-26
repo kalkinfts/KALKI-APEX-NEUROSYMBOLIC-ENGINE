@@ -1,0 +1,29 @@
+[package]
+name = "fabric-01101983"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+axum = { version = "0.7", features = ["json"] }
+base64 = "0.22"
+hex = "0.4"
+jsonwebtoken = { version = "9.3", features = ["use_pem"] }
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pemfile = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util", "signal"] }
+tower = "0.5"
+
+[dev-dependencies]
+rcgen = "0.13"
+tempfile = "3"
+
+[[test]]
+name = "fault_matrix"
+path = "tests/fault_matrix.rs"
