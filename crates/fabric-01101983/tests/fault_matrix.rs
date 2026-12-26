@@ -291,3 +291,39 @@ async fn valid_rs256_jwks_token_returns_identity_and_computed_artifact_digest() 
     assert_eq!(receipt.artifact_bytes, artifact.len());
     jwks_task.abort();
 }
+
+
+#[tokio::test]
+async fn quic_sync_batch_is_durably_staged_in_wal_without_claiming_admission() {
+    use fabric_01101983::sync::{EnvelopeSyncBatch, WalSyncService};
+    use fabric_01101983::transport::SyncService;
+    use fabric_01101983::wal::PartitionedWal;
+    use std::sync::Arc;
+    use tokio::sync::Mutex;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut wal = PartitionedWal::open(dir.path()).unwrap();
+    wal.recover().unwrap();
+    let shared_wal = Arc::new(Mutex::new(wal));
+    let service = WalSyncService::new(Arc::clone(&shared_wal));
+
+    let batch = EnvelopeSyncBatch {
+        envelopes: vec![STANDARD.encode(b"serialized-signed-envelope-candidate")],
+    };
+    let encoded_batch = serde_json::to_vec(&batch).unwrap();
+    let ack = service.ingest_envelope_batch(&encoded_batch).await.unwrap();
+    let receipt: serde_json::Value = serde_json::from_slice(&ack).unwrap();
+
+    assert_eq!(receipt["status"], "durably_staged_unverified");
+    assert_eq!(receipt["envelope_count"], 1);
+    assert_eq!(receipt["wal_partition"], 15);
+    assert_eq!(shared_wal.lock().await.watermarks()[15], 1);
+
+    drop(service);
+    drop(shared_wal);
+    let mut reopened = PartitionedWal::open(dir.path()).unwrap();
+    let recovery = reopened.recover().unwrap();
+    assert_eq!(recovery.replay_records.len(), 1);
+    assert_eq!(recovery.replay_records[0].partition, 15);
+    assert_eq!(recovery.replay_records[0].payload, encoded_batch);
+}
