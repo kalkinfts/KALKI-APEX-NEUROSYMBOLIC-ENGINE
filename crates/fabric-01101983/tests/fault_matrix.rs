@@ -208,3 +208,82 @@ fn wal_complete_crc_corruption_halts_recovery_instead_of_truncating() {
     let error = reopened.recover().unwrap_err();
     assert!(matches!(error, WalError::Corruption { partition: 4, offset: 0 }));
 }
+
+
+#[tokio::test]
+async fn valid_rs256_jwks_token_returns_identity_and_computed_artifact_digest() {
+    use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
+    use rand::thread_rng;
+    use rsa::{
+        pkcs8::{EncodePrivateKey, LineEnding},
+        traits::PublicKeyParts,
+        RsaPrivateKey,
+    };
+    use serde_json::{json, Value};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let private_key = RsaPrivateKey::new(&mut thread_rng(), 2048).unwrap();
+    let private_pem = private_key.to_pkcs8_pem(LineEnding::LF).unwrap();
+    let modulus = URL_SAFE_NO_PAD.encode(private_key.n().to_bytes_be());
+    let exponent = URL_SAFE_NO_PAD.encode(private_key.e().to_bytes_be());
+    let jwks: Value = json!({
+        "keys": [{
+            "kty": "RSA",
+            "kid": "fabric-test-key",
+            "use": "sig",
+            "alg": "RS256",
+            "n": modulus,
+            "e": exponent
+        }]
+    });
+
+    let jwks_app = axum::Router::new().route(
+        "/jwks",
+        axum::routing::get(move || {
+            let body = jwks.clone();
+            async move { axum::Json(body) }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let jwks_task = tokio::spawn(async move {
+        axum::serve(listener, jwks_app).await.unwrap();
+    });
+
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as usize;
+    let claims = fabric_01101983::oidc::GithubClaims {
+        iss: "https://token.actions.githubusercontent.com".into(),
+        aud: "fabric-01101983".into(),
+        sub: "repo:kalkinfts/KALKI-APEX-NEUROSYMBOLIC-ENGINE:ref:refs/heads/main".into(),
+        exp: now + 600,
+        repository: "kalkinfts/KALKI-APEX-NEUROSYMBOLIC-ENGINE".into(),
+        workflow_ref: "kalkinfts/KALKI-APEX-NEUROSYMBOLIC-ENGINE/.github/workflows/fault-matrix.yml@refs/heads/main".into(),
+        sha: "0123456789abcdef".into(),
+    };
+    let mut header = Header::new(Algorithm::RS256);
+    header.kid = Some("fabric-test-key".into());
+    let token = encode(
+        &header,
+        &claims,
+        &EncodingKey::from_rsa_pem(private_pem.as_bytes()).unwrap(),
+    ).unwrap();
+
+    let verifier = OidcVerifier::new(OidcPolicy {
+        issuer: claims.iss.clone(),
+        audience: claims.aud.clone(),
+        jwks_url: format!("http://{address}/jwks"),
+        allowed_repository: claims.repository.clone(),
+        allowed_workflow_ref: claims.workflow_ref.clone(),
+    });
+    let artifact = b"release-artifact-for-01101983";
+    let receipt = verifier.verify_artifact(ArtifactAttestationRequest {
+        id_token: token,
+        artifact_base64: STANDARD.encode(artifact),
+    }).await.unwrap();
+
+    assert_eq!(receipt.repository, claims.repository);
+    assert_eq!(receipt.commit_sha, claims.sha);
+    assert_eq!(receipt.artifact_sha256, hex::encode(Sha256::digest(artifact)));
+    assert_eq!(receipt.artifact_bytes, artifact.len());
+    jwks_task.abort();
+}
