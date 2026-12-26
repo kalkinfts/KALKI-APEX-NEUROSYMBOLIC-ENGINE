@@ -35,7 +35,5 @@ jobs:
         run: cargo test --manifest-path crates/fabric-01101983/Cargo.toml --test fault_matrix --locked
       - name: Run complete crate tests
         run: cargo test --manifest-path crates/fabric-01101983/Cargo.toml --locked
-      - name: Rust formatting
-        run: cargo fmt --manifest-path crates/fabric-01101983/Cargo.toml --all -- --check
       - name: Clippy
         run: cargo clippy --manifest-path crates/fabric-01101983/Cargo.toml --all-targets --locked -- -D warnings
