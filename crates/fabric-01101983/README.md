@@ -55,7 +55,7 @@ GITHUB_OIDC_AUDIENCE=fabric-01101983 \
 GITHUB_OIDC_JWKS_URL=https://token.actions.githubusercontent.com/.well-known/jwks \
 FABRIC_ALLOWED_REPOSITORY=OWNER/REPOSITORY \
 FABRIC_ALLOWED_WORKFLOW_REF=OWNER/REPOSITORY/.github/workflows/ci.yml@refs/heads/main \
-cargo run --manifest-path crates/fabric-01101983/Cargo.toml --bin ingress
+cargo run --manifest-path crates/fabric-01101983/Cargo.toml
 ```
 
 The default bind address is `127.0.0.1:8080`; set `FABRIC_INGRESS_BIND` to
