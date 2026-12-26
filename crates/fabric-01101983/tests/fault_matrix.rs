@@ -506,3 +506,149 @@ fn pcas_checkpoint_covers_all_sixteen_partitions_and_rejects_snapshot_tampering(
 fn wal_uses_castagnoli_crc32c_known_vector() {
     assert_eq!(crc32c::crc32c(b"123456789"), 0xe306_9283);
 }
+
+
+#[test]
+fn typed_fabric_snapshot_validates_governance_facts_and_envelope_watermarks() {
+    use ed25519_dalek::SigningKey;
+    use fabric_01101983::{
+        governance::{GovernanceState, PubKeyBytes},
+        snapshot::{compact_verified_state, restore_verified_state, AdmittedFact, EnvelopeIndexEntry, FabricStateSnapshot, SnapshotError},
+        wal::PartitionedWal,
+    };
+    use rand::rngs::OsRng;
+    use std::collections::BTreeSet;
+
+    let mut rng = OsRng;
+    let authorities: BTreeSet<_> = (0..3)
+        .map(|_| PubKeyBytes(SigningKey::generate(&mut rng).verifying_key().to_bytes()))
+        .collect();
+    let governance = GovernanceState::new(3, authorities, 2).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut wal = PartitionedWal::open(dir.path()).unwrap();
+    wal.recover().unwrap();
+    wal.append(2, b"admitted-envelope-record").unwrap();
+
+    let event_id = [0x42; 32];
+    let snapshot = FabricStateSnapshot::new(
+        governance,
+        vec![AdmittedFact::from_canonical_bytes(b"fact:host-healthy:edge-1".to_vec())],
+        vec![EnvelopeIndexEntry { event_id, partition: 2, wal_offset: 1 }],
+    );
+    compact_verified_state(&mut wal, &snapshot).unwrap();
+    drop(wal);
+
+    let mut reopened = PartitionedWal::open(dir.path()).unwrap();
+    let recovery = reopened.recover().unwrap();
+    assert!(recovery.replay_records.is_empty());
+    let restored = restore_verified_state(
+        recovery.snapshot_state.as_deref().unwrap(),
+        &reopened.watermarks(),
+    ).unwrap();
+    assert_eq!(restored.governance.epoch, 3);
+    assert_eq!(restored.facts.len(), 1);
+    assert_eq!(restored.envelope_index[0].event_id, event_id);
+
+    let invalid = FabricStateSnapshot::new(
+        restored.governance.clone(),
+        restored.facts.clone(),
+        vec![EnvelopeIndexEntry { event_id: [0x99; 32], partition: 2, wal_offset: 99 }],
+    );
+    assert!(matches!(invalid.encode(&reopened.watermarks()), Err(SnapshotError::WatermarkMismatch)));
+}
+
+#[test]
+fn typed_fabric_snapshot_rejects_fact_digest_tampering_and_duplicate_ids() {
+    use ed25519_dalek::SigningKey;
+    use fabric_01101983::{
+        governance::{GovernanceState, PubKeyBytes},
+        snapshot::{AdmittedFact, FabricStateSnapshot, SnapshotError},
+        PARTITION_COUNT,
+    };
+    use rand::rngs::OsRng;
+    use std::collections::BTreeSet;
+    let mut rng = OsRng;
+    let roster: BTreeSet<_> = (0..3).map(|_| PubKeyBytes(SigningKey::generate(&mut rng).verifying_key().to_bytes())).collect();
+    let gov = GovernanceState::new(1, roster, 2).unwrap();
+    let fact = AdmittedFact::from_canonical_bytes(b"canonical-fact".to_vec());
+    let mut forged = fact.clone();
+    forged.canonical_bytes[0] ^= 1;
+    let watermarks = [0u64; PARTITION_COUNT];
+    let forged_snapshot = FabricStateSnapshot::new(gov.clone(), vec![forged], vec![]);
+    assert!(matches!(forged_snapshot.encode(&watermarks), Err(SnapshotError::InvalidFact)));
+    let duplicate_snapshot = FabricStateSnapshot::new(gov, vec![fact.clone(), fact], vec![]);
+    assert!(matches!(duplicate_snapshot.encode(&watermarks), Err(SnapshotError::InvalidFact)));
+}
+
+#[tokio::test]
+async fn expired_github_oidc_jwt_is_rejected_after_live_jwks_verification() {
+    use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
+    use rand::thread_rng;
+    use rsa::{pkcs8::{EncodePrivateKey, LineEnding}, traits::PublicKeyParts, RsaPrivateKey};
+    use serde_json::{json, Value};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let private = RsaPrivateKey::new(&mut thread_rng(), 2048).unwrap();
+    let pem = private.to_pkcs8_pem(LineEnding::LF).unwrap();
+    let jwks: Value = json!({"keys":[{"kty":"RSA","kid":"expired-key","use":"sig","alg":"RS256","n":URL_SAFE_NO_PAD.encode(private.n().to_bytes_be()),"e":URL_SAFE_NO_PAD.encode(private.e().to_bytes_be())}]});
+    let app = axum::Router::new().route("/jwks", axum::routing::get(move || { let body = jwks.clone(); async move { axum::Json(body) }}));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as usize;
+    let claims = fabric_01101983::oidc::GithubClaims {
+        iss: "https://token.actions.githubusercontent.com".into(),
+        aud: "fabric-01101983".into(),
+        sub: "repo:kalkinfts/KALKI-APEX-NEUROSYMBOLIC-ENGINE:ref:refs/heads/main".into(),
+        exp: now.saturating_sub(60), nbf: Some(now.saturating_sub(120)),
+        repository: "kalkinfts/KALKI-APEX-NEUROSYMBOLIC-ENGINE".into(),
+        workflow_ref: "kalkinfts/KALKI-APEX-NEUROSYMBOLIC-ENGINE/.github/workflows/fault-matrix.yml@refs/heads/main".into(),
+        sha: "expired-commit".into(),
+    };
+    let mut header = Header::new(Algorithm::RS256);
+    header.kid = Some("expired-key".into());
+    let token = encode(&header, &claims, &EncodingKey::from_rsa_pem(pem.as_bytes()).unwrap()).unwrap();
+    let verifier = OidcVerifier::new(OidcPolicy {
+        issuer: claims.iss, audience: claims.aud, jwks_url: format!("http://{address}/jwks"),
+        allowed_repository: claims.repository, allowed_workflow_ref: claims.workflow_ref,
+    });
+    let error = verifier.verify_artifact(ArtifactAttestationRequest {
+        id_token: token, artifact_base64: STANDARD.encode(b"artifact"),
+    }).await.unwrap_err();
+    assert!(matches!(error, OidcError::Jwt(_)));
+    task.abort();
+}
+
+#[test]
+fn wal_recovery_rejects_out_of_order_sync_offsets_instead_of_skipping_a_gap() {
+    use fabric_01101983::wal::{PartitionedWal, WalError};
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let mut wal = PartitionedWal::open(dir.path()).unwrap();
+    wal.recover().unwrap();
+    drop(wal);
+
+    // Inject a complete, CRC-valid record at offset 2 while offset 1 is absent.
+    // This is the durable-log boundary used by sync staging: a gap is fatal,
+    // never silently interpreted as a successfully applied envelope.
+    let payload = b"out-of-order-envelope-candidate";
+    let offset = 2u64;
+    let len = payload.len() as u32;
+    let mut checksum_input = Vec::new();
+    checksum_input.extend_from_slice(&offset.to_le_bytes());
+    checksum_input.extend_from_slice(&len.to_le_bytes());
+    checksum_input.extend_from_slice(payload);
+    let checksum = crc32c::crc32c(&checksum_input);
+    let path = dir.path().join("wal_part_00.log");
+    let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+    file.write_all(&offset.to_le_bytes()).unwrap();
+    file.write_all(&len.to_le_bytes()).unwrap();
+    file.write_all(&checksum.to_le_bytes()).unwrap();
+    file.write_all(payload).unwrap();
+    file.sync_all().unwrap();
+    drop(file);
+
+    let mut reopened = PartitionedWal::open(dir.path()).unwrap();
+    assert!(matches!(reopened.recover(), Err(WalError::SequenceGap { partition: 0, expected: 1, got: 2 })));
+}
