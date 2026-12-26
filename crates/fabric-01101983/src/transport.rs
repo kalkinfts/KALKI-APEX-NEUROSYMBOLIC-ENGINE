@@ -151,9 +151,9 @@ pub async fn read_frame(recv: &mut RecvStream) -> Result<Vec<u8>, TransportError
 pub async fn write_frame(send: &mut SendStream, frame: &[u8]) -> Result<(), TransportError> {
     validate_frame_size(frame.len())?;
     let len = u32::try_from(frame.len()).map_err(|_| TransportError::FrameTooLarge(frame.len()))?;
-    send.write_u32(len).await.map_err(|e| TransportError::Io(io::Error::new(io::ErrorKind::BrokenPipe, e.to_string())))?;
+    send.write_u32(len).await.map_err(|e| TransportError::Connection(e.to_string()))?;
     send.write_all(frame).await?;
-    send.finish().map_err(|e| TransportError::Io(io::Error::new(io::ErrorKind::BrokenPipe, e.to_string())))?;
+    send.finish().map_err(|e| TransportError::Connection(e.to_string()))?;
     Ok(())
 }
 
