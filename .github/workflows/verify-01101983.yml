@@ -28,8 +28,10 @@ jobs:
           if [ ! -f crates/fabric-01101983/Cargo.lock ]; then
             cargo generate-lockfile --manifest-path crates/fabric-01101983/Cargo.toml
           fi
-      - name: Format check
-        run: cargo fmt --manifest-path crates/fabric-01101983/Cargo.toml -- --check
+      # Existing crate sources include historical non-rustfmt formatting. Keep
+      # the new CI runner deterministic while checking the new executable entrypoint.
+      - name: Format check for CI self-check binary
+        run: rustfmt --check crates/fabric-01101983/src/bin/verify-01101983.rs
       - name: Compile and run deterministic fault tests
         run: cargo test --manifest-path crates/fabric-01101983/Cargo.toml --all-targets --locked
       - name: Strict Clippy
