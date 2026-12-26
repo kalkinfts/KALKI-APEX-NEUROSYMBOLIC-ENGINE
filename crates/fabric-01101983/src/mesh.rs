@@ -43,11 +43,10 @@ pub async fn run_peer_mesh(identity: &TlsIdentity, local: Arc<dyn SyncService>, 
     if peers.is_empty() { return Ok(()); }
     let bind: SocketAddr = "0.0.0.0:0".parse().expect("static socket address");
     let endpoint = Arc::new(client_endpoint(bind, identity)?);
-    let mut workers = Vec::with_capacity(peers.len());
     for target in peers {
         let endpoint = Arc::clone(&endpoint);
         let local = Arc::clone(&local);
-        workers.push(tokio::spawn(async move {
+        tokio::spawn(async move {
             let mut backoff = Duration::from_secs(1);
             loop {
                 let pins = BTreeSet::from([target.certificate_sha256]);
@@ -55,23 +54,26 @@ pub async fn run_peer_mesh(identity: &TlsIdentity, local: Arc<dyn SyncService>, 
                 match attempt {
                     Ok(Ok(peer)) => {
                         backoff = Duration::from_secs(1);
-                        let local_summary = local.build_sync_summary().await;
-                        let remote_summary = timeout(Duration::from_secs(20), request_sync(&peer, SyncRequest::Summary)).await;
-                        match (local_summary, remote_summary) {
-                            (Ok(local_bytes), Ok(Ok(SyncResponse::Summary(remote_bytes)))) => {
-                                let local_hash: [u8; 32] = Sha256::digest(&local_bytes).into();
-                                let remote_hash: [u8; 32] = Sha256::digest(&remote_bytes).into();
-                                if local_hash == remote_hash {
-                                    eprintln!("fabric mesh peer {} summary_equal", target.address);
-                                } else {
-                                    eprintln!("fabric mesh peer {} summary_divergent; admission/reconciliation is not enabled", target.address);
+                        match local.build_sync_summary().await {
+                            Err(error) => eprintln!("fabric mesh local summary failed: {}", error),
+                            Ok(local_bytes) => {
+                                let remote_summary = timeout(Duration::from_secs(20), request_sync(&peer, SyncRequest::Summary)).await;
+                                match remote_summary {
+                                    Ok(Ok(SyncResponse::Summary(remote_bytes))) => {
+                                        let local_hash: [u8; 32] = Sha256::digest(&local_bytes).into();
+                                        let remote_hash: [u8; 32] = Sha256::digest(&remote_bytes).into();
+                                        if local_hash == remote_hash {
+                                            eprintln!("fabric mesh peer {} summary_equal", target.address);
+                                        } else {
+                                            eprintln!("fabric mesh peer {} summary_divergent; admission/reconciliation is not enabled", target.address);
+                                        }
+                                    }
+                                    Ok(Ok(SyncResponse::Rejected(reason))) => eprintln!("fabric mesh peer {} rejected summary: {}", target.address, reason),
+                                    Ok(Ok(_)) => eprintln!("fabric mesh peer {} returned unexpected sync response", target.address),
+                                    Ok(Err(error)) => eprintln!("fabric mesh peer {} sync failed: {}", target.address, error),
+                                    Err(_) => eprintln!("fabric mesh peer {} summary request timed out", target.address),
                                 }
                             }
-                            (_, Ok(Ok(SyncResponse::Rejected(reason)))) => eprintln!("fabric mesh peer {} rejected summary: {}", target.address, reason),
-                            (_, Ok(Ok(_))) => eprintln!("fabric mesh peer {} returned unexpected sync response", target.address),
-                            (_, Ok(Err(error))) => eprintln!("fabric mesh peer {} sync failed: {}", target.address, error),
-                            (_, Err(_)) => eprintln!("fabric mesh peer {} summary request timed out", target.address),
-                            (Err(error), _) => eprintln!("fabric mesh local summary failed: {}", error),
                         }
                         sleep(poll_interval).await;
                     }
@@ -87,11 +89,9 @@ pub async fn run_peer_mesh(identity: &TlsIdentity, local: Arc<dyn SyncService>, 
                     }
                 }
             }
-        }));
+        });
     }
-    for worker in workers {
-        if let Err(error) = worker.await { return Err(TransportError::Connection(format!("peer scheduler task failed: {error}"))); }
-    }
+    std::future::pending::<()>().await;
     Ok(())
 }
 #[cfg(test)]
