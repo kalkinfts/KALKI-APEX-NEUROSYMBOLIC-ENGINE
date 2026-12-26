@@ -1,0 +1,181 @@
+use crate::{MAX_FRAME_BYTES, PROTOCOL_DOMAIN};
+use quinn::{Connection, Endpoint, Incoming, RecvStream, SendStream};
+use rustls::{pki_types::{CertificateDer, PrivateKeyDer}, RootCertStore};
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeSet, fs::File, io::{self, BufReader}, net::SocketAddr, path::Path, sync::Arc};
+use thiserror::Error;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+#[derive(Debug, Error)]
+pub enum TransportError {
+    #[error("I/O or TLS configuration error: {0}")]
+    Io(#[from] io::Error),
+    #[error("TLS configuration error: {0}")]
+    Tls(String),
+    #[error("peer presented no client certificate")]
+    MissingPeerCertificate,
+    #[error("peer certificate fingerprint is not authorized")]
+    UnauthorizedPeer,
+    #[error("peer did not negotiate ALPN 01101983")]
+    AlpnMismatch,
+    #[error("frame length {0} exceeds the maximum")]
+    FrameTooLarge(usize),
+    #[error("invalid frame encoding")]
+    InvalidFrame,
+    #[error("QUIC connection failed: {0}")]
+    Connection(String),
+}
+
+pub struct TlsIdentity {
+    pub certificate_chain_pem: std::path::PathBuf,
+    pub private_key_pem: std::path::PathBuf,
+    pub trusted_ca_pem: std::path::PathBuf,
+}
+
+pub struct AuthenticatedPeer {
+    pub connection: Connection,
+    pub certificate_sha256: [u8; 32],
+}
+
+pub struct BidiFrame {
+    pub send: SendStream,
+    pub recv: RecvStream,
+}
+
+/// TLS 1.3-only QUIC server. TLS validates the client certificate; the
+/// fingerprint allowlist performs independent application-level authorization.
+pub fn server_endpoint(
+    bind: SocketAddr,
+    identity: &TlsIdentity,
+    authorized_peer_fingerprints: BTreeSet<[u8; 32]>,
+) -> Result<(Endpoint, BTreeSet<[u8; 32]>), TransportError> {
+    let certs = load_certificates(&identity.certificate_chain_pem)?;
+    let key = load_private_key(&identity.private_key_pem)?;
+    let roots = load_roots(&identity.trusted_ca_pem)?;
+    let verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(roots))
+        .build().map_err(|e| TransportError::Tls(e.to_string()))?;
+    let mut tls = rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(certs, key).map_err(|e| TransportError::Tls(e.to_string()))?;
+    tls.alpn_protocols = vec![PROTOCOL_DOMAIN.as_bytes().to_vec()];
+    let crypto = quinn::crypto::rustls::QuicServerConfig::try_from(tls)
+        .map_err(|e| TransportError::Tls(e.to_string()))?;
+    let endpoint = Endpoint::server(quinn::ServerConfig::with_crypto(Arc::new(crypto)), bind)?;
+    Ok((endpoint, authorized_peer_fingerprints))
+}
+
+/// Client presents its own certificate and validates the server against the
+/// configured CA. The caller also pins the server leaf-certificate fingerprint.
+pub fn client_endpoint(bind: SocketAddr, identity: &TlsIdentity) -> Result<Endpoint, TransportError> {
+    let certs = load_certificates(&identity.certificate_chain_pem)?;
+    let key = load_private_key(&identity.private_key_pem)?;
+    let roots = load_roots(&identity.trusted_ca_pem)?;
+    let mut tls = rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+        .with_root_certificates(roots)
+        .with_client_auth_cert(certs, key).map_err(|e| TransportError::Tls(e.to_string()))?;
+    tls.alpn_protocols = vec![PROTOCOL_DOMAIN.as_bytes().to_vec()];
+    let crypto = quinn::crypto::rustls::QuicClientConfig::try_from(tls)
+        .map_err(|e| TransportError::Tls(e.to_string()))?;
+    let mut endpoint = Endpoint::client(bind)?;
+    endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(crypto)));
+    Ok(endpoint)
+}
+
+pub async fn authenticate_incoming(
+    incoming: Incoming,
+    authorized_peer_fingerprints: &BTreeSet<[u8; 32]>,
+) -> Result<AuthenticatedPeer, TransportError> {
+    let connection = incoming.await.map_err(|e| TransportError::Connection(e.to_string()))?;
+    let fingerprint = peer_certificate_fingerprint(&connection)?;
+    if !authorized_peer_fingerprints.contains(&fingerprint) {
+        connection.close(0u32.into(), b"peer not authorized");
+        return Err(TransportError::UnauthorizedPeer);
+    }
+    verify_alpn(&connection)?;
+    Ok(AuthenticatedPeer { connection, certificate_sha256: fingerprint })
+}
+
+pub async fn authenticate_outgoing(
+    endpoint: &Endpoint,
+    remote: SocketAddr,
+    server_name: &str,
+    authorized_server_fingerprints: &BTreeSet<[u8; 32]>,
+) -> Result<AuthenticatedPeer, TransportError> {
+    let connection = endpoint.connect(remote, server_name)
+        .map_err(|e| TransportError::Connection(e.to_string()))?
+        .await.map_err(|e| TransportError::Connection(e.to_string()))?;
+    let fingerprint = peer_certificate_fingerprint(&connection)?;
+    if !authorized_server_fingerprints.contains(&fingerprint) {
+        connection.close(0u32.into(), b"server not authorized");
+        return Err(TransportError::UnauthorizedPeer);
+    }
+    verify_alpn(&connection)?;
+    Ok(AuthenticatedPeer { connection, certificate_sha256: fingerprint })
+}
+
+fn verify_alpn(connection: &Connection) -> Result<(), TransportError> {
+    let negotiated = connection.handshake_data()
+        .and_then(|data| data.downcast::<quinn::crypto::rustls::HandshakeData>().ok())
+        .and_then(|data| data.protocol.clone());
+    if negotiated.as_deref() != Some(PROTOCOL_DOMAIN.as_bytes()) {
+        return Err(TransportError::AlpnMismatch);
+    }
+    Ok(())
+}
+
+fn peer_certificate_fingerprint(connection: &Connection) -> Result<[u8; 32], TransportError> {
+    let identity = connection.peer_identity().ok_or(TransportError::MissingPeerCertificate)?;
+    let certificates = identity.downcast::<Vec<CertificateDer<'static>>>()
+        .map_err(|_| TransportError::MissingPeerCertificate)?;
+    let leaf = certificates.first().ok_or(TransportError::MissingPeerCertificate)?;
+    Ok(Sha256::digest(leaf.as_ref()).into())
+}
+
+/// Read a length-prefixed frame with a pre-allocation bound.
+pub async fn read_frame(recv: &mut RecvStream) -> Result<Vec<u8>, TransportError> {
+    let len = recv.read_u32().await.map_err(|_| TransportError::InvalidFrame)? as usize;
+    if len > MAX_FRAME_BYTES {
+        return Err(TransportError::FrameTooLarge(len));
+    }
+    let mut frame = vec![0u8; len];
+    recv.read_exact(&mut frame).await.map_err(|_| TransportError::InvalidFrame)?;
+    Ok(frame)
+}
+
+pub async fn write_frame(send: &mut SendStream, frame: &[u8]) -> Result<(), TransportError> {
+    if frame.len() > MAX_FRAME_BYTES {
+        return Err(TransportError::FrameTooLarge(frame.len()));
+    }
+    let len = u32::try_from(frame.len()).map_err(|_| TransportError::FrameTooLarge(frame.len()))?;
+    send.write_u32(len).await.map_err(|e| TransportError::Io(io::Error::other(e)))?;
+    send.write_all(frame).await?;
+    send.finish().map_err(|e| TransportError::Io(io::Error::other(e)))?;
+    Ok(())
+}
+
+pub async fn accept_bidi(peer: &AuthenticatedPeer) -> Result<BidiFrame, TransportError> {
+    let (send, recv) = peer.connection.accept_bi().await
+        .map_err(|e| TransportError::Connection(e.to_string()))?;
+    Ok(BidiFrame { send, recv })
+}
+
+fn load_certificates(path: &Path) -> Result<Vec<CertificateDer<'static>>, TransportError> {
+    let mut reader = BufReader::new(File::open(path)?);
+    rustls_pemfile::certs(&mut reader).collect::<Result<Vec<_>, _>>()
+        .map_err(|e| TransportError::Tls(e.to_string()))
+}
+
+fn load_private_key(path: &Path) -> Result<PrivateKeyDer<'static>, TransportError> {
+    let mut reader = BufReader::new(File::open(path)?);
+    rustls_pemfile::private_key(&mut reader).map_err(|e| TransportError::Tls(e.to_string()))?
+        .ok_or_else(|| TransportError::Tls("private key not found in PEM file".into()))
+}
+
+fn load_roots(path: &Path) -> Result<RootCertStore, TransportError> {
+    let certs = load_certificates(path)?;
+    let mut roots = RootCertStore::empty();
+    for cert in certs {
+        roots.add(cert).map_err(|e| TransportError::Tls(e.to_string()))?;
+    }
+    Ok(roots)
+}
