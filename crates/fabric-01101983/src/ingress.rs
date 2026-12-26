@@ -29,7 +29,7 @@ pub fn router(verifier: OidcVerifier) -> Router {
 async fn ingest_attestation(
     State(state): State<Arc<IngressState>>,
     Json(request): Json<ArtifactAttestationRequest>,
-) -> Result<Json<crate::oidc::VerifiedArtifact>, (StatusCode, String)> {
+) -> Result<Json<crate::oidc::WorkflowIdentityReceipt>, (StatusCode, String)> {
     state
         .verifier
         .verify_artifact(request)
