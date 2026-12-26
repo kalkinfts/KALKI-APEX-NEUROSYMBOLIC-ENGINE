@@ -4,7 +4,7 @@ use rustls::{pki_types::{CertificateDer, PrivateKeyDer}, RootCertStore};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, fs::File, io::{self, BufReader}, net::SocketAddr, path::Path, sync::Arc};
 use thiserror::Error;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::{io::{AsyncReadExt, AsyncWriteExt}, sync::Semaphore, time::{timeout, Duration}};
 
 #[derive(Debug, Error)]
 pub enum TransportError {
@@ -151,9 +151,9 @@ pub async fn read_frame(recv: &mut RecvStream) -> Result<Vec<u8>, TransportError
 pub async fn write_frame(send: &mut SendStream, frame: &[u8]) -> Result<(), TransportError> {
     validate_frame_size(frame.len())?;
     let len = u32::try_from(frame.len()).map_err(|_| TransportError::FrameTooLarge(frame.len()))?;
-    send.write_u32(len).await.map_err(|e| TransportError::Io(io::Error::other(e)))?;
+    send.write_u32(len).await.map_err(|e| TransportError::Io(io::Error::new(io::ErrorKind::BrokenPipe, e.to_string())))?;
     send.write_all(frame).await?;
-    send.finish().map_err(|e| TransportError::Io(io::Error::other(e)))?;
+    send.finish().map_err(|e| TransportError::Io(io::Error::new(io::ErrorKind::BrokenPipe, e.to_string())))?;
     Ok(())
 }
 
@@ -219,17 +219,23 @@ pub async fn run_peer_server(
     authorized_peer_fingerprints: BTreeSet<[u8; 32]>,
     service: Arc<dyn SyncService>,
 ) -> Result<(), TransportError> {
+    let permits = Arc::new(Semaphore::new(64));
     while let Some(incoming) = endpoint.accept().await {
+        let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
+            drop(incoming);
+            continue;
+        };
         let allowed = authorized_peer_fingerprints.clone();
         let service = Arc::clone(&service);
         tokio::spawn(async move {
-            let Ok(peer) = authenticate_incoming(incoming, &allowed).await else {
+            let _permit = permit;
+            let Ok(Ok(peer)) = timeout(Duration::from_secs(10), authenticate_incoming(incoming, &allowed)).await else {
                 return;
             };
-            let Ok(mut stream) = accept_bidi(&peer).await else {
+            let Ok(Ok(mut stream)) = timeout(Duration::from_secs(10), accept_bidi(&peer)).await else {
                 return;
             };
-            let Ok(frame) = read_frame(&mut stream.recv).await else {
+            let Ok(Ok(frame)) = timeout(Duration::from_secs(10), read_frame(&mut stream.recv)).await else {
                 return;
             };
             let Ok(request) = serde_json::from_slice::<SyncRequest>(&frame) else {
