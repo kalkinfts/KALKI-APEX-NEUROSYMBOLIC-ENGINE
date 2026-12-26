@@ -6,7 +6,7 @@ use axum::{
     routing::post,
     Json, Router,
 };
-use std::sync::Arc;
+use std::{net::TcpListener, sync::Arc};
 
 #[derive(Clone)]
 struct IngressState {
@@ -43,4 +43,12 @@ async fn ingest_attestation(
             };
             (status, error.to_string())
         })
+}
+
+
+/// Runs the HTTP ingestion service on an already-bound listener.
+pub async fn serve(listener: TcpListener, verifier: OidcVerifier) -> std::io::Result<()> {
+    listener.set_nonblocking(true)?;
+    let listener = tokio::net::TcpListener::from_std(listener)?;
+    axum::serve(listener, router(verifier)).await
 }
