@@ -50,11 +50,11 @@ No signing secret or permissive default is embedded in source.
 ## Run
 
 ```bash
-GITHUB_OIDC_ISSUER=https://token.actions.githubusercontent.com \\
-GITHUB_OIDC_AUDIENCE=fabric-01101983 \\
-GITHUB_OIDC_JWKS_URL=https://token.actions.githubusercontent.com/.well-known/jwks \\
-FABRIC_ALLOWED_REPOSITORY=OWNER/REPOSITORY \\
-FABRIC_ALLOWED_WORKFLOW_REF=OWNER/REPOSITORY/.github/workflows/ci.yml@refs/heads/main \\
+GITHUB_OIDC_ISSUER=https://token.actions.githubusercontent.com \
+GITHUB_OIDC_AUDIENCE=fabric-01101983 \
+GITHUB_OIDC_JWKS_URL=https://token.actions.githubusercontent.com/.well-known/jwks \
+FABRIC_ALLOWED_REPOSITORY=OWNER/REPOSITORY \
+FABRIC_ALLOWED_WORKFLOW_REF=OWNER/REPOSITORY/.github/workflows/ci.yml@refs/heads/main \
 cargo run --manifest-path crates/fabric-01101983/Cargo.toml --bin ingress
 ```
 
