@@ -1,0 +1,21 @@
+services:
+  node-a: &fabric
+    build: { context: ../.., dockerfile: crates/fabric-01101983/Dockerfile }
+    env_file: .env.cluster
+    environment: { FABRIC_WAL_DIR: /var/lib/fabric, FABRIC_QUIC_BIND: 0.0.0.0:9443, FABRIC_INGRESS_BIND: 0.0.0.0:8080 }
+    volumes: [node-a-data:/var/lib/fabric, ./cluster-pki/node-a:/run/fabric/pki:ro]
+    networks: [fabric]
+    ports: ["18080:8080", "19443:9443/udp"]
+    restart: unless-stopped
+  node-b:
+    <<: *fabric
+    hostname: node-b
+    volumes: [node-b-data:/var/lib/fabric, ./cluster-pki/node-b:/run/fabric/pki:ro]
+    ports: ["18081:8080", "19444:9443/udp"]
+  node-c:
+    <<: *fabric
+    hostname: node-c
+    volumes: [node-c-data:/var/lib/fabric, ./cluster-pki/node-c:/run/fabric/pki:ro]
+    ports: ["18082:8080", "19445:9443/udp"]
+networks: { fabric: { driver: bridge } }
+volumes: { node-a-data: {}, node-b-data: {}, node-c-data: {} }
