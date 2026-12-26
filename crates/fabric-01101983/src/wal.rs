@@ -1,5 +1,4 @@
 use crate::{MAX_FRAME_BYTES, PARTITION_COUNT};
-use crc32fast::Hasher as Crc32;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
@@ -255,11 +254,11 @@ fn wal_path(root: &Path, partition: usize) -> PathBuf {
 }
 
 fn checksum(offset: u64, len: u32, payload: &[u8]) -> u32 {
-    let mut crc = Crc32::new();
-    crc.update(&offset.to_le_bytes());
-    crc.update(&len.to_le_bytes());
-    crc.update(payload);
-    crc.finalize()
+    let mut frame = Vec::with_capacity(12 + payload.len());
+    frame.extend_from_slice(&offset.to_le_bytes());
+    frame.extend_from_slice(&len.to_le_bytes());
+    frame.extend_from_slice(payload);
+    crc32c::crc32c(&frame)
 }
 
 fn snapshot_digest(version: u32, state: &[u8], offsets: &[u64; PARTITION_COUNT]) -> [u8; 32] {
