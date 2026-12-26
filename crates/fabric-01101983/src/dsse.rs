@@ -113,6 +113,8 @@ pub fn verify_slsa_dsse(
     let subjects = statement.get("subject").and_then(|v| v.as_array())
         .ok_or(DsseError::MissingField("subject"))?;
     let expected_digest = receipt.artifact_sha256.to_ascii_lowercase();
+    let digest_bytes = hex::decode(&expected_digest).map_err(|_| DsseError::ArtifactMismatch)?;
+    if digest_bytes.len() != 32 { return Err(DsseError::ArtifactMismatch); }
     let subject_matches = subjects.iter().any(|subject| {
         subject.get("digest").and_then(|d| d.get("sha256"))
             .and_then(|v| v.as_str())
@@ -144,7 +146,12 @@ pub fn verify_slsa_dsse(
     }
 
     Ok(EvidenceLeaf {
-        leaf_id: hex::encode(Sha256::digest(&payload)),
+        leaf_id: {
+            let mut hash = Sha256::new();
+            hash.update(b"FABRIC-01101983-SLSA-DSSE-LEAF-V1");
+            hash.update(&payload);
+            hex::encode(hash.finalize())
+        },
         predicate: SLSA_PREDICATE_TYPE.into(),
         repository: receipt.repository.clone(),
         commit_sha: receipt.commit_sha.clone(),
@@ -183,12 +190,12 @@ mod tests {
             repository: "kalkinfts/example".into(),
             workflow_ref: "kalkinfts/example/.github/workflows/release.yml@refs/heads/main".into(),
             commit_sha: "0123456789abcdef".into(),
-            artifact_sha256: "aabbcc".into(),
+            artifact_sha256: "aa".repeat(32),
             artifact_bytes: 123,
         };
         let statement = json!({
             "_type": STATEMENT_TYPE,
-            "subject": [{"name":"release.tar","digest":{"sha256":"AABBCC"}}],
+            "subject": [{"name":"release.tar","digest":{"sha256":format!("AA{}", "AA".repeat(31))}}],
             "predicateType": SLSA_PREDICATE_TYPE,
             "predicate": {
                 "buildDefinition": {"externalParameters": {
@@ -209,7 +216,7 @@ mod tests {
         let trusted = BTreeMap::from([("builder-key-1".into(), key.verifying_key().to_bytes())]);
         let result = verify_slsa_dsse(&receipt, &envelope, &trusted, &["https://github.com/actions/runner".into()]).unwrap();
         assert_eq!(result.repository, receipt.repository);
-        assert_eq!(result.artifact_sha256, "aabbcc");
+        assert_eq!(result.artifact_sha256, "aa".repeat(32));
     }
 
     #[test]
