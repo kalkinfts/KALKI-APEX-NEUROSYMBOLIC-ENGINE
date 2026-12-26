@@ -22,6 +22,7 @@ pub struct GithubClaims {
     pub aud: String,
     pub sub: String,
     pub exp: usize,
+    pub nbf: Option<usize>,
     pub repository: String,
     pub workflow_ref: String,
     pub sha: String,
