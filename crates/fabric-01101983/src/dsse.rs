@@ -82,6 +82,7 @@ pub fn verify_slsa_dsse(
     trusted_attestors: &BTreeMap<String, [u8; 32]>,
     allowed_builders: &[String],
 ) -> Result<EvidenceLeaf, DsseError> {
+    receipt.assert_oidc_verified();
     if envelope_bytes.len() > MAX_DSSE_BYTES { return Err(DsseError::TooLarge); }
     let envelope: DsseEnvelope = serde_json::from_slice(envelope_bytes)
         .map_err(|e| DsseError::Envelope(e.to_string()))?;
