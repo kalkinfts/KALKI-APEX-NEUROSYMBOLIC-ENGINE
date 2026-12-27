@@ -25,6 +25,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 thiserror = "2"
+utopia-01101983 = { path = "../utopia-01101983" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util", "signal", "sync", "time"] }
 async-trait = "0.1"
 sev-snp = { version = "0.1.2", default-features = false, features = ["configfs"] }
