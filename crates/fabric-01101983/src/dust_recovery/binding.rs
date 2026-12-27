@@ -89,3 +89,148 @@ pub fn verify_observation_binding(
 
     Ok(leaf)
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::oidc::WorkflowIdentityReceipt;
+    use base64::engine::general_purpose::STANDARD;
+    use ed25519_dalek::{Signer, SigningKey};
+    use rand::rngs::OsRng;
+    use serde_json::json;
+
+    fn observation() -> CanonicalObservation {
+        CanonicalObservation {
+            version: 1,
+            chain_id: 1,
+            address: "0x1234567890abcdef1234567890abcdef12345678".into(),
+            token_contract: "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48".into(),
+            amount_str: "50000".into(),
+            block_height: 19_000_000,
+            observation_nonce: 7,
+        }
+    }
+
+    fn pae(payload_type: &str, payload: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"DSSEv1 ");
+        out.extend_from_slice(payload_type.len().to_string().as_bytes());
+        out.push(b' ');
+        out.extend_from_slice(payload_type.as_bytes());
+        out.push(b' ');
+        out.extend_from_slice(payload.len().to_string().as_bytes());
+        out.push(b' ');
+        out.extend_from_slice(payload);
+        out
+    }
+
+    fn signed_slsa(
+        observation: &CanonicalObservation,
+        key: &SigningKey,
+    ) -> (WorkflowIdentityReceipt, Vec<u8>, BTreeMap<String, [u8; 32]>) {
+        let canonical = observation.to_canonical_bytes().unwrap();
+        let artifact_sha256 = hex::encode(Sha256::digest(&canonical));
+        let statement = json!({
+            "_type": "https://in-toto.io/Statement/v1",
+            "subject": [{
+                "name": "dust-observation.bin",
+                "digest": { "sha256": artifact_sha256 }
+            }],
+            "predicateType": "https://slsa.dev/provenance/v1",
+            "predicate": {
+                "buildDefinition": {
+                    "externalParameters": {
+                        "workflow": {
+                            "repository": "kalkinfts/example",
+                            "ref": "refs/heads/main"
+                        },
+                        "source": {
+                            "uri": "https://github.com/kalkinfts/example",
+                            "digest": { "gitCommit": "0123456789abcdef" }
+                        }
+                    }
+                },
+                "runDetails": {
+                    "builder": { "id": "https://github.com/actions/runner" }
+                }
+            }
+        });
+        let payload = serde_json::to_vec(&statement).unwrap();
+        let payload_type = "application/vnd.in-toto+json";
+        let signature = key.sign(&pae(payload_type, &payload));
+        let envelope = json!({
+            "payloadType": payload_type,
+            "payload": STANDARD.encode(&payload),
+            "signatures": [{
+                "keyid": "test-attestor",
+                "sig": STANDARD.encode(signature.to_bytes())
+            }]
+        });
+        let receipt = WorkflowIdentityReceipt {
+            oidc_verified: (),
+            repository: "kalkinfts/example".into(),
+            workflow_ref: "kalkinfts/example/.github/workflows/release.yml@refs/heads/main".into(),
+            commit_sha: "0123456789abcdef".into(),
+            artifact_sha256,
+            artifact_bytes: canonical.len(),
+        };
+        let trusted = BTreeMap::from([(
+            "test-attestor".into(),
+            key.verifying_key().to_bytes(),
+        )]);
+        (receipt, serde_json::to_vec(&envelope).unwrap(), trusted)
+    }
+
+    #[test]
+    fn binds_canonical_observation_to_verified_slsa_subject() {
+        let observation = observation();
+        let key = SigningKey::generate(&mut OsRng);
+        let (receipt, envelope, trusted) = signed_slsa(&observation, &key);
+        let leaf = verify_observation_binding(
+            &receipt,
+            &envelope,
+            &trusted,
+            &["https://github.com/actions/runner".into()],
+            &observation,
+        )
+        .unwrap();
+
+        assert_eq!(leaf.artifact_sha256, receipt.artifact_sha256());
+        assert_eq!(leaf.dsse_payload_sha256.len(), 64);
+        assert_eq!(leaf.attestor_key_id, "test-attestor");
+    }
+
+    #[test]
+    fn rejects_observation_bytes_that_differ_from_oidc_verified_artifact() {
+        let original = observation();
+        let key = SigningKey::generate(&mut OsRng);
+        let (receipt, envelope, trusted) = signed_slsa(&original, &key);
+        let mut altered = original;
+        altered.amount_str = "50001".into();
+
+        let result = verify_observation_binding(
+            &receipt,
+            &envelope,
+            &trusted,
+            &["https://github.com/actions/runner".into()],
+            &altered,
+        );
+        assert!(matches!(result, Err(BindingError::ArtifactLengthMismatch) | Err(BindingError::ArtifactDigestMismatch)));
+    }
+
+    #[test]
+    fn rejects_untrusted_dsse_attestor_before_returning_a_bound_leaf() {
+        let observation = observation();
+        let key = SigningKey::generate(&mut OsRng);
+        let (receipt, envelope, _) = signed_slsa(&observation, &key);
+        let result = verify_observation_binding(
+            &receipt,
+            &envelope,
+            &BTreeMap::new(),
+            &["https://github.com/actions/runner".into()],
+            &observation,
+        );
+        assert!(matches!(result, Err(BindingError::Dsse(DsseError::UntrustedAttestor))));
+    }
+}
