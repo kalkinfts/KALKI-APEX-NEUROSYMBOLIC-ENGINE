@@ -37,11 +37,6 @@ pub struct ArtifactAttestationRequest {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct WorkflowIdentityReceipt {
-    // Private construction token: only OidcVerifier can create this receipt.
-    // It is intentionally not read; possession is the proof boundary for DSSE callers.
-    #[allow(dead_code)]
-    #[serde(skip)]
-    pub(crate) oidc_verified: (),
     pub(crate) repository: String,
     pub(crate) workflow_ref: String,
     pub(crate) commit_sha: String,
@@ -258,7 +253,6 @@ impl OidcVerifier {
 
         let digest = Sha256::digest(&artifact);
         Ok(WorkflowIdentityReceipt {
-            oidc_verified: (),
             repository: claims.repository,
             workflow_ref: claims.workflow_ref,
             commit_sha: claims.sha,
