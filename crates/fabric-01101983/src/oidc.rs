@@ -130,8 +130,11 @@ impl OidcVerifier {
             ));
         }
         let mut cache = self.cache.lock().await;
+        let require_kid = !kid.is_empty();
         if let Some(current) = cache.as_ref() {
-            if Instant::now() < current.expires_at && current.keys.find(kid).is_some() {
+            if Instant::now() < current.expires_at
+                && (!require_kid || current.keys.find(kid).is_some())
+            {
                 return Ok(Arc::clone(&current.keys));
             }
         }
@@ -150,7 +153,7 @@ impl OidcVerifier {
                 "issuer returned 304 without a cached JWKS".into()
             ))?;
             current.expires_at = Instant::now() + ttl;
-            if current.keys.find(kid).is_some() {
+            if !require_kid || current.keys.find(kid).is_some() {
                 return Ok(Arc::clone(&current.keys));
             }
             return Err(OidcError::JwtHeader);
@@ -163,7 +166,10 @@ impl OidcVerifier {
             .and_then(|v| v.to_str().ok()).map(str::to_owned);
         let keys: jsonwebtoken::jwk::JwkSet = response.json().await
             .map_err(|e| OidcError::JwksFetch(e.to_string()))?;
-        if keys.find(kid).is_none() {
+        if keys.keys.is_empty() {
+            return Err(OidcError::JwksFetch("issuer returned an empty JWKS document".into()));
+        }
+        if require_kid && keys.find(kid).is_none() {
             *cache = Some(CachedJwks {
                 keys: Arc::new(keys),
                 expires_at: Instant::now() + ttl,
@@ -195,15 +201,8 @@ impl OidcVerifier {
             ticker.tick().await;
             loop {
                 ticker.tick().await;
-                let kid = {
-                    let cache = verifier.cache.lock().await;
-                    cache
-                        .as_ref()
-                        .and_then(|entry| entry.keys.keys.first())
-                        .and_then(|key| key.common.key_id.clone())
-                        .unwrap_or_default()
-                };
-                if let Err(error) = verifier.jwks_for(&kid).await {
+                // Empty kid refreshes the full set and bootstraps an empty cache.
+                if let Err(error) = verifier.jwks_for("").await {
                     eprintln!("fabric JWKS background refresh failed closed: {error}");
                 }
             }
