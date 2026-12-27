@@ -37,6 +37,9 @@ pub struct ArtifactAttestationRequest {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct WorkflowIdentityReceipt {
+    // Private construction token: only OidcVerifier can create this receipt.
+    // It is intentionally not read; possession is the proof boundary for DSSE callers.
+    #[allow(dead_code)]
     #[serde(skip)]
     pub(crate) oidc_verified: (),
     pub(crate) repository: String,
@@ -269,7 +272,7 @@ impl OidcVerifier {
 mod tests {
     use super::*;
     use axum::{routing::get, Json, Router};
-    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use serde_json::json;
 
     #[tokio::test]
