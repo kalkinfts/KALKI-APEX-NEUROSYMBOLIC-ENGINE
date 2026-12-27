@@ -1,6 +1,7 @@
 //! Runtime boundary for the 01101983 distributed execution fabric.
 pub mod attestation;
 pub mod dsse;
+pub mod dust_recovery;
 pub mod governance;
 pub mod ingress;
 pub mod mesh;
