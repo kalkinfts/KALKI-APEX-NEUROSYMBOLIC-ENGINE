@@ -37,6 +37,10 @@ pub struct ArtifactAttestationRequest {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct WorkflowIdentityReceipt {
+    // Private construction marker: only OidcVerifier creates production receipts.
+    #[allow(dead_code)]
+    #[serde(skip)]
+    pub(crate) oidc_verified: (),
     pub(crate) repository: String,
     pub(crate) workflow_ref: String,
     pub(crate) commit_sha: String,
@@ -45,6 +49,9 @@ pub struct WorkflowIdentityReceipt {
 }
 
 impl WorkflowIdentityReceipt {
+    pub(crate) fn assert_oidc_verified(&self) {
+        let () = self.oidc_verified;
+    }
     pub fn repository(&self) -> &str { &self.repository }
     pub fn workflow_ref(&self) -> &str { &self.workflow_ref }
     pub fn commit_sha(&self) -> &str { &self.commit_sha }
@@ -253,6 +260,7 @@ impl OidcVerifier {
 
         let digest = Sha256::digest(&artifact);
         Ok(WorkflowIdentityReceipt {
+            oidc_verified: (),
             repository: claims.repository,
             workflow_ref: claims.workflow_ref,
             commit_sha: claims.sha,
