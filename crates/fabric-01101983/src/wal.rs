@@ -1,14 +1,18 @@
 use crate::{MAX_FRAME_BYTES, PARTITION_COUNT};
+use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 use thiserror::Error;
-use sha2::{Digest, Sha256};
 
 const HEADER_BYTES: u64 = 16;
+const SNAPSHOT_V1: u32 = 1;
+const SNAPSHOT_V2_HMAC: u32 = 2;
+type HmacSha256 = Hmac<Sha256>;
 
 #[derive(Debug, Error)]
 pub enum WalError {
@@ -18,8 +22,10 @@ pub enum WalError {
     Snapshot(String),
     #[error("snapshot exceeds the configured size limit")]
     SnapshotTooLarge,
-    #[error("snapshot version or SHA-256 integrity check failed")]
+    #[error("snapshot version, integrity check, or authentication failed")]
     SnapshotIntegrity,
+    #[error("keyed snapshot authentication failed or a required key is missing")]
+    SnapshotAuth,
     #[error("partition index {0} is outside 0..16")]
     InvalidPartition(usize),
     #[error("WAL frame in partition {partition} exceeds the maximum: {len}")]
@@ -37,7 +43,10 @@ struct SnapshotFile {
     version: u32,
     state: Vec<u8>,
     applied_offsets: [u64; PARTITION_COUNT],
+    #[serde(default)]
     digest: [u8; 32],
+    #[serde(default)]
+    keyed_mac: Option<[u8; 32]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,20 +70,63 @@ pub struct PartitionedWal {
     snapshot_state: Option<Vec<u8>>,
     base_offsets: [u64; PARTITION_COUNT],
     current_offsets: [u64; PARTITION_COUNT],
+    snapshot_mac_key: Option<[u8; 32]>,
     recovered: bool,
 }
 
 impl PartitionedWal {
+    /// Legacy integrity-only mode. It can read/write v1 SHA-256 snapshots but
+    /// deliberately refuses authenticated v2 snapshots.
     pub fn open(root: impl AsRef<Path>) -> Result<Self, WalError> {
-        let root = root.as_ref().to_path_buf();
+        Self::open_inner(root.as_ref(), None)
+    }
+
+    /// Production mode. V2 snapshots are authenticated with HMAC-SHA256;
+    /// legacy v1 snapshots are rejected rather than silently trusted.
+    pub fn open_authenticated(
+        root: impl AsRef<Path>,
+        snapshot_mac_key: [u8; 32],
+    ) -> Result<Self, WalError> {
+        Self::open_inner(root.as_ref(), Some(snapshot_mac_key))
+    }
+
+    fn open_inner(
+        root: &Path,
+        snapshot_mac_key: Option<[u8; 32]>,
+    ) -> Result<Self, WalError> {
+        let root = root.to_path_buf();
         fs::create_dir_all(&root)?;
         let snapshot_path = root.join("state.snapshot.json");
         let (snapshot_state, base_offsets) = if snapshot_path.exists() {
             let bytes = fs::read(&snapshot_path)?;
+            if bytes.len() > MAX_FRAME_BYTES {
+                return Err(WalError::SnapshotTooLarge);
+            }
             let snapshot: SnapshotFile = serde_json::from_slice(&bytes)
                 .map_err(|e| WalError::Snapshot(e.to_string()))?;
-            if snapshot.version != 1 || snapshot.digest != snapshot_digest(snapshot.version, &snapshot.state, &snapshot.applied_offsets) {
-                return Err(WalError::SnapshotIntegrity);
+            match (snapshot.version, snapshot_mac_key.as_ref(), snapshot.keyed_mac) {
+                (SNAPSHOT_V1, None, None) => {
+                    if snapshot.digest != snapshot_digest(
+                        snapshot.version,
+                        &snapshot.state,
+                        &snapshot.applied_offsets,
+                    ) {
+                        return Err(WalError::SnapshotIntegrity);
+                    }
+                }
+                (SNAPSHOT_V2_HMAC, Some(key), Some(tag)) => {
+                    verify_snapshot_mac(
+                        key,
+                        snapshot.version,
+                        &snapshot.state,
+                        &snapshot.applied_offsets,
+                        &tag,
+                    )?;
+                }
+                (SNAPSHOT_V1, Some(_), _) | (SNAPSHOT_V2_HMAC, None, _) => {
+                    return Err(WalError::SnapshotAuth);
+                }
+                _ => return Err(WalError::SnapshotIntegrity),
             }
             (Some(snapshot.state), snapshot.applied_offsets)
         } else {
@@ -93,12 +145,15 @@ impl PartitionedWal {
             snapshot_state,
             base_offsets,
             current_offsets: base_offsets,
+            snapshot_mac_key,
             recovered: false,
         })
     }
 
     pub fn append(&mut self, partition: usize, payload: &[u8]) -> Result<u64, WalError> {
-        if !self.recovered { return Err(WalError::RecoveryRequired); }
+        if !self.recovered {
+            return Err(WalError::RecoveryRequired);
+        }
         if partition >= PARTITION_COUNT {
             return Err(WalError::InvalidPartition(partition));
         }
@@ -134,23 +189,42 @@ impl PartitionedWal {
         Ok(offset)
     }
 
-    /// Atomically persists the application snapshot and its 16 WAL watermarks,
-    /// then truncates the logs. If a crash occurs after rename but before every
-    /// truncate, recovery skips all records covered by the snapshot.
+    /// Persists a snapshot and all partition watermarks before truncating logs.
+    /// The keyed opener writes HMAC-SHA256 v2; the legacy opener writes v1.
     pub fn checkpoint_and_compact(&mut self, state: &[u8]) -> Result<(), WalError> {
-        if !self.recovered { return Err(WalError::RecoveryRequired); }
-        if state.len() > MAX_FRAME_BYTES { return Err(WalError::SnapshotTooLarge); }
-        let version = 1;
-        let state_bytes = state.to_vec();
-        let digest = snapshot_digest(version, &state_bytes, &self.current_offsets);
+        if !self.recovered {
+            return Err(WalError::RecoveryRequired);
+        }
+        if state.len() > MAX_FRAME_BYTES {
+            return Err(WalError::SnapshotTooLarge);
+        }
+
+        let (version, digest, keyed_mac) = if let Some(key) = self.snapshot_mac_key.as_ref() {
+            (
+                SNAPSHOT_V2_HMAC,
+                [0u8; 32],
+                Some(snapshot_mac(key, SNAPSHOT_V2_HMAC, state, &self.current_offsets)),
+            )
+        } else {
+            (
+                SNAPSHOT_V1,
+                snapshot_digest(SNAPSHOT_V1, state, &self.current_offsets),
+                None,
+            )
+        };
         let snapshot = SnapshotFile {
             version,
-            state: state_bytes,
+            state: state.to_vec(),
             applied_offsets: self.current_offsets,
             digest,
+            keyed_mac,
         };
         let bytes = serde_json::to_vec(&snapshot)
             .map_err(|e| WalError::Snapshot(e.to_string()))?;
+        if bytes.len() > MAX_FRAME_BYTES {
+            return Err(WalError::SnapshotTooLarge);
+        }
+
         let temporary = self.root.join("state.snapshot.json.tmp");
         let destination = self.root.join("state.snapshot.json");
         {
@@ -161,6 +235,9 @@ impl PartitionedWal {
         fs::rename(&temporary, &destination)?;
         File::open(&self.root)?.sync_all()?;
 
+        // The snapshot and its directory entry are durable before any WAL
+        // partition is truncated. Partial truncation is safe because recovery
+        // skips all frames at or below the authenticated snapshot watermarks.
         for partition in 0..PARTITION_COUNT {
             let file = OpenOptions::new()
                 .write(true)
@@ -173,9 +250,8 @@ impl PartitionedWal {
         Ok(())
     }
 
-    /// Recovers the snapshot and validates every complete WAL record. A short
-    /// final header/payload is a torn tail and is truncated. A complete frame
-    /// with a bad CRC, an invalid sequence, or an oversized length halts recovery.
+    /// Validates every complete WAL record. Only an incomplete EOF header or
+    /// payload is truncated; complete bad checksums and sequence gaps halt.
     pub fn recover(&mut self) -> Result<Recovery, WalError> {
         self.current_offsets = self.base_offsets;
         self.recovered = false;
@@ -267,6 +343,43 @@ fn snapshot_digest(version: u32, state: &[u8], offsets: &[u64; PARTITION_COUNT])
     hash.update(version.to_be_bytes());
     hash.update((state.len() as u64).to_be_bytes());
     hash.update(state);
-    for offset in offsets { hash.update(offset.to_be_bytes()); }
+    for offset in offsets {
+        hash.update(offset.to_be_bytes());
+    }
     hash.finalize().into()
+}
+
+fn snapshot_mac(
+    key: &[u8; 32],
+    version: u32,
+    state: &[u8],
+    offsets: &[u64; PARTITION_COUNT],
+) -> [u8; 32] {
+    let mut mac = HmacSha256::new_from_slice(key).expect("HMAC accepts a 32-byte key");
+    mac.update(b"FABRIC-01101983-PCAS-SNAPSHOT-HMAC-SHA256-V2");
+    mac.update(&version.to_be_bytes());
+    mac.update(&(state.len() as u64).to_be_bytes());
+    mac.update(state);
+    for offset in offsets {
+        mac.update(&offset.to_be_bytes());
+    }
+    mac.finalize().into_bytes().into()
+}
+
+fn verify_snapshot_mac(
+    key: &[u8; 32],
+    version: u32,
+    state: &[u8],
+    offsets: &[u64; PARTITION_COUNT],
+    tag: &[u8; 32],
+) -> Result<(), WalError> {
+    let mut mac = HmacSha256::new_from_slice(key).expect("HMAC accepts a 32-byte key");
+    mac.update(b"FABRIC-01101983-PCAS-SNAPSHOT-HMAC-SHA256-V2");
+    mac.update(&version.to_be_bytes());
+    mac.update(&(state.len() as u64).to_be_bytes());
+    mac.update(state);
+    for offset in offsets {
+        mac.update(&offset.to_be_bytes());
+    }
+    mac.verify_slice(tag).map_err(|_| WalError::SnapshotAuth)
 }

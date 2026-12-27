@@ -29,6 +29,13 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Test root workspace
         run: cargo test --workspace --locked
+      - name: Generate isolated 01101983 lockfile when absent
+        run: |
+          if [ ! -f crates/fabric-01101983/Cargo.lock ]; then
+            cargo generate-lockfile --manifest-path crates/fabric-01101983/Cargo.toml
+          fi
+      - name: Test 01101983 verification matrix
+        run: cargo test --manifest-path crates/fabric-01101983/Cargo.toml --test verification_matrix --locked
       - name: Lint root workspace
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Format isolated Wasmtime C-ABI crate
