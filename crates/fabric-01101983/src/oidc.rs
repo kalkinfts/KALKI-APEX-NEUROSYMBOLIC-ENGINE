@@ -264,3 +264,45 @@ impl OidcVerifier {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{routing::get, Json, Router};
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn background_refresh_bootstraps_an_empty_cache_without_a_token_kid() {
+        let document = json!({
+            "keys": [{
+                "kty": "RSA",
+                "kid": "bootstrap-key",
+                "use": "sig",
+                "alg": "RS256",
+                "n": URL_SAFE_NO_PAD.encode(vec![0xA5; 256]),
+                "e": URL_SAFE_NO_PAD.encode([1u8, 0, 1])
+            }]
+        });
+        let app = Router::new().route("/jwks", get(move || {
+            let body = document.clone();
+            async move { Json(body) }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+
+        let verifier = OidcVerifier::new(OidcPolicy {
+            issuer: "https://token.actions.githubusercontent.com".into(),
+            audience: "fabric-01101983".into(),
+            jwks_url: format!("http://{address}/jwks"),
+            allowed_repository: "kalkinfts/KALKI-APEX-NEUROSYMBOLIC-ENGINE".into(),
+            allowed_workflow_ref: "workflow.yml@refs/heads/main".into(),
+        });
+
+        let keys = verifier.jwks_for("").await.unwrap();
+        assert_eq!(keys.keys.len(), 1);
+        assert_eq!(keys.keys[0].common.key_id.as_deref(), Some("bootstrap-key"));
+        server.abort();
+    }
+}
