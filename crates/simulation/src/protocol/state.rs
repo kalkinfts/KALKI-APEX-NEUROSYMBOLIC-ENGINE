@@ -32,10 +32,16 @@ impl CanonicalEncode for WorldState {
         w.write_raw(b"WORLD_STATE_V1")?;
         w.write_u64(self.tick)?;
         w.write_raw(&self.seed)?;
-        w.write_u32(u32::try_from(self.entities.len()).map_err(|_| CanonicalError::LengthOverflow)?)?;
+        w.write_u32(
+            u32::try_from(self.entities.len()).map_err(|_| CanonicalError::LengthOverflow)?,
+        )?;
         for e in &self.entities {
-            w.write_u64(e.id)?; w.write_i64(e.x_milli)?; w.write_i64(e.y_milli)?;
-            w.write_i64(e.vx_milli)?; w.write_i64(e.vy_milli)?; w.write_u64(e.resource_units)?;
+            w.write_u64(e.id)?;
+            w.write_i64(e.x_milli)?;
+            w.write_i64(e.y_milli)?;
+            w.write_i64(e.vx_milli)?;
+            w.write_i64(e.vy_milli)?;
+            w.write_u64(e.resource_units)?;
         }
         Ok(w.finish())
     }
@@ -47,10 +53,16 @@ impl CanonicalEncode for Vec<AgentState> {
         w.write_raw(b"AGENT_STATE_V1")?;
         w.write_u32(u32::try_from(self.len()).map_err(|_| CanonicalError::LengthOverflow)?)?;
         for a in self {
-            w.write_u32(a.id)?; w.write_i64(a.x_milli)?; w.write_i64(a.y_milli)?;
+            w.write_u32(a.id)?;
+            w.write_i64(a.x_milli)?;
+            w.write_i64(a.y_milli)?;
             w.write_u64(a.energy_units)?;
-            w.write_u32(u32::try_from(a.memory_ids.len()).map_err(|_| CanonicalError::LengthOverflow)?)?;
-            for id in &a.memory_ids { w.write_u64(*id)?; }
+            w.write_u32(
+                u32::try_from(a.memory_ids.len()).map_err(|_| CanonicalError::LengthOverflow)?,
+            )?;
+            for id in &a.memory_ids {
+                w.write_u64(*id)?;
+            }
         }
         Ok(w.finish())
     }
