@@ -16,7 +16,10 @@ fn memory_never_exceeds_capacity_and_evicts_fifo() {
 fn retrieval_never_visits_more_than_q_max() {
     let retriever = BoundedRetriever::default();
     let mut calls = 0usize;
-    let (result, stats) = retriever.query(|| { calls += 1; Some(calls) });
+    let (result, stats) = retriever.query(|| {
+        calls += 1;
+        Some(calls)
+    });
     assert_eq!(calls, 64);
     assert_eq!(stats.visits, 64);
     assert!(stats.limit_reached);
