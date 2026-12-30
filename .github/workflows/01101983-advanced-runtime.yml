@@ -35,6 +35,13 @@ jobs:
         run: |
           cargo fmt -p kalki-orchestration
           cargo fmt -p kalki-orchestration -- --check
+      - name: Preserve rustfmt-normalized orchestration source for review
+        uses: actions/upload-artifact@v4
+        with:
+          name: orchestration-rustfmt-source-${{ github.sha }}
+          path: digital-megaknowledge/crates/kalki-orchestration/src/
+          if-no-files-found: error
+          retention-days: 7
       - name: Test complete workspace
         run: cargo test --workspace --locked
       - name: Test authenticated fabric runtime targets
