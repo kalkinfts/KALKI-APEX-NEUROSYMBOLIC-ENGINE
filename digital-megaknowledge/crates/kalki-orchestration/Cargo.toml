@@ -1,0 +1,26 @@
+[package]
+name = "kalki-orchestration"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+bincode.workspace = true
+blake3.workspace = true
+hex.workspace = true
+serde.workspace = true
+kalki-datalog = { path = "../kalki-datalog" }
+kalki-event-ledger = { path = "../kalki-event-ledger" }
+kalki-fabric-runtime = { path = "../kalki-fabric-runtime" }
+kalki-hyperbolic-router = { path = "../kalki-hyperbolic-router" }
+kalki-observer = { path = "../kalki-observer" }
+kalki-pcas-runtime = { path = "../kalki-pcas-runtime" }
+kalki-simulation = { path = "../kalki-simulation" }
+ed25519-dalek.workspace = true
+
+[dev-dependencies]
+tempfile = "3.14"
+
+[lints]
+workspace = true
