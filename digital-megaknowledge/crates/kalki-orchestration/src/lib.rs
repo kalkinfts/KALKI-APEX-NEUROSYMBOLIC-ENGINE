@@ -7,12 +7,11 @@
 
 use anyhow::{anyhow, ensure, Context, Result};
 use blake3::Hasher;
-use ed25519_dalek::VerifyingKey;
 use kalki_datalog::{DatalogEngine, Fact, Rule};
 use kalki_event_ledger::{EventLedger, LedgerHead};
 use kalki_fabric_runtime::{
     identity::PeerKeyring,
-    transport::{encode_signed_frame, AuthenticatedFrame},
+    transport::AuthenticatedFrame,
     wal::FileWal,
 };
 use kalki_hyperbolic_router::fallback::{
@@ -388,3 +387,6 @@ impl UnifiedOrchestrator {
     pub fn memory(&self) -> &PersistentMemory { &self.memory }
     pub fn evidence_head(&self) -> Result<LedgerHead> { self.ledger.verify_chain() }
 }
+
+#[cfg(test)]
+mod tests;
