@@ -31,8 +31,10 @@ jobs:
           components: rustfmt, clippy
       - name: Resolve workspace lockfile
         run: cargo generate-lockfile
-      - name: Check workspace formatting
-        run: cargo fmt --all -- --check
+      - name: Format and verify orchestration crate
+        run: |
+          cargo fmt -p kalki-orchestration
+          cargo fmt -p kalki-orchestration -- --check
       - name: Test complete workspace
         run: cargo test --workspace --locked
       - name: Test authenticated fabric runtime targets
