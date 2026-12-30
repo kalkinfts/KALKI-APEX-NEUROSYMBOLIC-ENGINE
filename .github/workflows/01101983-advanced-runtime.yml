@@ -31,10 +31,8 @@ jobs:
           components: rustfmt, clippy
       - name: Resolve workspace lockfile
         run: cargo generate-lockfile
-      - name: Format and verify orchestration crate
-        run: |
-          cargo fmt -p kalki-orchestration
-          cargo fmt -p kalki-orchestration -- --check
+      - name: Check orchestration crate formatting
+        run: cargo fmt -p kalki-orchestration -- --check
       - name: Preserve rustfmt-normalized orchestration source for review
         uses: actions/upload-artifact@v4
         with:
