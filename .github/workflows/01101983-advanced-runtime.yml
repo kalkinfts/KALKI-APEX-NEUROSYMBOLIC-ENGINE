@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feat/kalki-durable-quic-provenance-runtime
+      - feat/unified-adaptive-orchestration
     paths:
       - "digital-megaknowledge/**"
       - ".github/workflows/01101983-advanced-runtime.yml"
