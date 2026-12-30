@@ -119,7 +119,9 @@ fn signed_fabric_admission_uses_real_wal_and_replay_rejection() {
         }
     ));
     assert!(orchestrator
-        .orchestrate(Operation::FabricAdmission { signed_frame: frame })
+        .orchestrate(Operation::FabricAdmission {
+            signed_frame: frame
+        })
         .is_err());
     assert_eq!(
         orchestrator
