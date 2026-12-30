@@ -169,4 +169,6 @@ Release gates:
 
 This document adds no gossip implementation, peer identity authority, sanctions screening, ZK circuit, legal-policy engine, compliance attestation verifier, WAL schema change, or transport behavior.
 
+At the current PR #141 head, the orchestration crate evaluates caller-supplied Datalog facts and rules; it does not implement the illustrative compliance-policy predicates in section 7.2. It also has no peer dissemination or global relay interface. Its 16 MiB input checks apply to fabric-admission and simulation frames only, and are performed inside operation execution after the request digest has already been computed. They therefore do not establish a general pre-processing request bound or satisfy the complete resource-control requirements in section 6.
+
 It does not modify PR #141 or authorize its merge. It does not authorize production deployment. All requirements above remain unimplemented until built, tested, reviewed, and independently evidenced.
