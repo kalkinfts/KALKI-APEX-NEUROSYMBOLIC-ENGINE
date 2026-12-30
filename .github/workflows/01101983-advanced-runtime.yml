@@ -1,0 +1,57 @@
+name: 01101983 Advanced Runtime Candidate
+
+on:
+  push:
+    branches:
+      - feat/kalki-durable-quic-provenance-runtime
+      - feat/unified-adaptive-orchestration
+    paths:
+      - "digital-megaknowledge/**"
+      - ".github/workflows/01101983-advanced-runtime.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: 01101983-advanced-runtime-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Verify advanced fabric runtime
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: digital-megaknowledge
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Resolve workspace lockfile
+        run: cargo generate-lockfile
+      - name: Check orchestration crate formatting
+        run: cargo fmt -p kalki-orchestration -- --check
+      - name: Preserve rustfmt-normalized orchestration source for review
+        uses: actions/upload-artifact@v4
+        with:
+          name: orchestration-rustfmt-source-${{ github.sha }}
+          path: digital-megaknowledge/crates/kalki-orchestration/src/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Test complete workspace
+        run: cargo test --workspace --locked
+      - name: Test authenticated fabric runtime targets
+        run: cargo test -p kalki-fabric-runtime --all-targets --locked
+      - name: Clippy complete workspace
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Build fabric node
+        run: cargo build -p kalki-fabric-runtime --bin fabric-node --release --locked
+      - name: Preserve resolved lockfile for review
+        uses: actions/upload-artifact@v4
+        with:
+          name: digital-megaknowledge-cargo-lock-${{ github.sha }}
+          path: digital-megaknowledge/Cargo.lock
+          if-no-files-found: error
+          retention-days: 14

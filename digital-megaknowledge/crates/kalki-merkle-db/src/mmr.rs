@@ -1,19 +1,20 @@
 use anyhow::{Context, Result};
 use redb::{Database, ReadableTable, TableDefinition};
 use std::path::Path;
+use serde::{Deserialize, Serialize};
 
 const NODES: TableDefinition<u64, &[u8; 32]> = TableDefinition::new("kalki_mmr_nodes_v1");
 const META: TableDefinition<&[u8; 1], &[u8]> = TableDefinition::new("kalki_mmr_meta_v1");
 const META_KEY: [u8; 1] = [0];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MmrPeak {
     pub height: u8,
     pub position: u64,
     pub hash: [u8; 32],
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MmrProof {
     pub leaf_index: u64,
     pub leaf_hash: [u8; 32],
