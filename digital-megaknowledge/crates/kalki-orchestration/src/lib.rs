@@ -9,11 +9,7 @@ use anyhow::{anyhow, ensure, Context, Result};
 use blake3::Hasher;
 use kalki_datalog::{DatalogEngine, Fact, Rule};
 use kalki_event_ledger::{EventLedger, LedgerHead};
-use kalki_fabric_runtime::{
-    identity::PeerKeyring,
-    transport::AuthenticatedFrame,
-    wal::FileWal,
-};
+use kalki_fabric_runtime::{identity::PeerKeyring, transport::AuthenticatedFrame, wal::FileWal};
 use kalki_hyperbolic_router::fallback::{
     select_local_first, FallbackError, RouteCandidate, RouteDecision as EndpointDecision,
 };
@@ -39,10 +35,22 @@ pub enum OperationKind {
 
 #[derive(Debug, Clone)]
 pub enum Operation {
-    DatalogEvaluation { base_facts: Vec<Fact>, rules: Vec<Rule>, max_rounds: usize },
-    FabricAdmission { signed_frame: Vec<u8> },
-    NetworkSimulation { seed: u64, frame: Vec<u8>, fault: FaultConfig },
-    PcasObservation { input: ObservationInput },
+    DatalogEvaluation {
+        base_facts: Vec<Fact>,
+        rules: Vec<Rule>,
+        max_rounds: usize,
+    },
+    FabricAdmission {
+        signed_frame: Vec<u8>,
+    },
+    NetworkSimulation {
+        seed: u64,
+        frame: Vec<u8>,
+        fault: FaultConfig,
+    },
+    PcasObservation {
+        input: ObservationInput,
+    },
 }
 
 impl Operation {
@@ -60,9 +68,15 @@ impl Operation {
         h.update(b"KALKI-01101983-ORCHESTRATION-REQUEST-V1\0");
         h.update(&(self.kind() as u16).to_be_bytes());
         match self {
-            Self::DatalogEvaluation { base_facts, rules, max_rounds } => {
+            Self::DatalogEvaluation {
+                base_facts,
+                rules,
+                max_rounds,
+            } => {
                 h.update(&(*max_rounds as u64).to_be_bytes());
-                for fact in base_facts { h.update(&fact.digest()); }
+                for fact in base_facts {
+                    h.update(&fact.digest());
+                }
                 for rule in rules {
                     let bytes = format!("{rule:?}");
                     h.update(&(bytes.len() as u64).to_be_bytes());
@@ -96,10 +110,26 @@ impl Operation {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OperationResult {
-    Datalog { rounds: usize, fact_count: usize, state_root: [u8; 32] },
-    Fabric { wal_offset: u64, peer_id: u64, key_epoch: u64, nonce: u64, frame_digest: [u8; 32] },
-    Simulation { delivered_count: usize, delivered_digests: Vec<[u8; 32]>, virtual_time_ms: u64 },
-    Pcas { outcome: RuntimeOutcome },
+    Datalog {
+        rounds: usize,
+        fact_count: usize,
+        state_root: [u8; 32],
+    },
+    Fabric {
+        wal_offset: u64,
+        peer_id: u64,
+        key_epoch: u64,
+        nonce: u64,
+        frame_digest: [u8; 32],
+    },
+    Simulation {
+        delivered_count: usize,
+        delivered_digests: Vec<[u8; 32]>,
+        virtual_time_ms: u64,
+    },
+    Pcas {
+        outcome: RuntimeOutcome,
+    },
 }
 
 impl OperationResult {
@@ -107,13 +137,23 @@ impl OperationResult {
         let mut h = Hasher::new();
         h.update(b"KALKI-01101983-ORCHESTRATION-RESULT-V1\0");
         match self {
-            Self::Datalog { rounds, fact_count, state_root } => {
+            Self::Datalog {
+                rounds,
+                fact_count,
+                state_root,
+            } => {
                 h.update(&[1]);
                 h.update(&(*rounds as u64).to_be_bytes());
                 h.update(&(*fact_count as u64).to_be_bytes());
                 h.update(state_root);
             }
-            Self::Fabric { wal_offset, peer_id, key_epoch, nonce, frame_digest } => {
+            Self::Fabric {
+                wal_offset,
+                peer_id,
+                key_epoch,
+                nonce,
+                frame_digest,
+            } => {
                 h.update(&[2]);
                 h.update(&wal_offset.to_be_bytes());
                 h.update(&peer_id.to_be_bytes());
@@ -121,11 +161,17 @@ impl OperationResult {
                 h.update(&nonce.to_be_bytes());
                 h.update(frame_digest);
             }
-            Self::Simulation { delivered_count, delivered_digests, virtual_time_ms } => {
+            Self::Simulation {
+                delivered_count,
+                delivered_digests,
+                virtual_time_ms,
+            } => {
                 h.update(&[3]);
                 h.update(&(*delivered_count as u64).to_be_bytes());
                 h.update(&virtual_time_ms.to_be_bytes());
-                for digest in delivered_digests { h.update(digest); }
+                for digest in delivered_digests {
+                    h.update(digest);
+                }
             }
             Self::Pcas { outcome } => {
                 h.update(&[4]);
@@ -147,7 +193,13 @@ pub struct EvidenceRecord {
 }
 
 impl EvidenceRecord {
-    fn seal(operation: OperationKind, request_digest: [u8; 32], result_digest: [u8; 32], succeeded: bool, latency_us: u64) -> Self {
+    fn seal(
+        operation: OperationKind,
+        request_digest: [u8; 32],
+        result_digest: [u8; 32],
+        succeeded: bool,
+        latency_us: u64,
+    ) -> Self {
         let mut h = Hasher::new();
         h.update(EVIDENCE_DOMAIN);
         h.update(&(operation as u16).to_be_bytes());
@@ -156,11 +208,26 @@ impl EvidenceRecord {
         h.update(&[u8::from(succeeded)]);
         h.update(&latency_us.to_be_bytes());
         let evidence_hash = *h.finalize().as_bytes();
-        Self { operation, request_digest, result_digest, succeeded, latency_us, evidence_hash }
+        Self {
+            operation,
+            request_digest,
+            result_digest,
+            succeeded,
+            latency_us,
+            evidence_hash,
+        }
     }
 
     fn verify(&self) -> bool {
-        Self::seal(self.operation, self.request_digest, self.result_digest, self.succeeded, self.latency_us).evidence_hash == self.evidence_hash
+        Self::seal(
+            self.operation,
+            self.request_digest,
+            self.result_digest,
+            self.succeeded,
+            self.latency_us,
+        )
+        .evidence_hash
+            == self.evidence_hash
     }
 }
 
@@ -174,20 +241,31 @@ pub struct OperationMetrics {
 impl OperationMetrics {
     pub fn success_rate_ppm(self) -> u32 {
         let total = self.successes.saturating_add(self.failures);
-        if total == 0 { 500_000 } else { ((self.successes as u128 * 1_000_000) / total as u128) as u32 }
+        if total == 0 {
+            500_000
+        } else {
+            ((self.successes as u128 * 1_000_000) / total as u128) as u32
+        }
     }
 
     fn record(&mut self, evidence: &EvidenceRecord) -> Result<()> {
         if evidence.succeeded {
-            self.successes = self.successes.checked_add(1).context("success counter overflow")?;
+            self.successes = self
+                .successes
+                .checked_add(1)
+                .context("success counter overflow")?;
         } else {
-            self.failures = self.failures.checked_add(1).context("failure counter overflow")?;
+            self.failures = self
+                .failures
+                .checked_add(1)
+                .context("failure counter overflow")?;
         }
         let total = self.successes.saturating_add(self.failures);
         self.average_latency_us = if total == 1 {
             evidence.latency_us
         } else {
-            ((self.average_latency_us as u128 * 9 + evidence.latency_us as u128) / 10).min(u64::MAX as u128) as u64
+            ((self.average_latency_us as u128 * 9 + evidence.latency_us as u128) / 10)
+                .min(u64::MAX as u128) as u64
         };
         Ok(())
     }
@@ -201,15 +279,33 @@ pub struct PersistentMemory {
 
 impl PersistentMemory {
     fn recover(ledger: &EventLedger) -> Result<Self> {
-        let head = ledger.verify_chain().context("verify orchestration evidence ledger")?;
+        let head = ledger
+            .verify_chain()
+            .context("verify orchestration evidence ledger")?;
         let mut memory = Self::default();
-        if head.sequence == 0 { return Ok(memory); }
-        ensure!(head.sequence <= 100_000, "orchestration ledger recovery exceeds 100000-frame bound");
+        if head.sequence == 0 {
+            return Ok(memory);
+        }
+        ensure!(
+            head.sequence <= 100_000,
+            "orchestration ledger recovery exceeds 100000-frame bound"
+        );
         for frame in ledger.replay_range(1, head.sequence)? {
-            if frame.kind != ORCHESTRATION_EVIDENCE_KIND { continue; }
-            let evidence: EvidenceRecord = bincode::deserialize(&frame.payload).context("decode orchestration evidence")?;
-            ensure!(evidence.verify(), "orchestration evidence digest mismatch at ledger frame {}", frame.sequence);
-            memory.metrics.entry(evidence.operation).or_default().record(&evidence)?;
+            if frame.kind != ORCHESTRATION_EVIDENCE_KIND {
+                continue;
+            }
+            let evidence: EvidenceRecord =
+                bincode::deserialize(&frame.payload).context("decode orchestration evidence")?;
+            ensure!(
+                evidence.verify(),
+                "orchestration evidence digest mismatch at ledger frame {}",
+                frame.sequence
+            );
+            memory
+                .metrics
+                .entry(evidence.operation)
+                .or_default()
+                .record(&evidence)?;
             memory.last_sequence = frame.sequence;
         }
         Ok(memory)
@@ -218,10 +314,16 @@ impl PersistentMemory {
     pub fn metrics(&self, operation: OperationKind) -> OperationMetrics {
         self.metrics.get(&operation).copied().unwrap_or_default()
     }
-    pub fn last_sequence(&self) -> u64 { self.last_sequence }
+
+    pub fn last_sequence(&self) -> u64 {
+        self.last_sequence
+    }
 
     fn record(&mut self, evidence: &EvidenceRecord, sequence: u64) -> Result<()> {
-        self.metrics.entry(evidence.operation).or_default().record(evidence)?;
+        self.metrics
+            .entry(evidence.operation)
+            .or_default()
+            .record(evidence)?;
         self.last_sequence = sequence;
         Ok(())
     }
@@ -263,15 +365,20 @@ pub struct FabricIngress {
 
 impl FabricIngress {
     pub fn open(path: impl AsRef<Path>, mut keyring: PeerKeyring) -> Result<Self> {
-        let (wal, _recovered) = FileWal::open_and_recover(path, &mut keyring).context("open and authenticate fabric WAL")?;
+        let (wal, _recovered) = FileWal::open_and_recover(path, &mut keyring)
+            .context("open and authenticate fabric WAL")?;
         Ok(Self { wal, keyring })
     }
 
     pub fn admit(&mut self, signed_frame: &[u8]) -> Result<(u64, AuthenticatedFrame)> {
-        self.wal.append_signed(signed_frame, &mut self.keyring).context("durably admit signed frame")
+        self.wal
+            .append_signed(signed_frame, &mut self.keyring)
+            .context("durably admit signed frame")
     }
 
-    pub fn wal_offset(&self) -> u64 { self.wal.valid_offset() }
+    pub fn wal_offset(&self) -> u64 {
+        self.wal.valid_offset()
+    }
 }
 
 pub struct UnifiedOrchestrator {
@@ -304,7 +411,13 @@ impl UnifiedOrchestrator {
         let memory = PersistentMemory::recover(&ledger)?;
         let fabric = FabricIngress::open(fabric_wal_path, keyring)?;
         let pcas = PcasRuntime::open(pcas_ledger_path, epoch, pcas_spec)?;
-        Ok(Self { router: AdaptiveRouter, ledger, memory, fabric, pcas })
+        Ok(Self {
+            router: AdaptiveRouter,
+            ledger,
+            memory,
+            fabric,
+            pcas,
+        })
     }
 
     pub fn orchestrate(&mut self, operation: Operation) -> Result<OrchestrationResponse> {
@@ -328,35 +441,68 @@ impl UnifiedOrchestrator {
             }
         };
 
-        let evidence = EvidenceRecord::seal(kind, request_digest, result_digest, succeeded, latency_us);
+        let evidence =
+            EvidenceRecord::seal(kind, request_digest, result_digest, succeeded, latency_us);
         let payload = bincode::serialize(&evidence)?;
-        let frame = self.ledger.append("kalki-orchestrator", ORCHESTRATION_EVIDENCE_KIND, &payload)
+        let frame = self
+            .ledger
+            .append("kalki-orchestrator", ORCHESTRATION_EVIDENCE_KIND, &payload)
             .context("persist orchestration evidence")?;
         self.memory.record(&evidence, frame.sequence)?;
         let metrics = self.memory.metrics(kind);
         let ledger_head = self.ledger.head()?;
 
         match result {
-            Some(result) => Ok(OrchestrationResponse { result, evidence, route, metrics, ledger_head }),
+            Some(result) => Ok(OrchestrationResponse {
+                result,
+                evidence,
+                route,
+                metrics,
+                ledger_head,
+            }),
             None => Err(anyhow!(
                 "operation {:?} failed; failure evidence persisted at ledger sequence {} (digest {})",
-                kind, frame.sequence, hex::encode(evidence.evidence_hash)
+                kind,
+                frame.sequence,
+                hex::encode(evidence.evidence_hash)
             )),
         }
     }
 
     fn execute(&mut self, operation: Operation) -> Result<OperationResult> {
         match operation {
-            Operation::DatalogEvaluation { base_facts, rules, max_rounds } => {
-                ensure!(max_rounds > 0 && max_rounds <= MAX_DATALOG_ROUNDS, "Datalog round budget outside 1..={MAX_DATALOG_ROUNDS}");
+            Operation::DatalogEvaluation {
+                base_facts,
+                rules,
+                max_rounds,
+            } => {
+                ensure!(
+                    max_rounds > 0 && max_rounds <= MAX_DATALOG_ROUNDS,
+                    "Datalog round budget outside 1..={MAX_DATALOG_ROUNDS}"
+                );
                 let mut engine = DatalogEngine::new();
-                for rule in rules { engine.add_rule(rule).map_err(|error| anyhow!("Datalog rule rejected: {error:?}"))?; }
-                for fact in base_facts { engine.insert_base_fact(fact); }
-                let rounds = engine.run_fixpoint(max_rounds).map_err(|error| anyhow!("Datalog evaluation failed: {error:?}"))?;
-                Ok(OperationResult::Datalog { rounds, fact_count: engine.all_facts().count(), state_root: engine.state_root() })
+                for rule in rules {
+                    engine
+                        .add_rule(rule)
+                        .map_err(|error| anyhow!("Datalog rule rejected: {error:?}"))?;
+                }
+                for fact in base_facts {
+                    engine.insert_base_fact(fact);
+                }
+                let rounds = engine
+                    .run_fixpoint(max_rounds)
+                    .map_err(|error| anyhow!("Datalog evaluation failed: {error:?}"))?;
+                Ok(OperationResult::Datalog {
+                    rounds,
+                    fact_count: engine.all_facts().count(),
+                    state_root: engine.state_root(),
+                })
             }
             Operation::FabricAdmission { signed_frame } => {
-                ensure!(signed_frame.len() <= MAX_REQUEST_BYTES, "signed frame exceeds request budget");
+                ensure!(
+                    signed_frame.len() <= MAX_REQUEST_BYTES,
+                    "signed frame exceeds request budget"
+                );
                 let (offset, authenticated) = self.fabric.admit(&signed_frame)?;
                 Ok(OperationResult::Fabric {
                     wal_offset: offset,
@@ -367,10 +513,18 @@ impl UnifiedOrchestrator {
                 })
             }
             Operation::NetworkSimulation { seed, frame, fault } => {
-                ensure!(frame.len() <= MAX_REQUEST_BYTES, "simulation frame exceeds request budget");
+                ensure!(
+                    frame.len() <= MAX_REQUEST_BYTES,
+                    "simulation frame exceeds request budget"
+                );
                 let mut harness = DeterministicHarness::new(seed);
-                let delivered = harness.intercept_outbound(frame, fault).map_err(|error| anyhow!("simulation rejected: {error}"))?;
-                let delivered_digests = delivered.iter().map(|bytes| *blake3::hash(bytes).as_bytes()).collect();
+                let delivered = harness
+                    .intercept_outbound(frame, fault)
+                    .map_err(|error| anyhow!("simulation rejected: {error}"))?;
+                let delivered_digests = delivered
+                    .iter()
+                    .map(|bytes| *blake3::hash(bytes).as_bytes())
+                    .collect();
                 Ok(OperationResult::Simulation {
                     delivered_count: delivered.len(),
                     delivered_digests,
@@ -384,8 +538,13 @@ impl UnifiedOrchestrator {
         }
     }
 
-    pub fn memory(&self) -> &PersistentMemory { &self.memory }
-    pub fn evidence_head(&self) -> Result<LedgerHead> { self.ledger.verify_chain() }
+    pub fn memory(&self) -> &PersistentMemory {
+        &self.memory
+    }
+
+    pub fn evidence_head(&self) -> Result<LedgerHead> {
+        self.ledger.verify_chain()
+    }
 }
 
 #[cfg(test)]
