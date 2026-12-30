@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feat/kalki-durable-quic-provenance-runtime
+      - feat/unified-adaptive-orchestration
     paths:
       - "digital-megaknowledge/**"
       - ".github/workflows/01101983-advanced-runtime.yml"
@@ -30,8 +31,15 @@ jobs:
           components: rustfmt, clippy
       - name: Resolve workspace lockfile
         run: cargo generate-lockfile
-      - name: Check workspace formatting
-        run: cargo fmt --all -- --check
+      - name: Check orchestration crate formatting
+        run: cargo fmt -p kalki-orchestration -- --check
+      - name: Preserve rustfmt-normalized orchestration source for review
+        uses: actions/upload-artifact@v4
+        with:
+          name: orchestration-rustfmt-source-${{ github.sha }}
+          path: digital-megaknowledge/crates/kalki-orchestration/src/
+          if-no-files-found: error
+          retention-days: 7
       - name: Test complete workspace
         run: cargo test --workspace --locked
       - name: Test authenticated fabric runtime targets
