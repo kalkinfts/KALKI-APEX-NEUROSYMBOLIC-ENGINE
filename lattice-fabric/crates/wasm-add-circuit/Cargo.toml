@@ -1,0 +1,8 @@
+[package]
+name = "lattice-wasm-add-circuit"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+halo2_proofs = "0.3"
+pasta_curves = "0.5"

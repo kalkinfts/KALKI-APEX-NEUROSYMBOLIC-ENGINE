@@ -1,0 +1,43 @@
+LATTICE FABRIC — PROTOTYPE FLOW
+
+ Buyer / Client
+      |
+      | signed task + escrow
+      v
+ +----------------------+        signed bids        +----------------------+
+ | Control Plane        |<------------------------->| libp2p Edge Mesh      |
+ | Ed25519 vouchers     |                            | Kademlia + Gossipsub  |
+ | nonce / amount guard |                            | peer discovery       |
+ +----------+-----------+                            +----------+-----------+
+            |                                                   |
+            | accepted job                                      | selected worker
+            v                                                   v
+ +----------------------+                            +----------------------+
+ | Wasmtime Sandbox     |                            | Worker Execution     |
+ | no host imports      |<---------------------------| fuel-limited Wasm    |
+ | fuel metering        |                            +----------+-----------+
+ +----------+-----------+                                       |
+            | output / trace commitment                         |
+            v                                                   v
+ +----------------------+        proof boundary       +----------------------+
+ | Halo2 Circuit        |<-----------------------------| Trace / Receipt      |
+ | one-add smoke test   |                              | hash commitments     |
+ | NOT full Wasm proof  |                              | NOT TEE attestation  |
+ +----------+-----------+                              +----------------------+
+            |
+            | verified voucher / dispute evidence
+            v
+ +----------------------+
+ | Solidity Channel     |
+ | escrow + EIP-712     |
+ | challenge + slashing |
+ +----------+-----------+
+            |
+            v
+      Provider payout
+      or buyer refund
+
+Current prototype: voucher validation + Wasmtime runner + P2P message scaffold
++ one Halo2 arithmetic relation + Solidity channel draft.
+Not yet implemented: full Wasm trace proof, TEE quote verification,
+production verifier, distributed scheduler, hardware execution, audited deployment.
