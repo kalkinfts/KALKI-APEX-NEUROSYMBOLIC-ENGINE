@@ -93,3 +93,30 @@ jobs:
           path: assets/galaxy-topology.svg
           if-no-files-found: error
           retention-days: 14
+
+  megaknowledge:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: digital-megaknowledge
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Resolve workspace lockfile
+        run: cargo generate-lockfile
+      - name: Format Megaknowledge workspace
+        run: cargo fmt --all
+      - name: Test Megaknowledge workspace
+        run: cargo test --workspace --locked
+      - name: Lint Megaknowledge workspace
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Build Megaknowledge CLI
+        run: cargo build -p kalki --release --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kalki-megaknowledge-cli-${{ github.sha }}
+          path: digital-megaknowledge/target/release/kalki*
+          if-no-files-found: error
+          retention-days: 14
