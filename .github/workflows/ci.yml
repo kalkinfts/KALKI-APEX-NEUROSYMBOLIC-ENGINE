@@ -18,10 +18,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      - name: Bootstrap lockfiles when absent
+      - name: Regenerate root workspace lockfile
+        run: cargo generate-lockfile --manifest-path Cargo.toml
+      - name: Export regenerated root lockfile for canonical pinning
         run: |
-          if [ ! -f Cargo.lock ]; then cargo generate-lockfile --manifest-path Cargo.toml; fi
-          cargo generate-lockfile --manifest-path crates/aether-core/Cargo.toml
+          echo "BEGIN_REGENERATED_CARGO_LOCK"
+          cat Cargo.lock
+          echo "END_REGENERATED_CARGO_LOCK"
+      - name: Bootstrap isolated Wasmtime lockfile
+        run: cargo generate-lockfile --manifest-path crates/aether-core/Cargo.toml
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
